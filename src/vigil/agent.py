@@ -360,9 +360,9 @@ def start_bell(spec: dict, session_uuid: str, env: dict, log) -> subprocess.Pope
         log.write("# bell: the axos command was not found; an answer through AXOS will not wake this session\n")
         log.flush()
         return None
+    # no --permission-mode: a resumed session keeps the options it was started with, and any flag on the resume
+    # makes Claude start a copy under a new id instead (seen 2026-11-03)
     argv = [axos, "claude-bell", "--session", session_uuid, "--claude", claude_bin()]
-    if spec["agent"].get("permission"):
-        argv += ["--permission-mode", spec["agent"]["permission"]]
     try:
         proc = subprocess.Popen(argv, cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL, stdout=log,
                                 stderr=subprocess.STDOUT, start_new_session=True)

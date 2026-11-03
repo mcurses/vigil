@@ -577,7 +577,7 @@ time.sleep(60)
             os.environ["PATH"] = old_path
         got = json.loads(rec.read_text())
         self.assertEqual(got["argv"][:3], ["claude-bell", "--session", "abcd0000-0000-0000-0000-000000000000"])
-        self.assertEqual(got["argv"][-2:], ["--permission-mode", "acceptEdits"])
+        self.assertNotIn("--permission-mode", got["argv"])  # a flag on the resume would start a copy
         self.assertEqual(got["cfg"], str(self.tmp / ".claude-alpha"))
         self.assertEqual(Path(got["cwd"]).resolve(), self.repo.resolve())
         self.assertTrue(Path(str(rec) + ".stopped").exists())
