@@ -80,7 +80,7 @@ why       = "keeps the bridge to the app running"
 | `grace` | how long after the due time a missing run counts as late. Default for `every` jobs: the timeout plus the larger of 60 s and a tenth of the interval. Default for calendar jobs: the timeout plus 5 min. |
 | `overlap` | `false` (the default): a run that finds the previous run still going is skipped and counted |
 | `env` | a table of extra environment variables. Each run also gets `VIGIL_PROJECT`, `VIGIL_JOB` and `VIGIL_TRIGGER`. |
-| `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (empty before the first), so "only when something changed" is a one-liner, e.g. `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"`. A manual `vigil run` skips the precheck. Not for keepalive jobs. |
+| `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (`1970-01-01T00:00:00+00:00` before the first, together with `VIGIL_FIRST_RUN=1`), so "only when something changed" is a one-liner, e.g. `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"`. A manual `vigil run` skips the precheck. Not for keepalive jobs. |
 | `run_at_load` | also run when the agent is loaded |
 | `restart_delay` | for keepalive jobs: launchd's minimum time between restarts (default 10 s) |
 

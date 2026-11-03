@@ -113,13 +113,17 @@ def _reap_orphan(spec: dict) -> None:
 
 
 PRECHECK_TIMEOUT_S = 120
+NEVER_RAN = "1970-01-01T00:00:00+00:00"
 
 
 def _precheck(spec: dict, trigger: str, jdir: Path) -> int | None:
     """Run the job's precheck. None: go ahead with the run. A number: the run was skipped (recorded), exit code."""
     hb = state.read_heartbeat(spec["project"], spec["job"])
     env = _run_env(spec, trigger)
-    env["VIGIL_LAST_RAN"] = hb.get("last_ran") or ""
+    # never ran: the epoch, so a "changed since" check (git log --since=...) sees everything and lets the first run
+    # through; an empty value would make `git log --since=""` list nothing and skip the job forever
+    env["VIGIL_LAST_RAN"] = hb.get("last_ran") or NEVER_RAN
+    env["VIGIL_FIRST_RUN"] = "" if hb.get("last_ran") else "1"
     try:
         res = subprocess.run(spec["precheck"], cwd=spec["cwd"], env=env, capture_output=True, text=True,
                              timeout=PRECHECK_TIMEOUT_S, stdin=subprocess.DEVNULL, start_new_session=True)

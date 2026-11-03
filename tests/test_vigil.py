@@ -685,13 +685,13 @@ class RunnerTests(unittest.TestCase):
         seen = self.tmp / "last_ran"
         s = self.spec(["/bin/sh", "-c", f"touch {marker}"])
         # the precheck records what it was told and passes only when the file 'go' exists
-        s["precheck"] = ["/bin/sh", "-c", f'printf "%s" "$VIGIL_LAST_RAN" > {seen}; echo nothing new; test -e go']
+        s["precheck"] = ["/bin/sh", "-c", f'printf "%s|%s" "$VIGIL_LAST_RAN" "$VIGIL_FIRST_RUN" > {seen}; echo nothing new; test -e go']
         self.assertEqual(runner.run_job(s, "launchd"), 0)
         hb = state.read_heartbeat("demo", "j")
         self.assertEqual(hb["last_result"], "skipped")
         self.assertIn("precheck exited 1: nothing new", hb["last_error"])
         self.assertFalse(marker.exists())
-        self.assertEqual(seen.read_text(), "")
+        self.assertEqual(seen.read_text(), "1970-01-01T00:00:00+00:00|1")
         self.assertIn("nothing new", Path(hb["last_log"]).read_text())
 
         (self.tmp / "go").touch()
@@ -703,12 +703,26 @@ class RunnerTests(unittest.TestCase):
 
         (self.tmp / "go").unlink()
         runner.run_job(s, "launchd")
-        self.assertEqual(seen.read_text(), first_ran)  # the precheck learns when the job last really ran
+        self.assertEqual(seen.read_text(), first_ran + "|")  # the precheck learns when the job last really ran
         self.assertEqual(state.read_heartbeat("demo", "j")["last_ran"], first_ran)
 
         marker.unlink()
         runner.run_job(s, "manual")  # vigil run means now: no precheck
         self.assertTrue(marker.exists())
+
+    def test_git_since_precheck_lets_the_first_run_through(self):
+        repo = self.tmp / "repo"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        old = dict(os.environ, GIT_COMMITTER_DATE="2026-01-01T10:00:00+00:00", GIT_AUTHOR_DATE="2026-01-01T10:00:00+00:00")
+        subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q",
+                        "--allow-empty", "-m", "c1"], check=True, env=old)
+        s = self.spec(["/usr/bin/true"])
+        s["cwd"] = str(repo)
+        s["precheck"] = ["sh", "-c", 'test -n "$(git log --since="$VIGIL_LAST_RAN" --format=%h)"']
+        runner.run_job(s, "launchd")
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "ok")
+        runner.run_job(s, "launchd")  # nothing committed since
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "skipped")
 
     def test_logs_and_records_are_private(self):
         runner.run_job(self.spec(["/bin/echo", "secret output"]), "manual")
