@@ -203,11 +203,11 @@ def usage_command() -> list[str] | None:
     return [default, "--show"] if os.access(default, os.X_OK) else None
 
 
-def usage_gate(account: str, limit: float, env: dict) -> tuple[bool, str]:
-    """(run?, reason). Skips when any rate-limit window of the profile is above `limit` percent.
+def read_usage(account: str, env: dict) -> tuple[dict | None, str]:
+    """The profile's live rate-limit windows {window: {used_percentage, resets_at}}, freshly read, or (None, why).
 
-    Reads <profile dir>/usage/last-usage.json ({"rate_limits": {window: {used_percentage, resets_at}}}) after
-    asking the usage command for a fresh reading. Without a fresh reading the run goes ahead, and says so.
+    Reads <profile dir>/usage/last-usage.json ({"rate_limits": {...}}) after asking the usage command for a fresh
+    reading. A reading older than 15 minutes counts as none.
     """
     cmd = usage_command()
     if cmd:
@@ -220,17 +220,30 @@ def usage_gate(account: str, limit: float, env: dict) -> tuple[bool, str]:
         age = time.time() - cache.stat().st_mtime
         limits = json.loads(cache.read_text()).get("rate_limits") or {}
     except (OSError, json.JSONDecodeError):
-        return True, f"usage unknown for profile {account} (no reading); ran anyway"
+        return None, f"usage unknown for profile {account} (no reading)"
     if age > USAGE_FRESH_S:
-        return True, f"usage unknown for profile {account} (last reading {int(age // 60)} min old); ran anyway"
+        return None, f"usage unknown for profile {account} (last reading {int(age // 60)} min old)"
     now = time.time()
-    live = {k: w for k, w in limits.items()
+    live = {k: {"used_percentage": w["used_percentage"], "resets_at": w.get("resets_at")}
+            for k, w in limits.items()
             if isinstance(w, dict) and w.get("used_percentage") is not None and (w.get("resets_at") or now + 1) > now}
-    over = {k: w["used_percentage"] for k, w in live.items() if w["used_percentage"] > limit}
-    shown = ", ".join(f"{k} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
+    return live, ""
+
+
+def describe_usage(live: dict) -> str:
+    return ", ".join(f"{k} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
+
+
+def usage_gate(account: str, limit: float, env: dict, reading: tuple[dict | None, str] | None = None) -> tuple[bool, str]:
+    """(run?, reason). Skips when any live rate-limit window of the profile is above `limit` percent.
+    Without a fresh reading the run goes ahead, and says so."""
+    live, why = reading if reading is not None else read_usage(account, env)
+    if live is None:
+        return True, f"{why}; ran anyway"
+    over = [k for k, w in live.items() if w["used_percentage"] > limit]
     if over:
-        return False, f"profile {account} is above {limit:g}% ({shown}); run skipped"
-    return True, f"profile {account} usage {shown}; limit {limit:g}%"
+        return False, f"profile {account} is above {limit:g}% ({describe_usage(live)}); run skipped"
+    return True, f"profile {account} usage {describe_usage(live)}; limit {limit:g}%"
 
 
 def poll_interval() -> float:

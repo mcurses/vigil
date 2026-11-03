@@ -117,6 +117,19 @@ refreshes that file, under the job's profile. The command is `~/.claude/hooks/in
 `VIGIL_USAGE_COMMAND` overrides it, and an empty value means no refresh. Expired windows don't count. If no reading is
 younger than 15 minutes, the run goes ahead and the log says "usage unknown".
 
+**Cost.** Every run of every job appends a record to `runs.jsonl` in its state directory. For an agent run the
+record holds:
+
+- the profile and model;
+- the session id;
+- the tokens (input, output, cache read, cache write, in total and per model), summed from the session's transcript
+  and its subagents' transcripts, one count per API message;
+- the profile's usage per window right before the start and right after the stop, and the difference.
+
+Tokens are exact. The usage difference is an upper bound, because other sessions on the same profile spend from the same
+windows at the same time. `vigil cost` adds the records up per job. For a profile's `seven_day` window, the summed
+difference is the share of that profile's weekly allowance the runs used.
+
 The job's folder must be trusted by that profile: run `claude` there once and accept the prompt. Otherwise the run
 fails with that reason. What vigil relies on in the Claude CLI is written down in
 `docs/claude-background-sessions.md`.
@@ -130,6 +143,7 @@ fails with that reason. What vigil relies on in the Claude CLI is written down i
 | `vigil status [--json] [--project P] [-v]` | every job installed on this machine. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
+| `vigil cost [--days N \| --since DATE] [--project P] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.

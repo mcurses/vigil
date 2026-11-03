@@ -26,6 +26,16 @@ def t(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s).replace(tzinfo=TZ)
 
 
+class UsageDeltaTests(unittest.TestCase):
+    def test_jittering_reset_time_is_the_same_window(self):
+        from vigil import cost
+        before = {"seven_day": {"used_percentage": 33.0, "resets_at": 1793912399},
+                  "five_hour": {"used_percentage": 80.0, "resets_at": 1793700000}}
+        after = {"seven_day": {"used_percentage": 34.5, "resets_at": 1793912400},
+                 "five_hour": {"used_percentage": 2.0, "resets_at": 1793718000}}  # a new 5-hour window
+        self.assertEqual(cost.usage_delta(before, after), {"seven_day": 1.5})
+
+
 class DurationTests(unittest.TestCase):
     def test_parse(self):
         self.assertEqual(parse_duration("30s"), 30)
@@ -364,7 +374,15 @@ if "--bg" in args:
     import re
     t = cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()) / (uuid + ".jsonl")
     t.parent.mkdir(parents=True, exist_ok=True)
-    t.write_text(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": "round finished"}}]}}}}) + "\n")
+    def msg(mid, model, out, text=None, sidechain=False):
+        c = [{{"type": "text", "text": text}}] if text else [{{"type": "tool_use", "input": {{}}}}]
+        return json.dumps({{"type": "assistant", "isSidechain": sidechain, "message": {{"id": mid, "model": model, "content": c,
+            "usage": {{"input_tokens": 3, "output_tokens": out, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}}}}}}) + "\n"
+    # m1 streams twice (the last entry counts), m2 is the final reply
+    t.write_text(msg("m1", "claude-opus-5-5", 5) + msg("m1", "claude-opus-5-5", 40) + msg("m2", "claude-opus-5-5", 7, "round finished"))
+    sub = t.with_suffix("") / "subagents"
+    sub.mkdir(parents=True, exist_ok=True)
+    (sub / "agent-x.jsonl").write_text(msg("s1", "claude-haiku-5-5", 11, "sub done", True))
     print("backgrounded · %s · vigil job" % sid)
 elif args[:1] == ["agents"]:
     out = []
@@ -524,6 +542,58 @@ class AgentRunTests(unittest.TestCase):
             self.assertIn("usage unknown", Path(hb["last_log"]).read_text())
         finally:
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
+
+    def test_run_records_tokens_and_usage_delta(self):
+        bump = self.tmp / "bump-usage"
+        bump.write_text(f"""#!{sys.executable}
+import json, os, pathlib, time
+f = pathlib.Path(os.environ["CLAUDE_CONFIG_DIR"]) / "usage" / "last-usage.json"
+f.parent.mkdir(parents=True, exist_ok=True)
+n = json.loads(f.read_text())["rate_limits"]["five_hour"]["used_percentage"] + 2 if f.exists() else 40
+f.write_text(json.dumps({{"rate_limits": {{
+    "five_hour": {{"used_percentage": n, "resets_at": 4102444800}},
+    "seven_day": {{"used_percentage": 30, "resets_at": 4102444800}}}}}}))
+""")
+        bump.chmod(0o755)
+        os.environ["VIGIL_USAGE_COMMAND"] = str(bump)
+        try:
+            state.write_spec(self.spec())
+            self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        finally:
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_tokens"], {"input": 9, "output": 58, "cache_read": 3000, "cache_write": 600})
+        self.assertEqual(hb["last_usage_delta"], {"five_hour": 2.0, "seven_day": 0.0})
+        runs = [json.loads(l) for l in (state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()]
+        self.assertEqual(len(runs), 1)
+        r = runs[0]
+        self.assertEqual((r["kind"], r["profile"], r["model"], r["session_id"]), ("agent", "wa2", "sonnet", "abcd0000"))
+        self.assertEqual(r["tokens"]["by_model"]["claude-haiku-5-5"]["output"], 11)
+        self.assertEqual(r["usage_before"]["five_hour"]["used_percentage"], 40)
+        self.assertIn("tokens: input 9, output 58", Path(r["log"]).read_text())
+
+        from vigil import cost
+        since = state.now() - dt.timedelta(days=7)
+        summary = cost.summarize(cost.read_runs(since), since, state.now())
+        self.assertEqual(summary["total"]["runs"], 1)
+        self.assertEqual(summary["total"]["tokens"]["output"], 58)
+        self.assertEqual(summary["usage_delta_by_profile"], {"wa2": {"five_hour": 2.0, "seven_day": 0.0}})
+        out = subprocess.run([sys.executable, "-m", "vigil", "cost"], capture_output=True, text=True,
+                             env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")))
+        self.assertIn("demo/daily", out.stdout)
+        self.assertIn("wa2: five_hour +2%", out.stdout)
+
+    def test_skipped_run_is_recorded_but_not_counted(self):
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        try:
+            self._usage(95)
+            runner.run_job(self.spec(max_usage=90), "launchd")
+        finally:
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+        from vigil import cost
+        since = state.now() - dt.timedelta(days=1)
+        total = cost.summarize(cost.read_runs(since), since, state.now())["total"]
+        self.assertEqual((total["runs"], total["skipped"]), (0, 1))
 
     def test_missing_profile_fails(self):
         self.assertEqual(runner.run_job(self.spec(account="ghost"), "manual"), 1)

@@ -13,7 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from vigil import state
+from vigil import cost, state
 
 KEEP_LOGS = 50
 KILL_GRACE_S = 10
@@ -146,7 +146,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
             )
         except OSError as e:
             log.write(f"# could not start: {e}\n")
-            return _finish(project, job, start, log_path, "failed", 127, trigger, error=str(e))
+            return _finish(project, job, start, log_path, "failed", 127, trigger, error=str(e), extra={"kind": "script"})
 
         state.update_heartbeat(
             project, job, state="running", pid=proc.pid, wrapper_pid=os.getpid(),
@@ -176,7 +176,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 signal.signal(s, h)
         log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s\n")
     _prune_logs(logdir)
-    return _finish(project, job, start, log_path, result, code, trigger, error=error)
+    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra={"kind": "script"})
 
 
 def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
@@ -195,13 +195,18 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
 
     old = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     info: dict = {}
+    extra: dict = {"kind": "agent", "profile": account, "model": spec["agent"].get("model")}
     result, code, error = "failed", 1, None
     with open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
         try:
+            reading = agent.read_usage(account, env)
+            extra["usage_before"] = reading[0]
+            if reading[0] is None:
+                log.write(f"# usage before: {reading[1]}\n")
             limit = spec["agent"].get("max_usage")
             if limit is not None:
-                go, why = agent.usage_gate(account, float(limit), env)
+                go, why = agent.usage_gate(account, float(limit), env, reading)
                 log.write(f"# usage: {why}\n")
                 if not go:
                     result, code = "skipped", 0
@@ -223,10 +228,24 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             if result in ("timeout", "stopped") or spec["agent"].get("when_done", "stop") == "stop":
                 agent.stop_session(info["claude_id"], env)
                 log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
+            extra["session_id"] = info["claude_id"]
             if info.get("session_uuid"):
-                reply = agent.last_reply(agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"]))
+                tpath = agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
+                extra["session_uuid"] = info["session_uuid"]
+                reply = agent.last_reply(tpath)
                 if reply:
                     log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
+                extra["tokens"] = cost.transcript_tokens(tpath)
+                t = extra["tokens"]["total"]
+                log.write(f"# tokens: input {t['input']}, output {t['output']}, cache read {t['cache_read']}, "
+                          f"cache write {t['cache_write']} ({extra['tokens']['messages']} messages)\n")
+            after, why_after = agent.read_usage(account, env)
+            extra["usage_after"] = after
+            extra["usage_delta"] = cost.usage_delta(extra.get("usage_before"), after)
+            log.write(f"# usage after: {agent.describe_usage(after) if after is not None else why_after}\n")
+            if extra["usage_delta"]:
+                log.write("# usage delta (upper bound): " + ", ".join(
+                    f"{k} {v:+g}%" for k, v in sorted(extra["usage_delta"].items())) + "\n")
         except _Skip as e:
             error = str(e)
         except agent.AgentError as e:
@@ -238,10 +257,10 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 signal.signal(s, h)
         log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s\n")
     _prune_logs(log_path.parent)
-    return _finish(project, job, start, log_path, result, code, trigger, error=error)
+    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra)
 
 
-def _finish(project, job, start, log_path, result, code, trigger, error=None) -> int:
+def _finish(project, job, start, log_path, result, code, trigger, error=None, extra=None) -> int:
     end = state.now()
     hb = state.read_heartbeat(project, job)
     if result == "ok":
@@ -270,7 +289,17 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None) ->
     )
     if result == "ok":
         fields["last_ok"] = state.iso(end)
+    extra = extra or {}
+    if "tokens" in extra:
+        fields["last_tokens"] = extra["tokens"]["total"]
+    if extra.get("usage_delta") is not None and "usage_after" in extra:
+        fields["last_usage_delta"] = extra["usage_delta"]
     state.update_heartbeat(project, job, **fields)
+    cost.append_run(project, job, {
+        "project": project, "job": job, "trigger": trigger,
+        "start": state.iso(start), "end": state.iso(end), "duration_s": fields["last_duration_s"],
+        "result": result, "exit": code, "error": error, "log": str(log_path), **extra,
+    })
     return code
 
 

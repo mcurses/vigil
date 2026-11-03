@@ -106,6 +106,45 @@ def cmd_status(args) -> int:
     return 0
 
 
+def cmd_cost(args) -> int:
+    import datetime as dt
+    from vigil import cost
+
+    until = state.now()
+    if args.since:
+        since = dt.datetime.fromisoformat(args.since)
+        since = since if since.tzinfo else since.astimezone()
+    else:
+        since = until - dt.timedelta(days=args.days)
+    data = cost.summarize(cost.read_runs(since, args.project), since, until)
+    if args.json:
+        json.dump(data, sys.stdout, indent=2)
+        print()
+        return 0
+    print(f"vigil runs from {data['since']} to {data['until']}")
+    if not data["jobs"]:
+        print("no runs in this period")
+        return 0
+    rows = [("JOB", "RUNS", "SKIPPED", "FAILED", "TIME", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE", "USAGE Δ")]
+    for j in [*data["jobs"], {**data["total"], "project": "", "job": "TOTAL", "usage_delta": {}}]:
+        t = j["tokens"]
+        delta = "; ".join(f"{prof}: " + ", ".join(f"{w} {v:+g}%" for w, v in sorted(ws.items()))
+                          for prof, ws in sorted(j["usage_delta"].items())) or "-"
+        name = f"{j['project']}/{j['job']}" if j["project"] else j["job"]
+        rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), format_duration(j["duration_s"]),
+                     cost.fmt_tokens(t["input"]), cost.fmt_tokens(t["output"]), cost.fmt_tokens(t["cache_read"]),
+                     cost.fmt_tokens(t["cache_write"]), delta))
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    if data["usage_delta_by_profile"]:
+        print("\nShare of each profile's windows used by these runs (upper bound):")
+        for prof, ws in sorted(data["usage_delta_by_profile"].items()):
+            print(f"  {prof}: " + ", ".join(f"{w} {v:+g}%" for w, v in sorted(ws.items())))
+    print(f"\n{data['note']}")
+    return 0
+
+
 def cmd_run(args) -> int:
     spec = _resolve_spec(args.job, args.file)
     code = runner.run_job(spec, "manual")
@@ -171,6 +210,13 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("--project", help="only this project")
         p.add_argument("-v", "--verbose", action="store_true")
         p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("cost", help="what the runs cost: runs, tokens and usage deltas per job")
+    p.add_argument("--week", action="store_true", help="the last 7 days (the default)")
+    p.add_argument("--days", type=int, default=7, help="the last N days")
+    p.add_argument("--since", help="from this date or ISO time instead")
+    p.add_argument("--project", help="only this project")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_cost)
     p = with_file(sub.add_parser("run", help="run a job now, through the same wrapper"))
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_run)
