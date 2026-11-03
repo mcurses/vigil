@@ -18,6 +18,25 @@ import tempfile
 from pathlib import Path
 
 
+def private_open(path: Path, mode: str):
+    """open(), but a file it creates is readable by its owner only: logs hold job output."""
+    flags = {"w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC, "a": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+             "a+": os.O_RDWR | os.O_CREAT | os.O_APPEND}[mode]
+    return os.fdopen(os.open(path, flags, 0o600), mode)
+
+
+def ensure_dir(path: Path) -> Path:
+    """mkdir -p with 0700 for what it creates (the state root and job directories)."""
+    missing = []
+    p = path
+    while not p.exists():
+        missing.append(p)
+        p = p.parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
 def state_root() -> Path:
     env = os.environ.get("VIGIL_STATE_DIR")
     if env:
@@ -43,7 +62,7 @@ def parse_iso(s: str | None) -> dt.datetime | None:
 
 
 def write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir(path.parent)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w") as f:

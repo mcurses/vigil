@@ -20,6 +20,8 @@ from vigil.jobfile import JobFileError, load
 from vigil.schedule import Schedule, ScheduleError, parse_duration
 
 TZ = dt.timezone(dt.timedelta(hours=1))
+# never read the machine's own vigil config in tests
+os.environ["VIGIL_CONFIG"] = os.path.join(tempfile.mkdtemp(), "no-config.toml")
 
 
 def t(s: str) -> dt.datetime:
@@ -317,8 +319,8 @@ class AgentJobFileTests(unittest.TestCase):
         return load(self.tmp / "vigil" / "jobs.toml")
 
     def test_valid(self):
-        j = self.load('brief = "docs/OWNER.md"\naccount = "wa2"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
-        self.assertEqual(j.agent, {"account": "wa2", "brief": "docs/OWNER.md", "model": "sonnet",
+        j = self.load('brief = "docs/OWNER.md"\naccount = "alpha"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
+        self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "model": "sonnet",
                                    "permission": "acceptEdits", "role": "maintainer", "when_done": "stop"})
         self.assertIsNone(j.run)
 
@@ -419,21 +421,26 @@ class AgentRunTests(unittest.TestCase):
         }
         self._old = {k: os.environ.get(k) for k in [*self.env, "FAKE_CLAUDE_MODE"]}
         os.environ.update(self.env)
-        for prof in (".claude-wa2", ".claude-work"):
+        for prof in (".claude-alpha", ".claude-team"):
             (self.tmp / prof / "plugins").mkdir(parents=True)
             (self.tmp / prof / ".claude.json").write_text("{}")
             (self.tmp / prof / "plugins" / "installed_plugins.json").write_text('{"plugins": {"axos@axos": []}}')
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
+        cfg = self.tmp / "config.toml"
+        cfg.write_text('no_channel_profiles = ["team*"]\n')
+        self._old_cfg = os.environ.get("VIGIL_CONFIG")
+        os.environ["VIGIL_CONFIG"] = str(cfg)
 
     def tearDown(self):
+        os.environ["VIGIL_CONFIG"] = self._old_cfg
         for k, v in self._old.items():
             if v is None:
                 os.environ.pop(k, None)
             else:
                 os.environ[k] = v
 
-    def spec(self, account="wa2", timeout=None, **agent):
+    def spec(self, account="alpha", timeout=None, **agent):
         a = {"account": account, "prompt": "do the round", "role": "maintainer", "model": "sonnet",
              "permission": "acceptEdits", "when_done": "stop"}
         a.update(agent)
@@ -451,12 +458,12 @@ class AgentRunTests(unittest.TestCase):
     def test_run_to_done_then_stop(self):
         self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
         hb = state.read_heartbeat("demo", "daily")
-        self.assertEqual((hb["last_result"], hb["session_id"], hb["profile"]), ("ok", "abcd0000", "wa2"))
+        self.assertEqual((hb["last_result"], hb["session_id"], hb["profile"]), ("ok", "abcd0000", "alpha"))
         self.assertEqual(hb["agent_state"], "idle/done")
         self.assertTrue(hb["transcript"].endswith("abcd0000-0000-0000-0000-000000000000.jsonl"))
         calls = self.calls()
         start = calls[0]
-        self.assertEqual(start["CLAUDE_CONFIG_DIR"], str(self.tmp / ".claude-wa2"))
+        self.assertEqual(start["CLAUDE_CONFIG_DIR"], str(self.tmp / ".claude-alpha"))
         self.assertEqual(start["VIGIL_JOB"], "daily")
         self.assertEqual(Path(start["cwd"]).resolve(), self.repo.resolve())
         argv = start["argv"]
@@ -471,8 +478,8 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("round finished", log)
         self.assertIn("claude attach abcd0000", log)
 
-    def test_work_profile_gets_no_channel(self):
-        runner.run_job(self.spec(account="work"), "manual")
+    def test_configured_profile_gets_no_channel(self):
+        runner.run_job(self.spec(account="team"), "manual")
         self.assertNotIn("--dangerously-load-development-channels", self.calls()[0]["argv"])
 
     def test_channel_off(self):
@@ -502,7 +509,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("disappeared", state.read_heartbeat("demo", "daily")["last_error"])
 
     def _usage(self, pct, age_s=0):
-        d = self.tmp / ".claude-wa2" / "usage"
+        d = self.tmp / ".claude-alpha" / "usage"
         d.mkdir(parents=True, exist_ok=True)
         f = d / "last-usage.json"
         f.write_text(json.dumps({"rate_limits": {
@@ -567,7 +574,7 @@ f.write_text(json.dumps({{"rate_limits": {{
         runs = [json.loads(l) for l in (state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()]
         self.assertEqual(len(runs), 1)
         r = runs[0]
-        self.assertEqual((r["kind"], r["profile"], r["model"], r["session_id"]), ("agent", "wa2", "sonnet", "abcd0000"))
+        self.assertEqual((r["kind"], r["profile"], r["model"], r["session_id"]), ("agent", "alpha", "sonnet", "abcd0000"))
         self.assertEqual(r["tokens"]["by_model"]["claude-haiku-5-5"]["output"], 11)
         self.assertEqual(r["usage_before"]["five_hour"]["used_percentage"], 40)
         self.assertIn("tokens: input 9, output 58", Path(r["log"]).read_text())
@@ -577,11 +584,11 @@ f.write_text(json.dumps({{"rate_limits": {{
         summary = cost.summarize(cost.read_runs(since), since, state.now())
         self.assertEqual(summary["total"]["runs"], 1)
         self.assertEqual(summary["total"]["tokens"]["output"], 58)
-        self.assertEqual(summary["usage_delta_by_profile"], {"wa2": {"five_hour": 2.0, "seven_day": 0.0}})
+        self.assertEqual(summary["usage_delta_by_profile"], {"alpha": {"five_hour": 2.0, "seven_day": 0.0}})
         out = subprocess.run([sys.executable, "-m", "vigil", "cost"], capture_output=True, text=True,
                              env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")))
         self.assertIn("demo/daily", out.stdout)
-        self.assertIn("wa2: five_hour +2%", out.stdout)
+        self.assertIn("alpha: five_hour +2%", out.stdout)
 
     def test_skipped_run_is_recorded_but_not_counted(self):
         os.environ["VIGIL_USAGE_COMMAND"] = ""
@@ -630,6 +637,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(hb["runs"], 1)
         self.assertIsNone(hb["pid"])
         self.assertIn("hello j", Path(hb["last_log"]).read_text())
+
+    def test_logs_and_records_are_private(self):
+        runner.run_job(self.spec(["/bin/echo", "secret output"]), "manual")
+        jdir = state.job_dir("demo", "j")
+        hb = state.read_heartbeat("demo", "j")
+        for p in (Path(hb["last_log"]), jdir / "runs.jsonl", jdir / "heartbeat.json", jdir / "lock"):
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600, p)
+        for d in (jdir, jdir / "logs", state.state_root()):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o700, d)
 
     def test_failure_counts(self):
         s = self.spec(["/bin/sh", "-c", "exit 3"])

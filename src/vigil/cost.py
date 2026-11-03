@@ -1,7 +1,7 @@
 """What runs cost: a run record per run (runs.jsonl), token sums from transcripts, usage snapshots, and `vigil cost`.
 
 Tokens are exact: summed from the session's transcript and its subagents' transcripts, one count per API message.
-Usage deltas (the profile's rate-limit % after the run minus before) are an upper bound, because Max's other
+Usage deltas (the profile's rate-limit % after the run minus before) are an upper bound, because other
 sessions on the same profile spend from the same windows at the same time.
 """
 
@@ -88,8 +88,8 @@ def _same_window(a, b) -> bool:
 
 def append_run(project: str, job: str, record: dict) -> None:
     path = state.job_dir(project, job) / "runs.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a") as f:
+    state.ensure_dir(path.parent)
+    with state.private_open(path, "a") as f:
         f.write(json.dumps(record, sort_keys=True) + "\n")
 
 

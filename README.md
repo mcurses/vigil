@@ -91,7 +91,7 @@ An agent job's run is a Claude Code background session (`claude --bg`). The wrap
 
 1. checks that the profile exists and has logged in once;
 2. starts the session in the job's folder:
-   - under that profile (`CLAUDE_CONFIG_DIR`, the same mechanism as `claude-as`);
+   - under that profile (`CLAUDE_CONFIG_DIR`);
    - with the model and permission mode;
    - with a prompt that names the job and its reason, the AXOS role to claim, and the brief or prompt;
 3. records the session id in the heartbeat;
@@ -107,14 +107,14 @@ log ends with the session's last reply.
 | `account` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. |
 | `model`, `permission` | Passed through (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`, `bypassPermissions`) |
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. |
-| `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles whose name contains `work` (a Team account needs an Owner to allow channels). |
+| `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
 | `max_usage` | A percentage. The run is skipped (state `skipped`, the reason in the log) when any rate-limit window of the profile is above it. See below. |
 
 **The usage gate** reads `<profile dir>/usage/last-usage.json`
 (`{"rate_limits": {"<window>": {"used_percentage", "resets_at"}}}`). Before reading, it runs a command that
-refreshes that file, under the job's profile. The command is `~/.claude/hooks/inject-usage.sh --show` when that exists;
-`VIGIL_USAGE_COMMAND` overrides it, and an empty value means no refresh. Expired windows don't count. If no reading is
+refreshes that file, under the job's profile: `usage_command` in the local config (below). `VIGIL_USAGE_COMMAND`
+overrides it, and an empty value means no refresh. Expired windows don't count. If no reading is
 younger than 15 minutes, the run goes ahead and the log says "usage unknown".
 
 **Cost.** Every run of every job appends a record to `runs.jsonl` in its state directory. For an agent run the
@@ -165,6 +165,16 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 `vigil status --json` is the one source for anything that shows jobs elsewhere: a board feeder, a sidebar. Its shape
 is `{"schema": 1, "host", "generated_at", "jobs": [...]}`; see `src/vigil/status.py`.
 
+## Local config
+
+`~/.config/vigil/config.toml` (or `$VIGIL_CONFIG`) holds what belongs to this machine rather than to a repo. All of
+it is optional:
+
+```toml
+usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile dir>/usage/last-usage.json
+no_channel_profiles = ["*team*"]                         # profiles (fnmatch) whose agent jobs get no AXOS channel
+```
+
 ## Where things live
 
 - `~/Library/LaunchAgents/vigil.<project>.<job>.plist`: the launchd agent. It starts `python -m vigil _run <project> <job>`.
@@ -173,8 +183,10 @@ is `{"schema": 1, "host", "generated_at", "jobs": [...]}`; see `src/vigil/status
   - `heartbeat.json`;
   - `lock`;
   - `logs/`: one file per run, the newest 50 kept;
+  - `runs.jsonl`: one record per run (see Cost);
   - `launchd.log`: the wrapper's own output.
 
+Directories are created 0700 and logs and records 0600, because they hold job output.
 `VIGIL_STATE_DIR`, `VIGIL_LAUNCH_AGENTS_DIR` and `VIGIL_LAUNCHCTL` override these locations, for tests.
 
 ## Tests

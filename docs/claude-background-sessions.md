@@ -21,20 +21,20 @@ a research preview, so re-check this page when Claude Code changes. Everything v
 
 ## The design's open questions
 
-1. **Does `claude agents --json` cover every account?** No, only the profile it runs under. The Ensemble review found
-   this; vigil sidesteps it by always listing with the job's own profile. That review also saw dead background jobs
+1. **Does `claude agents --json` cover every account?** No, only the profile it runs under (an outside review found
+   this); vigil sidesteps it by always listing with the job's own profile. That review also saw dead background jobs
    listed as "blocked", so vigil's status comes from its own heartbeat and treats Claude's listing only as the run's
    progress.
 2. **Can attach be read-only?** `claude attach` has no read-only option: it opens the session for typing. Watching
-   without typing means `claude logs <id>`, a raw terminal dump with ANSI codes. meum's "watch" should use logs, or
+   without typing means `claude logs <id>`, a raw terminal dump with ANSI codes. A viewer's "watch" should use logs, or
    strip the codes.
 3. **How stable is `--bg`?** It's still a research preview. Its daemon state lives under `/tmp/cc-daemon-<uid>`, so it
    doesn't survive a reboot. A run that a reboot interrupts ends as "failed: the background session disappeared". The
-   fallback (a zmx session running `claude`) would only replace `agent.start`, `find_session` and `stop_session`.
+   fallback (a terminal multiplexer session running `claude`) would only replace `agent.start`, `find_session` and `stop_session`.
 
 ## Not verified yet
 
-- `agents --json` on a work (Team) profile. The channel stays off there by rule, but the listing should behave the
-  same.
+- `agents --json` on a Team-account profile. vigil can switch the channel off there (`no_channel_profiles`), but the
+  listing should behave the same.
 - How a session that is waiting on a permission prompt shows up. Probably `blocked`; until the timeout, vigil just
   keeps waiting.

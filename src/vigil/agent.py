@@ -18,7 +18,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from vigil import state
+from vigil import config, state
 
 CHANNEL_ARGS = ["--dangerously-load-development-channels", "plugin:axos@axos"]
 DEFAULT_TIMEOUT_S = 2 * 3600
@@ -49,7 +49,8 @@ def profile_dir(account: str) -> Path:
 
 
 def profile_env(account: str, base: dict) -> dict:
-    """The environment for a session under this profile (the same mechanism as claude-as)."""
+    """The environment for a session under this profile: Claude Code keeps a profile's login and settings in the
+    directory CLAUDE_CONFIG_DIR names."""
     env = dict(base)
     if account == "default":
         env.pop("CLAUDE_CONFIG_DIR", None)
@@ -71,10 +72,11 @@ def check_profile(account: str) -> str | None:
 
 
 def wants_channel(account: str, spec_agent: dict) -> bool:
-    """The AXOS channel, unless switched off or on a work profile (a Team account needs an Owner for channels)."""
+    """The AXOS channel, unless the job switches it off or the local config excludes the profile (no_channel_profiles,
+    e.g. a team account whose admin hasn't allowed channels)."""
     if spec_agent.get("channel") is False:
         return False
-    if "work" in account:
+    if not config.channel_allowed(account):
         return False
     plugins = profile_dir(account) / "plugins" / "installed_plugins.json"
     try:
@@ -96,11 +98,13 @@ def build_prompt(spec: dict, trigger: str) -> str:
             "do not force it: say so in one AXOS message to that role and end."
         )
     if a.get("brief"):
-        lines.append(f"Your brief is the file {a['brief']} in this repository. Read it and do what it asks for this run.")
+        brief = Path(spec["root"]) / a["brief"]
+        where = a["brief"] if os.path.realpath(spec["root"]) == os.path.realpath(spec["cwd"]) else str(brief)
+        lines.append(f"Your brief is the file {where}. Read it and do what it asks for this run.")
     if a.get("prompt"):
         lines.append(a["prompt"])
     lines.append(
-        "Nobody is watching this terminal. Questions for Max go through AXOS. "
+        "Nobody is watching this terminal. Questions for your human go through AXOS. "
         "When the work for this run is finished, end your turn; vigil then closes this session."
     )
     return "\n\n".join(lines)
@@ -196,11 +200,7 @@ USAGE_FRESH_S = 15 * 60
 
 def usage_command() -> list[str] | None:
     """The command that refreshes a profile's usage cache (run under the profile's CLAUDE_CONFIG_DIR)."""
-    env = os.environ.get("VIGIL_USAGE_COMMAND")
-    if env is not None:
-        return env.split() if env.strip() else None
-    default = os.path.expanduser("~/.claude/hooks/inject-usage.sh")
-    return [default, "--show"] if os.access(default, os.X_OK) else None
+    return config.usage_command()
 
 
 def read_usage(account: str, env: dict) -> tuple[dict | None, str]:

@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from vigil import cost, state
+from vigil.state import private_open
 
 KEEP_LOGS = 50
 KILL_GRACE_S = 10
@@ -61,9 +62,9 @@ def run_job(spec: dict, trigger: str) -> int:
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
     jdir = state.job_dir(project, job)
-    jdir.mkdir(parents=True, exist_ok=True)
+    state.ensure_dir(jdir)
 
-    with open(jdir / "lock", "a+") as lock_f:
+    with private_open(jdir / "lock", "a+") as lock_f:
         if not spec.get("overlap"):
             try:
                 fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -110,7 +111,7 @@ def _reap_orphan(spec: dict) -> None:
 def _new_log(jdir: Path, start, trigger: str) -> Path:
     stamp = start.strftime("%Y%m%dT%H%M%S")
     logdir = jdir / "logs"
-    logdir.mkdir(exist_ok=True)
+    logdir.mkdir(mode=0o700, exist_ok=True)
     log_path = logdir / f"{stamp}-{trigger}.log"
     n = 1
     while log_path.exists():
@@ -135,7 +136,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
     timeout = spec.get("timeout_s")
     argv = spec["run"]
 
-    with open(log_path, "w") as log:
+    with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n")
         log.write(f"# cwd={spec['cwd']}\n# argv={argv}\n")
         log.flush()
@@ -197,7 +198,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     info: dict = {}
     extra: dict = {"kind": "agent", "profile": account, "model": spec["agent"].get("model")}
     result, code, error = "failed", 1, None
-    with open(log_path, "w") as log:
+    with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
         try:
             reading = agent.read_usage(account, env)

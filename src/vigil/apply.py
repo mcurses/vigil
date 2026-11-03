@@ -102,7 +102,9 @@ def execute(p: Plan) -> list[str]:
         if c.action in ("add", "update"):
             path = launchd.plist_path(c.label)
             path.parent.mkdir(parents=True, exist_ok=True)
-            state.job_dir(c.project, c.job).mkdir(parents=True, exist_ok=True)
+            jdir = state.ensure_dir(state.job_dir(c.project, c.job))
+            # launchd creates its log with the default umask (0644); create it first so it stays private
+            state.private_open(jdir / "launchd.log", "a").close()
             path.write_bytes(c.new_plist)
             spec = dict(c.spec, installed_sha=launchd.sha(c.new_plist), applied_at=state.iso(state.now()))
             state.write_spec(spec)
