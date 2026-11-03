@@ -35,6 +35,8 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         st = "failing"
     elif late:
         st = "late"
+    elif hb.get("last_result") == "stopped":
+        st = "stopped"
     elif not hb.get("last_end"):
         st = "waiting"
     else:
@@ -62,7 +64,8 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
-        "next_run": state.iso(sched.next_run(now, last_start, applied_at)),
+        # a late job's launchd schedule is evidently not firing, so a predicted next run would mislead
+        "next_run": None if late else state.iso(sched.next_run(now, last_start, applied_at)),
         "runs": hb.get("runs", 0),
         "consecutive_failures": hb.get("consecutive_failures", 0),
         "skips": hb.get("skips", 0),

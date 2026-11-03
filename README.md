@@ -1,0 +1,129 @@
+# vigil
+
+Background jobs for a project, defined once in the repo and kept honest.
+
+A project lists its jobs in `vigil/jobs.toml`. `vigil apply` turns them into launchd agents on this Mac.
+Every run goes through one wrapper, which:
+
+- holds a lock, so runs don't overlap;
+- enforces the timeout on the whole process group;
+- writes a log per run;
+- keeps a heartbeat file.
+
+`vigil status` then says for each job whether it is ok, failing, running, or **late**. Late means no run finished
+within its interval plus a margin. That is how a dead launchd job becomes visible.
+
+vigil has no daemon of its own: launchd does the scheduling and vigil does the bookkeeping.
+
+## Install
+
+```sh
+uv tool install --editable .
+```
+
+Python 3.11 or newer; no dependencies outside the standard library.
+
+## The job file
+
+```toml
+# vigil/jobs.toml
+project = "shop"                 # optional; defaults to the repo directory's name
+
+[job.board-feed]
+kind    = "script"
+run     = "bin/feed.py --once"   # a path relative to the repo becomes absolute
+every   = "5m"
+host    = "mac"                  # mac, linux, any, or a host name; or a list
+owner   = "role:po"
+why     = "the PO board stays current"
+timeout = "2m"
+
+[job.nightly-backup]
+kind    = "script"
+run     = "tar czf ~/backups/shop.tgz data"
+shell   = true                   # run through /bin/sh -c
+at      = "02:30"                # or a list: ["02:30", "14:30"]
+host    = "mac"
+owner   = "session:ops"
+why     = "a copy of the data off the working tree"
+
+[job.bridge]
+kind      = "script"
+run       = ["bin/bridge", "--serve"]
+keepalive = true                 # launchd restarts it when it exits
+host      = "mac"
+owner     = "role:dev"
+why       = "keeps the bridge to the app running"
+```
+
+| Field | |
+|---|---|
+| `kind` | `script`. `agent` is accepted in the file, but apply skips it for now. |
+| one schedule | `every` (a duration), `at` (`HH:MM`, or a list of them), `calendar` (a table, or a list of tables, with `minute`, `hour`, `day`, `weekday` 0–7 where 0 and 7 are Sunday, and `month`), or `keepalive = true` |
+| `host`, `owner`, `why` | required |
+| `run` | a string (split like a shell would split it), or a list. With `shell = true`, the string goes to `/bin/sh -c`. |
+| `cwd` | the working directory, relative to the repo (default: the repo root) |
+| `timeout` | stops the run's whole process group: SIGTERM, then SIGKILL after 10 s. The heartbeat records `timeout`. |
+| `grace` | how long after the due time a missing run counts as late. Default for `every` jobs: the timeout plus the larger of 60 s and a tenth of the interval. Default for calendar jobs: the timeout plus 5 min. |
+| `overlap` | `false` (the default): a run that finds the previous run still going is skipped and counted |
+| `env` | a table of extra environment variables. Each run also gets `VIGIL_PROJECT`, `VIGIL_JOB` and `VIGIL_TRIGGER`. |
+| `run_at_load` | also run when the agent is loaded |
+| `restart_delay` | for keepalive jobs: launchd's minimum time between restarts (default 10 s) |
+
+Durations look like `30s`, `5m`, `1h30m` or `2d`.
+
+## Commands
+
+| Command | |
+|---|---|
+| `vigil diff` | what `apply` would change, with the plist diff |
+| `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. It refuses to overwrite a plist that was edited by hand, or one vigil didn't install, unless you pass `--force`. |
+| `vigil status [--json] [--project P] [-v]` | every job installed on this machine. `list` is the same. |
+| `vigil run <job>` | runs a job now, through the same wrapper |
+| `vigil logs <job> [-n N] [--list]` | the latest run's log |
+| `vigil stop <job>` | stops the current run |
+
+You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.
+
+### States
+
+| State | Meaning |
+|---|---|
+| `running` | a run is going now |
+| `ok` | the last run succeeded and the next one isn't overdue |
+| `failing` | the last run failed or timed out, or its wrapper died mid-run |
+| `late` | no run finished within the interval plus the grace period, or since the last calendar time plus the grace period |
+| `stopped` | the last run was stopped with `vigil stop`, and the next one isn't overdue |
+| `waiting` | installed, and it hasn't run yet but isn't overdue either |
+| `down` | a keepalive job that isn't running |
+| `unloaded` | the spec is installed, but launchd doesn't have the agent loaded |
+
+`vigil status --json` is the one source for anything that shows jobs elsewhere: a board feeder, a sidebar. Its shape
+is `{"schema": 1, "host", "generated_at", "jobs": [...]}`; see `src/vigil/status.py`.
+
+## Where things live
+
+- `~/Library/LaunchAgents/vigil.<project>.<job>.plist`: the launchd agent. It starts `python -m vigil _run <project> <job>`.
+- `~/.local/state/vigil/<project>/<job>/` holds:
+  - `spec.json`: what apply installed;
+  - `heartbeat.json`;
+  - `lock`;
+  - `logs/`: one file per run, the newest 50 kept;
+  - `launchd.log`: the wrapper's own output.
+
+`VIGIL_STATE_DIR`, `VIGIL_LAUNCH_AGENTS_DIR` and `VIGIL_LAUNCHCTL` override these locations, for tests.
+
+## Tests
+
+```sh
+PYTHONPATH=src python3 -m unittest -v tests/test_vigil.py
+```
+
+The tests replace launchctl with a fake that records calls, so nothing gets installed.
+
+## Not yet
+
+- Agent jobs (`claude --bg` with a fixed account and an AXOS role).
+- Reporting failures and late jobs as a message to their owner.
+- systemd on Linux.
+- Choosing the account with the most usage left.

@@ -40,6 +40,7 @@ def cmd_apply(args) -> int:
     plan = applymod.plan(project, force=args.force)
     if plan.conflicts:
         _print_plan(plan, verbose=True)
+        sys.stdout.flush()
         print("\nvigil: nothing applied; resolve the conflicts above or pass --force", file=sys.stderr)
         return 1
     done = applymod.execute(plan)
