@@ -25,10 +25,10 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
     crashed = hb.get("state") == "running" and not running
     late = None if running else sched.late_since(now, last_end, applied_at, int(spec["grace_s"]))
 
-    if not is_loaded:
-        st = "unloaded"
-    elif running:
+    if running:
         st = "running"
+    elif not is_loaded:
+        st = "unloaded"
     elif sched.keepalive:
         st = "down"
     elif crashed or hb.get("last_result") in ("failed", "timeout"):
@@ -64,8 +64,8 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
-        # a late job's launchd schedule is evidently not firing, so a predicted next run would mislead
-        "next_run": None if late else state.iso(sched.next_run(now, last_start, applied_at)),
+        # a late or unloaded job's launchd schedule is not firing, so a predicted next run would mislead
+        "next_run": None if late or not is_loaded else state.iso(sched.next_run(now, last_start, applied_at)),
         "runs": hb.get("runs", 0),
         "consecutive_failures": hb.get("consecutive_failures", 0),
         "skips": hb.get("skips", 0),

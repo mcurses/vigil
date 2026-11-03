@@ -47,6 +47,19 @@ host    = "mac"
 owner   = "session:ops"
 why     = "a copy of the data off the working tree"
 
+[job.daily-round]
+kind       = "agent"                # a run is a Claude Code background session
+brief      = "docs/OWNER.md"        # a file in the repo the session reads; or prompt = "..."
+account    = "default"              # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>)
+model      = "sonnet"
+permission = "acceptEdits"
+role       = "maintainer"           # the AXOS role the session claims
+at         = "07:30"
+timeout    = "90m"
+host       = "mac"
+owner      = "role:maintainer"
+why        = "daily round: health, inbox, open questions"
+
 [job.bridge]
 kind      = "script"
 run       = ["bin/bridge", "--serve"]
@@ -58,7 +71,7 @@ why       = "keeps the bridge to the app running"
 
 | Field | |
 |---|---|
-| `kind` | `script`. `agent` is accepted in the file, but apply skips it for now. |
+| `kind` | `script` or `agent` (see Agent jobs) |
 | one schedule | `every` (a duration), `at` (`HH:MM`, or a list of them), `calendar` (a table, or a list of tables, with `minute`, `hour`, `day`, `weekday` 0–7 where 0 and 7 are Sunday, and `month`), or `keepalive = true` |
 | `host`, `owner`, `why` | required |
 | `run` | a string (split like a shell would split it), or a list. With `shell = true`, the string goes to `/bin/sh -c`. |
@@ -72,6 +85,35 @@ why       = "keeps the bridge to the app running"
 
 Durations look like `30s`, `5m`, `1h30m` or `2d`.
 
+## Agent jobs
+
+An agent job's run is a Claude Code background session (`claude --bg`). The wrapper:
+
+1. checks that the profile exists and has logged in once;
+2. starts the session in the job's folder:
+   - under that profile (`CLAUDE_CONFIG_DIR`, the same mechanism as `claude-as`);
+   - with the model and permission mode;
+   - with a prompt that names the job and its reason, the AXOS role to claim, and the brief or prompt;
+3. records the session id in the heartbeat;
+4. waits until the session's turn is done, or until the timeout (2 h if none is given);
+5. stops the session.
+
+A stopped session keeps its conversation: `claude attach <id>` opens it, and `vigil status -v` shows the id. The run
+log ends with the session's last reply.
+
+| Field | |
+|---|---|
+| `brief` or `prompt` | One is required. `brief` is a path inside the repo. |
+| `account` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. |
+| `model`, `permission` | Passed through (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`, `bypassPermissions`) |
+| `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. |
+| `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles whose name contains `work` (a Team account needs an Owner to allow channels). |
+| `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
+
+The job's folder must be trusted by that profile: run `claude` there once and accept the prompt. Otherwise the run
+fails with that reason. What vigil relies on in the Claude CLI is written down in
+`docs/claude-background-sessions.md`.
+
 ## Commands
 
 | Command | |
@@ -81,7 +123,7 @@ Durations look like `30s`, `5m`, `1h30m` or `2d`.
 | `vigil status [--json] [--project P] [-v]` | every job installed on this machine. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
-| `vigil stop <job>` | stops the current run |
+| `vigil stop <job>` | stops the current run; for an agent job also its Claude session |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.
 
@@ -123,7 +165,7 @@ The tests replace launchctl with a fake that records calls, so nothing gets inst
 
 ## Not yet
 
-- Agent jobs (`claude --bg` with a fixed account and an AXOS role).
 - Reporting failures and late jobs as a message to their owner.
 - systemd on Linux.
 - Choosing the account with the most usage left.
+- Keepalive agent jobs, such as a role that should always have a session.

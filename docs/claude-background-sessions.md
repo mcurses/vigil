@@ -1,0 +1,40 @@
+# Claude Code background sessions: what vigil relies on
+
+These were checked against Claude Code 2.1.317 on 2026-11-03, with probe sessions on the default profile. `--bg` is
+a research preview, so re-check this page when Claude Code changes. Everything vigil needs from the CLI goes through
+`src/vigil/agent.py`.
+
+## Verified
+
+| Question | Answer |
+|---|---|
+| What does `claude --bg` print? | `backgrounded · <8-hex id> · <name>`, then hints. It returns at once with exit 0. The first start also prints `Starting background service…`. |
+| Does the session get the starting process's environment? | Yes. A variable set by the caller was visible inside the session's shell. This is how vigil picks the profile (`CLAUDE_CONFIG_DIR`) and passes `VIGIL_PROJECT` and `VIGIL_JOB`. |
+| How do you know a run's turn is over? | `claude agents --json --all --cwd <dir>` gives the session `"state": "done"` and `"status": "idle"`. While it works: `"working"` with `"busy"`. A stopped session shows `"stopped"`, and the entry loses its `pid`. |
+| What does `claude stop <id>` keep? | The conversation. The entry stays in `--all`, and `claude attach <id>` resumes it. `claude rm <id>` deletes it. |
+| Does `claude respawn <id>` keep the id? | Yes: the same `id` and `sessionId`, and a new pid. A place keyed by the bg id survives a respawn. |
+| Does the AXOS channel flag work unattended? | Yes. `--dangerously-load-development-channels plugin:axos@axos --bg …` starts without a prompt, and the session joins AXOS (it greeted itself as a session of the folder's project). |
+| Untrusted folder? | Refused: `Workspace not trusted. Run claude in <dir> once and accept the trust prompt, then retry.` Exit 1. vigil reports that sentence as the run's error. Run `claude` in the job's folder once, under the job's profile. |
+| Where is the transcript? | `<profile dir>/projects/<cwd with every non-alphanumeric character replaced by '-'>/<sessionId>.jsonl`. vigil copies the last assistant text into the run log. |
+| Session record | `<profile dir>/sessions/<pid>.json` holds `jobId` (the bg id), `sessionId`, `status`, `procStart` and `messagingSocketPath`. |
+| Permission mode when none is given | The shared settings' default; auto mode was on in the probe. Name `permission` in the job to be explicit. |
+
+## The design's open questions
+
+1. **Does `claude agents --json` cover every account?** No, only the profile it runs under. The Ensemble review found
+   this; vigil sidesteps it by always listing with the job's own profile. That review also saw dead background jobs
+   listed as "blocked", so vigil's status comes from its own heartbeat and treats Claude's listing only as the run's
+   progress.
+2. **Can attach be read-only?** `claude attach` has no read-only option: it opens the session for typing. Watching
+   without typing means `claude logs <id>`, a raw terminal dump with ANSI codes. meum's "watch" should use logs, or
+   strip the codes.
+3. **How stable is `--bg`?** It's still a research preview. Its daemon state lives under `/tmp/cc-daemon-<uid>`, so it
+   doesn't survive a reboot. A run that a reboot interrupts ends as "failed: the background session disappeared". The
+   fallback (a zmx session running `claude`) would only replace `agent.start`, `find_session` and `stop_session`.
+
+## Not verified yet
+
+- `agents --json` on a work (Team) profile. The channel stays off there by rule, but the listing should behave the
+  same.
+- How a session that is waiting on a permission prompt shows up. Probably `blocked`; until the timeout, vigil just
+  keeps waiting.
