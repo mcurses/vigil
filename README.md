@@ -73,6 +73,7 @@ why       = "keeps the bridge to the app running"
 |---|---|
 | `kind` | `script` or `agent` (see Agent jobs) |
 | one schedule | `every` (a duration), `at` (`HH:MM`, or a list of them), `calendar` (a table, or a list of tables, with `minute`, `hour`, `day`, `weekday` 0–7 where 0 and 7 are Sunday, and `month`), or `keepalive = true` |
+| `once` | `true` with `at = "YYYY-MM-DD HH:MM"` (local time): a one-off, see below |
 | `host`, `owner`, `why` | required |
 | `run` | a string (split like a shell would split it), or a list. With `shell = true`, the string goes to `/bin/sh -c`. |
 | `cwd` | the working directory, relative to the job file's root, or absolute (default: the root) |
@@ -89,6 +90,41 @@ elsewhere (for a project whose repo is published whole, say) points `cwd` at the
 from the folder above `vigil/` (or `project = "…"`), and `brief` is relative to that root.
 
 Durations look like `30s`, `5m`, `1h30m` or `2d`.
+
+### One-off jobs
+
+```toml
+[job.resume-plan]
+kind  = "agent"
+brief = "docs/plan.md"
+role  = "planner"
+once  = true
+at    = "2026-11-04 18:00"
+host  = "mac"
+owner = "role:planner"
+why   = "pick the plan up again tomorrow evening"
+```
+
+A job with `once = true` runs one time, at the date and time `at` names, and is then over: the wrapper records the
+job as done, takes its agent out of launchd and deletes the plist, with no edit to the job file and no `vigil apply`.
+`vigil status` shows it as `done`; `vigil apply` leaves a done entry alone (it reports `done`) until its entry
+changes, when it is a new one-off, or it leaves the file, when its record goes. A time missed while the Mac slept
+fires on wake (launchd does that); one missed while it was off fires at the next login, because the agent also runs
+at load and the wrapper runs the job whenever its time has come. Before its time, a start at load does nothing. Any
+run counts, a manual `vigil run` too, and a run the precheck or the usage gate skipped as well: the result column
+says what happened.
+
+`vigil once` writes such an entry into the job file and applies it:
+
+```sh
+vigil once "2026-11-04 18:00" --agent --brief docs/plan.md --role planner
+vigil once "2026-11-04 18:00" --run "bin/report.py" --owner role:dev --why "the monthly numbers"
+```
+
+An agent one-off takes `--brief` or `--prompt`, and the agent fields as options (`--account`, `--model`,
+`--permission`, `--role`, `--bell`, `--timeout`). `--role` also owns the job unless `--owner` says otherwise;
+`--why` defaults to the brief or command, `--host` to this machine, and `--name` to `once-<date>-<time>`.
+`--no-apply` only writes the entry. Applying installs a launch agent, like any `vigil apply`.
 
 ## Agent jobs
 
@@ -148,6 +184,7 @@ fails with that reason. What vigil relies on in the Claude CLI is written down i
 |---|---|
 | `vigil diff` | what `apply` would change, with the plist diff |
 | `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. It refuses to overwrite a plist that was edited by hand, or one vigil didn't install, unless you pass `--force`. |
+| `vigil once "YYYY-MM-DD HH:MM" …` | adds a one-off job to the job file and applies it (see One-off jobs) |
 | `vigil status [--json] [--project P] [-v]` | every job installed on this machine. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
@@ -167,6 +204,7 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 | `stopped` | the last run was stopped with `vigil stop`, and the next one isn't overdue |
 | `skipped` | the last run was skipped by its precheck or by the usage gate |
 | `waiting` | installed, and it hasn't run yet but isn't overdue either |
+| `done` | a one-off job that has had its run |
 | `down` | a keepalive job that isn't running |
 | `unloaded` | the spec is installed, but launchd doesn't have the agent loaded |
 
