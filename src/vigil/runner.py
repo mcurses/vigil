@@ -75,6 +75,10 @@ def run_job(spec: dict, trigger: str) -> int:
                 )
                 return 0
         _reap_orphan(spec)
+        if spec.get("precheck") and trigger != "manual":
+            skipped = _precheck(spec, trigger, jdir)
+            if skipped is not None:
+                return skipped
         if spec["kind"] == "agent":
             return _run_agent_locked(spec, trigger, jdir)
         return _run_locked(spec, trigger, jdir)
@@ -106,6 +110,37 @@ def _reap_orphan(spec: dict) -> None:
         _kill_group(pid, signal.SIGKILL)
     state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
                            last_error=f"wrapper had died; stopped its leftover process {pid}")
+
+
+PRECHECK_TIMEOUT_S = 120
+
+
+def _precheck(spec: dict, trigger: str, jdir: Path) -> int | None:
+    """Run the job's precheck. None: go ahead with the run. A number: the run was skipped (recorded), exit code."""
+    hb = state.read_heartbeat(spec["project"], spec["job"])
+    env = _run_env(spec, trigger)
+    env["VIGIL_LAST_RAN"] = hb.get("last_ran") or ""
+    try:
+        res = subprocess.run(spec["precheck"], cwd=spec["cwd"], env=env, capture_output=True, text=True,
+                             timeout=PRECHECK_TIMEOUT_S, stdin=subprocess.DEVNULL, start_new_session=True)
+        code, out = res.returncode, (res.stdout + res.stderr).strip()
+    except subprocess.TimeoutExpired:
+        code, out = 124, f"precheck timed out after {PRECHECK_TIMEOUT_S}s"
+    except OSError as e:
+        code, out = 127, f"precheck could not start: {e}"
+    if code == 0:
+        return None
+    start = state.now()
+    log_path = _new_log(jdir, start, trigger)
+    with private_open(log_path, "w") as log:
+        log.write(f"# vigil {spec['project']}/{spec['job']} trigger={trigger} start={state.iso(start)}\n")
+        log.write(f"# precheck {spec['precheck']} exited {code}: run skipped\n")
+        if out:
+            log.write(out[-4000:] + "\n")
+    _prune_logs(log_path.parent)
+    reason = f"precheck exited {code}" + (f": {out.splitlines()[-1][:200]}" if out else "")
+    return _finish(spec["project"], spec["job"], start, log_path, "skipped", 0, trigger, error=reason,
+                   extra={"kind": spec["kind"], "precheck_exit": code})
 
 
 def _new_log(jdir: Path, start, trigger: str) -> Path:
@@ -290,6 +325,8 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     )
     if result == "ok":
         fields["last_ok"] = state.iso(end)
+    if result != "skipped":
+        fields["last_ran"] = state.iso(start)
     extra = extra or {}
     if "tokens" in extra:
         fields["last_tokens"] = extra["tokens"]["total"]

@@ -75,13 +75,18 @@ why       = "keeps the bridge to the app running"
 | one schedule | `every` (a duration), `at` (`HH:MM`, or a list of them), `calendar` (a table, or a list of tables, with `minute`, `hour`, `day`, `weekday` 0–7 where 0 and 7 are Sunday, and `month`), or `keepalive = true` |
 | `host`, `owner`, `why` | required |
 | `run` | a string (split like a shell would split it), or a list. With `shell = true`, the string goes to `/bin/sh -c`. |
-| `cwd` | the working directory, relative to the repo (default: the repo root) |
+| `cwd` | the working directory, relative to the job file's root, or absolute (default: the root) |
 | `timeout` | stops the run's whole process group: SIGTERM, then SIGKILL after 10 s. The heartbeat records `timeout`. |
 | `grace` | how long after the due time a missing run counts as late. Default for `every` jobs: the timeout plus the larger of 60 s and a tenth of the interval. Default for calendar jobs: the timeout plus 5 min. |
 | `overlap` | `false` (the default): a run that finds the previous run still going is skipped and counted |
 | `env` | a table of extra environment variables. Each run also gets `VIGIL_PROJECT`, `VIGIL_JOB` and `VIGIL_TRIGGER`. |
+| `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (empty before the first), so "only when something changed" is a one-liner, e.g. `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"`. A manual `vigil run` skips the precheck. Not for keepalive jobs. |
 | `run_at_load` | also run when the agent is loaded |
 | `restart_delay` | for keepalive jobs: launchd's minimum time between restarts (default 10 s) |
+
+The job file's root is the folder that holds `vigil/`. It usually is the project's repo, but needn't be: a file kept
+elsewhere (for a project whose repo is published whole, say) points `cwd` at the repo. Its project name then comes
+from the folder above `vigil/` (or `project = "…"`), and `brief` is relative to that root.
 
 Durations look like `30s`, `5m`, `1h30m` or `2d`.
 
@@ -157,7 +162,7 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 | `failing` | the last run failed or timed out, or its wrapper died mid-run |
 | `late` | no run finished within the interval plus the grace period, or since the last calendar time plus the grace period |
 | `stopped` | the last run was stopped with `vigil stop`, and the next one isn't overdue |
-| `skipped` | the last agent run was skipped by the usage gate |
+| `skipped` | the last run was skipped by its precheck or by the usage gate |
 | `waiting` | installed, and it hasn't run yet but isn't overdue either |
 | `down` | a keepalive job that isn't running |
 | `unloaded` | the spec is installed, but launchd doesn't have the agent loaded |

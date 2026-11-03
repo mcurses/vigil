@@ -17,7 +17,7 @@ JOB_FILE = Path("vigil") / "jobs.toml"
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _KNOWN_FIELDS = {
     "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "host", "owner", "why",
-    "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay",
+    "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay", "precheck",
     # agent jobs
     "brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage",
 }
@@ -49,6 +49,7 @@ class Job:
     run_at_load: bool = False
     restart_delay: int = 10
     agent: dict = field(default_factory=dict)
+    precheck: list[str] | None = None
 
     @property
     def label(self) -> str:
@@ -83,6 +84,7 @@ class Job:
             "run_at_load": self.run_at_load,
             "restart_delay_s": self.restart_delay,
             "agent": self.agent,
+            "precheck": self.precheck,
         }
 
 
@@ -188,6 +190,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
         raise JobFileError("a keepalive job runs until stopped; it takes no timeout")
+    precheck = None
+    if "precheck" in raw:
+        if schedule.keepalive:
+            raise JobFileError("a keepalive job takes no precheck")
+        precheck = _parse_run(raw["precheck"], False, root, raw.get("cwd"))
     agent = _parse_agent(raw, root, schedule) if kind == "agent" else {}
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
@@ -212,6 +219,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         run_at_load=bool(raw.get("run_at_load", False)),
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
+        precheck=precheck,
     )
 
 

@@ -115,6 +115,19 @@ class JobFileTests(unittest.TestCase):
         self.assertEqual(j.run, [str(self.tmp.resolve() / "bin/feed.py"), "--once"])
         self.assertEqual(j.to_spec()["grace_s"], 180)
 
+    def test_precheck_parses(self):
+        p = self.write("""
+            [job.critic]
+            kind = "script"
+            run = "/usr/bin/true"
+            precheck = "bin/changed-since --repo ."
+            every = "1d"
+            host = "any"
+            owner = "me"
+            why = "w"
+        """)
+        self.assertEqual(load(p).jobs[0].to_spec()["precheck"], [str(self.tmp.resolve() / "bin/changed-since"), "--repo", "."])
+
     def test_errors_are_collected(self):
         p = self.write("""
             [job.a]
@@ -336,6 +349,27 @@ class AgentJobFileTests(unittest.TestCase):
         ]:
             with self.assertRaisesRegex(JobFileError, msg, msg=extra):
                 self.load(extra)
+
+    def test_job_file_outside_the_tool_repo(self):
+        # e.g. <suite>/tools/shop/vigil/jobs.toml driving a job in ~/code/shop, whose tree is published whole
+        tool_repo = self.tmp / "shop-repo"
+        tool_repo.mkdir()
+        (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent(f"""
+            [job.critic]
+            kind = "agent"
+            brief = "docs/OWNER.md"
+            cwd = "{tool_repo}"
+            every = "14d"
+            host = "any"
+            owner = "role:maintainer"
+            why = "architecture critic"
+        """))
+        j = load(self.tmp / "vigil" / "jobs.toml").jobs[0]
+        spec = j.to_spec()
+        self.assertEqual(spec["cwd"], str(tool_repo.resolve()))
+        from vigil import agent
+        prompt = agent.build_prompt(spec, "launchd")
+        self.assertIn(str(self.tmp.resolve() / "docs" / "OWNER.md"), prompt)
 
     def test_script_jobs_refuse_agent_fields(self):
         (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
@@ -637,6 +671,36 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(hb["runs"], 1)
         self.assertIsNone(hb["pid"])
         self.assertIn("hello j", Path(hb["last_log"]).read_text())
+
+    def test_precheck_gates_scheduled_runs(self):
+        marker = self.tmp / "ran"
+        seen = self.tmp / "last_ran"
+        s = self.spec(["/bin/sh", "-c", f"touch {marker}"])
+        # the precheck records what it was told and passes only when the file 'go' exists
+        s["precheck"] = ["/bin/sh", "-c", f'printf "%s" "$VIGIL_LAST_RAN" > {seen}; echo nothing new; test -e go']
+        self.assertEqual(runner.run_job(s, "launchd"), 0)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual(hb["last_result"], "skipped")
+        self.assertIn("precheck exited 1: nothing new", hb["last_error"])
+        self.assertFalse(marker.exists())
+        self.assertEqual(seen.read_text(), "")
+        self.assertIn("nothing new", Path(hb["last_log"]).read_text())
+
+        (self.tmp / "go").touch()
+        runner.run_job(s, "launchd")
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual(hb["last_result"], "ok")
+        self.assertTrue(marker.exists())
+        first_ran = hb["last_ran"]
+
+        (self.tmp / "go").unlink()
+        runner.run_job(s, "launchd")
+        self.assertEqual(seen.read_text(), first_ran)  # the precheck learns when the job last really ran
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_ran"], first_ran)
+
+        marker.unlink()
+        runner.run_job(s, "manual")  # vigil run means now: no precheck
+        self.assertTrue(marker.exists())
 
     def test_logs_and_records_are_private(self):
         runner.run_job(self.spec(["/bin/echo", "secret output"]), "manual")
