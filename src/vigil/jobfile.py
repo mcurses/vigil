@@ -1,0 +1,238 @@
+"""The per-project job file (vigil/jobs.toml) and the resolved job spec vigil installs."""
+
+from __future__ import annotations
+
+import os
+import re
+import socket
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from vigil.schedule import Schedule, ScheduleError, parse_duration
+
+JOB_FILE = Path("vigil") / "jobs.toml"
+
+_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_KNOWN_FIELDS = {
+    "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "host", "owner", "why",
+    "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay",
+    # agent jobs (step 2); accepted now so a file can already describe them
+    "brief", "prompt", "account", "model", "permission", "role",
+}
+
+
+class JobFileError(ValueError):
+    pass
+
+
+@dataclass
+class Job:
+    project: str
+    name: str
+    kind: str
+    schedule: Schedule
+    host: list[str]
+    owner: str
+    why: str
+    root: str
+    run: list[str] | None = None
+    shell: bool = False
+    cwd: str | None = None
+    timeout: int | None = None
+    grace: int | None = None
+    env: dict[str, str] = field(default_factory=dict)
+    overlap: bool = False
+    run_at_load: bool = False
+    restart_delay: int = 10
+    agent: dict = field(default_factory=dict)
+
+    @property
+    def label(self) -> str:
+        return f"vigil.{self.project}.{self.name}"
+
+    @property
+    def key(self) -> str:
+        return f"{self.project}/{self.name}"
+
+    def effective_grace(self) -> int:
+        return self.grace if self.grace is not None else self.schedule.default_grace(self.timeout)
+
+    def to_spec(self) -> dict:
+        """What the run wrapper needs, stored in the state directory at apply time."""
+        return {
+            "project": self.project,
+            "job": self.name,
+            "label": self.label,
+            "kind": self.kind,
+            "schedule": self.schedule.to_dict(),
+            "host": self.host,
+            "owner": self.owner,
+            "why": self.why,
+            "root": self.root,
+            "run": self.run,
+            "shell": self.shell,
+            "cwd": self.cwd or self.root,
+            "timeout_s": self.timeout,
+            "grace_s": self.effective_grace(),
+            "env": self.env,
+            "overlap": self.overlap,
+            "run_at_load": self.run_at_load,
+            "restart_delay_s": self.restart_delay,
+            "agent": self.agent,
+        }
+
+
+@dataclass
+class Project:
+    name: str
+    root: Path
+    file: Path
+    jobs: list[Job]
+
+
+def find_job_file(start: Path | None = None) -> Path:
+    here = (start or Path.cwd()).resolve()
+    for d in [here, *here.parents]:
+        cand = d / JOB_FILE
+        if cand.is_file():
+            return cand
+    raise JobFileError(f"no {JOB_FILE} found in {here} or any parent directory")
+
+
+def _sanitize(name: str) -> str:
+    s = re.sub(r"[^a-z0-9-]+", "-", name.lower()).strip("-")
+    return s or "project"
+
+
+def this_host() -> str:
+    return socket.gethostname().split(".")[0].lower()
+
+
+def host_matches(hosts: list[str]) -> bool:
+    plat = "mac" if sys.platform == "darwin" else ("linux" if sys.platform.startswith("linux") else sys.platform)
+    me = this_host()
+    for h in hosts:
+        h = h.lower()
+        if h in ("any", "*", plat, me):
+            return True
+    return False
+
+
+def load(path: Path) -> Project:
+    path = path.resolve()
+    try:
+        data = tomllib.loads(path.read_text())
+    except tomllib.TOMLDecodeError as e:
+        raise JobFileError(f"{path}: {e}") from None
+    # the file lives at <root>/vigil/jobs.toml; a file elsewhere treats its own directory as root
+    root = path.parent.parent if path.parent.name == "vigil" else path.parent
+    project = data.get("project")
+    if project is not None and not isinstance(project, str):
+        raise JobFileError(f"{path}: 'project' must be a string")
+    project_name = _sanitize(project or root.name)
+    unknown_top = set(data) - {"project", "job"}
+    if unknown_top:
+        raise JobFileError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}")
+    jobs_raw = data.get("job", {})
+    if not isinstance(jobs_raw, dict):
+        raise JobFileError(f"{path}: jobs go in [job.<name>] tables")
+    errors: list[str] = []
+    jobs: list[Job] = []
+    for name, raw in jobs_raw.items():
+        try:
+            jobs.append(_parse_job(project_name, name, raw, root))
+        except (JobFileError, ScheduleError) as e:
+            errors.append(f"job {name}: {e}")
+    if errors:
+        raise JobFileError(f"{path}:\n  " + "\n  ".join(errors))
+    return Project(name=project_name, root=root, file=path, jobs=jobs)
+
+
+def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
+    if not _NAME_RE.match(name):
+        raise JobFileError("name may hold letters, digits, '-' and '_' only")
+    if not isinstance(raw, dict):
+        raise JobFileError("must be a table")
+    unknown = set(raw) - _KNOWN_FIELDS
+    if unknown:
+        raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}")
+    missing = [k for k in ("kind", "host", "owner", "why") if not raw.get(k)]
+    if missing:
+        raise JobFileError(f"missing required fields: {', '.join(missing)}")
+    kind = raw["kind"]
+    if kind not in ("script", "agent"):
+        raise JobFileError(f"kind must be 'script' or 'agent', got {kind!r}")
+    schedule = Schedule.from_job(raw)
+    host = raw["host"] if isinstance(raw["host"], list) else [raw["host"]]
+    if not all(isinstance(h, str) and h for h in host):
+        raise JobFileError("host must be a string or a list of strings")
+
+    run = None
+    shell = bool(raw.get("shell", False))
+    if kind == "script":
+        if "run" not in raw:
+            raise JobFileError("script jobs need 'run'")
+        run = _parse_run(raw["run"], shell, root, raw.get("cwd"))
+    cwd = raw.get("cwd")
+    if cwd is not None:
+        cwd = str((root / os.path.expanduser(cwd)).resolve())
+
+    env = raw.get("env", {})
+    if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
+        raise JobFileError("env must be a table of strings")
+
+    timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
+    if schedule.keepalive and timeout:
+        raise JobFileError("a keepalive job runs until stopped; it takes no timeout")
+    agent = {k: raw[k] for k in ("brief", "prompt", "account", "model", "permission", "role") if k in raw}
+    return Job(
+        project=project,
+        name=name,
+        kind=kind,
+        schedule=schedule,
+        host=host,
+        owner=str(raw["owner"]),
+        why=str(raw["why"]),
+        root=str(root),
+        run=run,
+        shell=shell,
+        cwd=cwd,
+        timeout=timeout,
+        grace=parse_duration(raw["grace"]) if "grace" in raw else None,
+        env=dict(env),
+        overlap=bool(raw.get("overlap", False)),
+        run_at_load=bool(raw.get("run_at_load", False)),
+        restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
+        agent=agent,
+    )
+
+
+def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
+    """'run' is a string or a list. With shell = true the string goes to /bin/sh -c as is.
+
+    Otherwise a string is split like a shell would, and a first word that names a file relative to
+    the job's directory becomes an absolute path, so `run = "bin/feed.py --once"` works.
+    """
+    import shlex
+
+    if shell:
+        if not isinstance(value, str):
+            raise JobFileError("with shell = true, run must be a string")
+        return ["/bin/sh", "-c", value]
+    if isinstance(value, str):
+        argv = shlex.split(value)
+    elif isinstance(value, list) and all(isinstance(a, str) for a in value):
+        argv = list(value)
+    else:
+        raise JobFileError("run must be a string or a list of strings")
+    if not argv:
+        raise JobFileError("run is empty")
+    base = (root / os.path.expanduser(cwd)).resolve() if cwd else root
+    first = os.path.expanduser(argv[0])
+    if "/" in first and not os.path.isabs(first):
+        argv[0] = str((base / first).resolve())
+    else:
+        argv[0] = first
+    return argv

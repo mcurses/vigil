@@ -1,0 +1,198 @@
+"""vigil command line."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from vigil import __version__, apply as applymod, launchd, runner, state, status as statusmod
+from vigil.jobfile import JobFileError, find_job_file, load
+from vigil.schedule import ScheduleError, format_duration
+
+
+def _project(args):
+    path = Path(args.file) if args.file else find_job_file()
+    return load(path)
+
+
+def _resolve_spec(ref: str, file: str | None) -> dict:
+    """'project/job', or a job name in the project of the current directory's job file."""
+    if "/" in ref:
+        project, job = ref.split("/", 1)
+    else:
+        project, job = load(Path(file) if file else find_job_file()).name, ref
+    spec = state.read_spec(project, job)
+    if not spec:
+        raise SystemExit(f"vigil: {project}/{job} is not installed on this machine (run `vigil apply` first)")
+    return spec
+
+
+def cmd_diff(args) -> int:
+    plan = applymod.plan(_project(args), force=args.force)
+    _print_plan(plan, verbose=True)
+    return 1 if plan.conflicts else 0
+
+
+def cmd_apply(args) -> int:
+    project = _project(args)
+    plan = applymod.plan(project, force=args.force)
+    if plan.conflicts:
+        _print_plan(plan, verbose=True)
+        print("\nvigil: nothing applied; resolve the conflicts above or pass --force", file=sys.stderr)
+        return 1
+    done = applymod.execute(plan)
+    for c in plan.changes:
+        if c.action in ("skip", "unchanged"):
+            print(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
+    for line in done:
+        print(line)
+    if not done:
+        print(f"{project.name}: up to date")
+    return 0
+
+
+def _print_plan(plan, verbose: bool) -> None:
+    if not plan.changes:
+        print("no jobs")
+    for c in plan.changes:
+        print(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
+        if verbose and c.plist_diff:
+            print("  " + c.plist_diff.replace("\n", "\n  ").rstrip())
+
+
+def _ago(iso: str | None, now) -> str:
+    t = state.parse_iso(iso)
+    if not t:
+        return "-"
+    secs = (now - t).total_seconds()
+    return f"{format_duration(abs(secs))} ago" if secs >= 0 else f"in {format_duration(-secs)}"
+
+
+def cmd_status(args) -> int:
+    data = statusmod.collect(args.project)
+    if args.json:
+        json.dump(data, sys.stdout, indent=2)
+        print()
+        return 0
+    now = state.parse_iso(data["generated_at"])
+    rows = [("JOB", "STATE", "SCHEDULE", "LAST RUN", "RESULT", "TOOK", "NEXT", "OWNER")]
+    for j in data["jobs"]:
+        result = j["last_result"] or "-"
+        if j["last_result"] and j["last_exit"] not in (None, 0):
+            result += f" ({j['last_exit']})"
+        last = _ago(j["current_start"], now) + " (now)" if j["state"] == "running" else _ago(j["last_end"], now)
+        nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
+        rows.append((f"{j['project']}/{j['job']}", j["state"], j["schedule_text"], last, result,
+                     format_duration(j["last_duration_s"]), nxt, j["owner"]))
+    if len(rows) == 1:
+        print("no jobs installed on this machine")
+        return 0
+    widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    if args.verbose:
+        for j in data["jobs"]:
+            print(f"\n{j['project']}/{j['job']}: {j['why']}")
+            if j["late_since"]:
+                print(f"  late since {j['late_since']}")
+            if j["last_log"]:
+                print(f"  last log {j['last_log']}")
+    return 0
+
+
+def cmd_run(args) -> int:
+    spec = _resolve_spec(args.job, args.file)
+    code = runner.run_job(spec, "manual")
+    hb = state.read_heartbeat(spec["project"], spec["job"])
+    if hb.get("last_start") and hb.get("last_trigger") == "manual" and hb.get("last_log"):
+        print(f"{spec['project']}/{spec['job']}: {hb.get('last_result')} (exit {hb.get('last_exit')}, "
+              f"{format_duration(hb.get('last_duration_s'))})  log {hb.get('last_log')}")
+    else:
+        print(f"{spec['project']}/{spec['job']}: already running, skipped")
+    return code
+
+
+def cmd_internal_run(args) -> int:
+    spec = state.read_spec(args.project, args.job)
+    if not spec:
+        print(f"vigil: no spec for {args.project}/{args.job}; was it removed?", file=sys.stderr)
+        return 2
+    return runner.run_job(spec, "launchd")
+
+
+def cmd_logs(args) -> int:
+    spec = _resolve_spec(args.job, args.file)
+    logdir = state.job_dir(spec["project"], spec["job"]) / "logs"
+    logs = sorted(logdir.glob("*.log")) if logdir.is_dir() else []
+    if not logs:
+        print("no runs yet")
+        return 0
+    if args.list:
+        for p in logs:
+            print(p)
+        return 0
+    for p in logs[-args.n:]:
+        if args.n > 1:
+            print(f"==> {p} <==")
+        sys.stdout.write(p.read_text(errors="replace"))
+    return 0
+
+
+def cmd_stop(args) -> int:
+    spec = _resolve_spec(args.job, args.file)
+    print(f"{spec['project']}/{spec['job']}: {runner.stop_job(spec)}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="vigil", description="Per-project background jobs on launchd, with heartbeats.")
+    ap.add_argument("--version", action="version", version=f"vigil {__version__}")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def with_file(p):
+        p.add_argument("--file", "-f", help="job file (default: vigil/jobs.toml in this or a parent directory)")
+        return p
+
+    p = with_file(sub.add_parser("apply", help="install, update and remove this project's launchd agents"))
+    p.add_argument("--force", action="store_true", help="overwrite agents edited by hand")
+    p.set_defaults(fn=cmd_apply)
+    p = with_file(sub.add_parser("diff", help="show what apply would change"))
+    p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(fn=cmd_diff)
+    for name in ("status", "list"):
+        p = sub.add_parser(name, help="every job installed on this machine and its state")
+        p.add_argument("--json", action="store_true", help="machine-readable output (the one source for feeders)")
+        p.add_argument("--project", help="only this project")
+        p.add_argument("-v", "--verbose", action="store_true")
+        p.set_defaults(fn=cmd_status)
+    p = with_file(sub.add_parser("run", help="run a job now, through the same wrapper"))
+    p.add_argument("job", help="job name, or project/job")
+    p.set_defaults(fn=cmd_run)
+    p = with_file(sub.add_parser("logs", help="show a job's latest run log"))
+    p.add_argument("job")
+    p.add_argument("-n", type=int, default=1, help="show the last N runs")
+    p.add_argument("--list", action="store_true", help="list log files")
+    p.set_defaults(fn=cmd_logs)
+    p = with_file(sub.add_parser("stop", help="stop a job's current run"))
+    p.add_argument("job")
+    p.set_defaults(fn=cmd_stop)
+    p = sub.add_parser("_run", help=argparse.SUPPRESS)
+    p.add_argument("project")
+    p.add_argument("job")
+    p.set_defaults(fn=cmd_internal_run)
+
+    args = ap.parse_args(argv)
+    try:
+        return args.fn(args)
+    except (JobFileError, ScheduleError) as e:
+        print(f"vigil: {e}", file=sys.stderr)
+        return 2
+    except RuntimeError as e:
+        print(f"vigil: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
