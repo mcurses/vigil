@@ -115,7 +115,8 @@ log ends with the session's last reply.
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. |
 | `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
-| `linger` | How long the session stays open after its turn is done, in case it is waiting for an answer: default until the job's timeout; `0s` closes it at once. If it starts working again, vigil waits for that turn too. Answer it with `claude attach <id>` (an AXOS message can't wake a background session yet, see `docs/claude-background-sessions.md`). |
+| `bell` | `true`: while the session lingers, run `axos claude-bell` beside it, so an AXOS message to the session resumes it (an AXOS tool; without the `axos` command the job runs unwoken). Stopped when the linger time ends. |
+| `linger` | How long the session stays open after its turn is done, in case it is waiting for an answer: default until the job's timeout; `0s` closes it at once. If it starts working again, vigil waits for that turn too. Answer it with `claude attach <id>`, or through AXOS when the job has `bell = true`. |
 | `max_usage` | A percentage. The run is skipped (state `skipped`, the reason in the log) when any rate-limit window of the profile is above it. See below. |
 
 **The usage gate** reads `<profile dir>/usage/last-usage.json`

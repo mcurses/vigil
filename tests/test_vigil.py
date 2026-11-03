@@ -436,9 +436,10 @@ elif args[:1] == ["agents"]:
             continue
         if mode == "stop_resume":  # done; a waker stops it and resumes it in the same id for a second turn
             n = s["polls"]
-            state_ = "working" if n <= 2 or 6 <= n <= 7 else ("stopped" if 4 <= n <= 5 else "done")
+            # Claude lists a stopped session as "done" without a pid (seen 2026-11-03), sometimes as "stopped"
+            state_ = "working" if n <= 2 or 6 <= n <= 7 else ("stopped" if n == 4 else "done")
             item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": state_}}
-            if state_ != "stopped" and not s["stopped"]:
+            if n not in (4, 5) and not s["stopped"]:
                 item["pid"] = 4242
             if s["stopped"]:
                 item["state"] = "stopped"
@@ -553,6 +554,46 @@ class AgentRunTests(unittest.TestCase):
         log = Path(hb["last_log"]).read_text()
         self.assertIn("session -/stopped", log)
         self.assertIn("the session woke up again (turn 2)", log)
+
+    def test_bell_runs_beside_a_lingering_session(self):
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        rec = self.tmp / "bell.json"
+        (bindir / "axos").write_text(f"""#!{sys.executable}
+import json, os, signal, sys, time
+json.dump({{"argv": sys.argv[1:], "cfg": os.environ.get("CLAUDE_CONFIG_DIR"), "cwd": os.getcwd()}}, open({str(rec)!r}, "w"))
+def bye(*_):
+    open({str(rec)!r} + ".stopped", "w").write("yes"); sys.exit(0)
+signal.signal(signal.SIGTERM, bye)
+print("Listening for AXOS messages", flush=True)
+time.sleep(60)
+""")
+        (bindir / "axos").chmod(0o755)
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = f"{bindir}:{old_path}"
+        try:
+            self.assertEqual(runner.run_job(self.spec(linger_s=1, bell=True), "launchd"), 0)
+        finally:
+            os.environ["PATH"] = old_path
+        got = json.loads(rec.read_text())
+        self.assertEqual(got["argv"][:3], ["claude-bell", "--session", "abcd0000-0000-0000-0000-000000000000"])
+        self.assertEqual(got["argv"][-2:], ["--permission-mode", "acceptEdits"])
+        self.assertEqual(got["cfg"], str(self.tmp / ".claude-alpha"))
+        self.assertEqual(Path(got["cwd"]).resolve(), self.repo.resolve())
+        self.assertTrue(Path(str(rec) + ".stopped").exists())
+        log = Path(state.read_heartbeat("demo", "daily")["last_log"]).read_text()
+        self.assertIn("bell: axos claude-bell started", log)
+        self.assertIn("Listening for AXOS messages", log)
+        self.assertIn("bell: stopped", log)
+
+    def test_no_bell_without_axos(self):
+        os.environ["PATH_BACKUP"] = os.environ["PATH"]
+        os.environ["PATH"] = "/usr/bin:/bin"
+        try:
+            self.assertEqual(runner.run_job(self.spec(linger_s=1, bell=True), "launchd"), 0)
+        finally:
+            os.environ["PATH"] = os.environ.pop("PATH_BACKUP")
+        self.assertIn("axos command was not found", Path(state.read_heartbeat("demo", "daily")["last_log"]).read_text())
 
     def test_lingering_until_the_deadline_is_ok_not_timeout(self):
         spec = self.spec(timeout=1)

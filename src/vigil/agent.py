@@ -118,6 +118,10 @@ def _ending(spec: dict) -> str:
     if linger <= 0:
         return "When the work for this run is finished, end your turn; vigil then closes this session."
     close = state.now() + _td(timeout)
+    if spec["agent"].get("bell"):
+        return ("When the work for this run is finished, or you are waiting for an answer, end your turn. This session "
+                f"stays open until about {close.strftime('%H:%M')}: an answer through AXOS wakes it (you are told to "
+                "read your inbox), and your human can also answer you here directly; after that vigil closes it.")
     return ("When the work for this run is finished, or you are waiting for an answer, end your turn. This session "
             f"stays open until about {close.strftime('%H:%M')}, so your human can answer you here directly; "
             "after that vigil closes it, and an answer sent through AXOS waits in your role's inbox for the next run.")
@@ -304,6 +308,8 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 info["session_uuid"] = item["sessionId"]
                 tp = transcript_path(info["profile"], spec["cwd"], item["sessionId"])
                 state.update_heartbeat(project, job, session_uuid=item["sessionId"], transcript=str(tp))
+                if spec["agent"].get("bell") and linger > 0:
+                    info["bell"] = start_bell(spec, item["sessionId"], env, log)
             if st != last_state:
                 log.write(f"# {state.iso(state.now())} session {st}\n")
                 log.flush()
@@ -323,8 +329,8 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                         log.write(f"# turn {turns} done; the session stays open until {state.iso(until)} "
                                   "in case an answer wakes it\n")
                         log.flush()
-                if "pid" not in item:
-                    return "ok", 0, None  # done, and its process is gone
+                # done without a process (stopped by a waker about to resume it, or by hand) still lingers: a
+                # resume brings it back under the same id; if nothing does, the linger time ends the run as usual
                 if now - done_since >= linger or now >= deadline:
                     return "ok", 0, None
             else:
@@ -344,6 +350,46 @@ def _td(seconds: float):
     import datetime as dt
 
     return dt.timedelta(seconds=seconds)
+
+
+def start_bell(spec: dict, session_uuid: str, env: dict, log) -> subprocess.Popen | None:
+    """`axos claude-bell` beside the session: AXOS mail for it resumes it while it is idle (a background session has
+    no channel of its own). Optional: without the axos command the job runs unwoken. Its log lines go to the run log."""
+    axos = shutil.which("axos", path=env.get("PATH"))
+    if not axos:
+        log.write("# bell: the axos command was not found; an answer through AXOS will not wake this session\n")
+        log.flush()
+        return None
+    argv = [axos, "claude-bell", "--session", session_uuid, "--claude", claude_bin()]
+    if spec["agent"].get("permission"):
+        argv += ["--permission-mode", spec["agent"]["permission"]]
+    try:
+        proc = subprocess.Popen(argv, cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, start_new_session=True)
+    except OSError as e:
+        log.write(f"# bell: could not start axos claude-bell: {e}\n")
+        log.flush()
+        return None
+    log.write(f"# bell: axos claude-bell started (pid {proc.pid}); AXOS mail wakes this session while it lingers\n")
+    log.flush()
+    return proc
+
+
+def stop_bell(proc: subprocess.Popen | None, log) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    import signal
+
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+    except ProcessLookupError:
+        pass
+    log.write("# bell: stopped\n")
+    log.flush()
 
 
 def _sleep_until(t: float, should_stop) -> None:

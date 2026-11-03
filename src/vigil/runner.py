@@ -260,7 +260,10 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 session_id=info["claude_id"], session_uuid=None, transcript=None,
                 profile=info["profile"], channel=info["channel"], agent_state="starting",
             )
-            result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
+            try:
+                result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
+            finally:
+                agent.stop_bell(info.get("bell"), log)
             if result == "timeout":
                 log.write(f"# vigil: timeout after {timeout}s, stopping the session\n")
             elif result == "stopped":
