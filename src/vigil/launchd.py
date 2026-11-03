@@ -7,6 +7,7 @@ import os
 import plistlib
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from vigil import state
@@ -112,11 +113,26 @@ def loaded_labels() -> dict[str, int | None]:
     return labels
 
 
+UNLOAD_WAIT_S = 20
+
+
 def load(label: str, path: Path) -> None:
-    unload(label)
-    res = subprocess.run([_launchctl(), "bootstrap", _domain(), str(path)], capture_output=True, text=True)
-    if res.returncode != 0:
-        raise RuntimeError(f"launchctl bootstrap {label} failed: {res.stderr.strip() or res.stdout.strip()}")
+    """(Re)load an agent. bootout returns before a running job has exited (vigil's wrapper gives it up to 10 s), and a
+    bootstrap in that window fails with "5: Input/output error", so wait until launchd has dropped the label and
+    retry the bootstrap briefly."""
+    if label in loaded_labels():
+        unload(label)
+        deadline = time.monotonic() + UNLOAD_WAIT_S
+        while label in loaded_labels() and time.monotonic() < deadline:
+            time.sleep(0.25)
+    err = ""
+    for attempt in range(8):
+        res = subprocess.run([_launchctl(), "bootstrap", _domain(), str(path)], capture_output=True, text=True)
+        if res.returncode == 0:
+            return
+        err = res.stderr.strip() or res.stdout.strip()
+        time.sleep(0.5 * (attempt + 1))
+    raise RuntimeError(f"launchctl bootstrap {label} failed: {err}")
 
 
 def unload(label: str) -> None:
