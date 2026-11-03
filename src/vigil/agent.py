@@ -191,6 +191,48 @@ def last_reply(path: Path, limit: int = 4000) -> str | None:
     return text[-limit:] if text else None
 
 
+USAGE_FRESH_S = 15 * 60
+
+
+def usage_command() -> list[str] | None:
+    """The command that refreshes a profile's usage cache (run under the profile's CLAUDE_CONFIG_DIR)."""
+    env = os.environ.get("VIGIL_USAGE_COMMAND")
+    if env is not None:
+        return env.split() if env.strip() else None
+    default = os.path.expanduser("~/.claude/hooks/inject-usage.sh")
+    return [default, "--show"] if os.access(default, os.X_OK) else None
+
+
+def usage_gate(account: str, limit: float, env: dict) -> tuple[bool, str]:
+    """(run?, reason). Skips when any rate-limit window of the profile is above `limit` percent.
+
+    Reads <profile dir>/usage/last-usage.json ({"rate_limits": {window: {used_percentage, resets_at}}}) after
+    asking the usage command for a fresh reading. Without a fresh reading the run goes ahead, and says so.
+    """
+    cmd = usage_command()
+    if cmd:
+        try:
+            subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    cache = profile_dir(account) / "usage" / "last-usage.json"
+    try:
+        age = time.time() - cache.stat().st_mtime
+        limits = json.loads(cache.read_text()).get("rate_limits") or {}
+    except (OSError, json.JSONDecodeError):
+        return True, f"usage unknown for profile {account} (no reading); ran anyway"
+    if age > USAGE_FRESH_S:
+        return True, f"usage unknown for profile {account} (last reading {int(age // 60)} min old); ran anyway"
+    now = time.time()
+    live = {k: w for k, w in limits.items()
+            if isinstance(w, dict) and w.get("used_percentage") is not None and (w.get("resets_at") or now + 1) > now}
+    over = {k: w["used_percentage"] for k, w in live.items() if w["used_percentage"] > limit}
+    shown = ", ".join(f"{k} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
+    if over:
+        return False, f"profile {account} is above {limit:g}% ({shown}); run skipped"
+    return True, f"profile {account} usage {shown}; limit {limit:g}%"
+
+
 def poll_interval() -> float:
     return float(os.environ.get("VIGIL_AGENT_POLL_S") or 10)
 

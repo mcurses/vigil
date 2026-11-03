@@ -35,8 +35,8 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         st = "failing"
     elif late:
         st = "late"
-    elif hb.get("last_result") == "stopped":
-        st = "stopped"
+    elif hb.get("last_result") in ("stopped", "skipped"):
+        st = hb["last_result"]
     elif not hb.get("last_end"):
         st = "waiting"
     else:

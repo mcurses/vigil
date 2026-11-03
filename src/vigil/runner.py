@@ -26,6 +26,10 @@ class _Stop(Exception):
     pass
 
 
+class _Skip(Exception):
+    pass
+
+
 def _prune_logs(logdir: Path, keep: int = KEEP_LOGS) -> None:
     logs = sorted(logdir.glob("*.log"))
     for old in logs[:-keep]:
@@ -195,6 +199,13 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     with open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
         try:
+            limit = spec["agent"].get("max_usage")
+            if limit is not None:
+                go, why = agent.usage_gate(account, float(limit), env)
+                log.write(f"# usage: {why}\n")
+                if not go:
+                    result, code = "skipped", 0
+                    raise _Skip(why)
             info = agent.start(spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
             log.flush()
@@ -216,6 +227,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 reply = agent.last_reply(agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"]))
                 if reply:
                     log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
+        except _Skip as e:
+            error = str(e)
         except agent.AgentError as e:
             error = str(e)
             log.write(f"# vigil: {error}\n")
@@ -231,7 +244,12 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
 def _finish(project, job, start, log_path, result, code, trigger, error=None) -> int:
     end = state.now()
     hb = state.read_heartbeat(project, job)
-    failures = 0 if result == "ok" else int(hb.get("consecutive_failures", 0)) + 1
+    if result == "ok":
+        failures = 0
+    elif result == "skipped":
+        failures = int(hb.get("consecutive_failures", 0))
+    else:
+        failures = int(hb.get("consecutive_failures", 0)) + 1
     fields = dict(
         state=result,
         pid=None,

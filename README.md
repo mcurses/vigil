@@ -109,6 +109,13 @@ log ends with the session's last reply.
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. |
 | `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles whose name contains `work` (a Team account needs an Owner to allow channels). |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
+| `max_usage` | A percentage. The run is skipped (state `skipped`, the reason in the log) when any rate-limit window of the profile is above it. See below. |
+
+**The usage gate** reads `<profile dir>/usage/last-usage.json`
+(`{"rate_limits": {"<window>": {"used_percentage", "resets_at"}}}`). Before reading, it runs a command that
+refreshes that file, under the job's profile. The command is `~/.claude/hooks/inject-usage.sh --show` when that exists;
+`VIGIL_USAGE_COMMAND` overrides it, and an empty value means no refresh. Expired windows don't count. If no reading is
+younger than 15 minutes, the run goes ahead and the log says "usage unknown".
 
 The job's folder must be trusted by that profile: run `claude` there once and accept the prompt. Otherwise the run
 fails with that reason. What vigil relies on in the Claude CLI is written down in
@@ -136,6 +143,7 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 | `failing` | the last run failed or timed out, or its wrapper died mid-run |
 | `late` | no run finished within the interval plus the grace period, or since the last calendar time plus the grace period |
 | `stopped` | the last run was stopped with `vigil stop`, and the next one isn't overdue |
+| `skipped` | the last agent run was skipped by the usage gate |
 | `waiting` | installed, and it hasn't run yet but isn't overdue either |
 | `down` | a keepalive job that isn't running |
 | `unloaded` | the spec is installed, but launchd doesn't have the agent loaded |

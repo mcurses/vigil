@@ -483,6 +483,48 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
         self.assertIn("disappeared", state.read_heartbeat("demo", "daily")["last_error"])
 
+    def _usage(self, pct, age_s=0):
+        d = self.tmp / ".claude-wa2" / "usage"
+        d.mkdir(parents=True, exist_ok=True)
+        f = d / "last-usage.json"
+        f.write_text(json.dumps({"rate_limits": {
+            "five_hour": {"used_percentage": pct, "resets_at": int(time.time()) + 3600},
+            "seven_day": {"used_percentage": 10, "resets_at": int(time.time()) + 86400},
+            "old_window": {"used_percentage": 99, "resets_at": int(time.time()) - 60},
+        }}))
+        if age_s:
+            os.utime(f, (time.time() - age_s, time.time() - age_s))
+
+    def test_usage_gate_skips_above_limit(self):
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        try:
+            self._usage(93)
+            self.assertEqual(runner.run_job(self.spec(max_usage=90), "launchd"), 0)
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "skipped")
+            self.assertIn("five_hour 93%", hb["last_error"])
+            self.assertFalse((self.tmp / "calls.log").exists())  # claude never started
+            st = statusmod.job_status(self.spec(), {"vigil.demo.daily": None}, state.now())
+            self.assertEqual(st["state"], "skipped")
+            self.assertEqual(hb["consecutive_failures"], 0)
+
+            self._usage(50)  # an expired window at 99% does not count
+            self.assertEqual(runner.run_job(self.spec(max_usage=90), "launchd"), 0)
+            self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
+        finally:
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+
+    def test_usage_unknown_runs_and_says_so(self):
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        try:
+            self._usage(99, age_s=3600)
+            self.assertEqual(runner.run_job(self.spec(max_usage=90), "launchd"), 0)
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "ok")
+            self.assertIn("usage unknown", Path(hb["last_log"]).read_text())
+        finally:
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+
     def test_missing_profile_fails(self):
         self.assertEqual(runner.run_job(self.spec(account="ghost"), "manual"), 1)
         self.assertIn("does not exist", state.read_heartbeat("demo", "daily")["last_error"])
