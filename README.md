@@ -100,7 +100,8 @@ An agent job's run is a Claude Code background session (`claude --bg`). The wrap
    - with the model and permission mode;
    - with a prompt that names the job and its reason, the AXOS role to claim, and the brief or prompt;
 3. records the session id in the heartbeat;
-4. waits until the session's turn is done, or until the timeout (2 h if none is given);
+4. waits until the session's turn is done, then keeps it open for its linger time (default: until the timeout, 2 h
+   if none is given), so a session waiting for an answer can still get one;
 5. stops the session.
 
 A stopped session keeps its conversation: `claude attach <id>` opens it, and `vigil status -v` shows the id. The run
@@ -114,6 +115,7 @@ log ends with the session's last reply.
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. |
 | `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
+| `linger` | How long the session stays open after its turn is done, in case it is waiting for an answer: default until the job's timeout; `0s` closes it at once. If it starts working again, vigil waits for that turn too. Answer it with `claude attach <id>` (an AXOS message can't wake a background session yet, see `docs/claude-background-sessions.md`). |
 | `max_usage` | A percentage. The run is skipped (state `skipped`, the reason in the log) when any rate-limit window of the profile is above it. See below. |
 
 **The usage gate** reads `<profile dir>/usage/last-usage.json`

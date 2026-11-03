@@ -105,9 +105,22 @@ def build_prompt(spec: dict, trigger: str) -> str:
         lines.append(a["prompt"])
     lines.append(
         "Nobody is watching this terminal. Questions for your human go through AXOS. "
-        "When the work for this run is finished, end your turn; vigil then closes this session."
+        + _ending(spec)
     )
     return "\n\n".join(lines)
+
+
+def _ending(spec: dict) -> str:
+    timeout = spec.get("timeout_s") or DEFAULT_TIMEOUT_S
+    linger = linger_seconds(spec, timeout)
+    if spec["agent"].get("when_done") == "keep":
+        return "When the work for this run is finished, end your turn; this session stays open afterwards."
+    if linger <= 0:
+        return "When the work for this run is finished, end your turn; vigil then closes this session."
+    close = state.now() + _td(timeout)
+    return ("When the work for this run is finished, or you are waiting for an answer, end your turn. This session "
+            f"stays open until about {close.strftime('%H:%M')} and an answer through AXOS wakes it; "
+            "after that vigil closes it.")
 
 
 def start_argv(spec: dict, prompt: str, channel: bool) -> list[str]:
@@ -250,18 +263,38 @@ def poll_interval() -> float:
     return float(os.environ.get("VIGIL_AGENT_POLL_S") or 10)
 
 
+def linger_seconds(spec: dict, timeout: int) -> int:
+    """How long a session stays open after its turn is done: the job's linger, else until the job's timeout."""
+    v = spec["agent"].get("linger_s")
+    return timeout if v is None else int(v)
+
+
 def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> tuple[str, int, str | None]:
-    """Wait until the session's turn is done, it vanishes, or the timeout. Returns (result, exit code, error)."""
+    """Wait for the session's work. Returns (result, exit code, error).
+
+    A turn that ends is not the end of the run: a session that asked its human something through AXOS ends its turn
+    too, and the answer wakes it. So after "done" the session stays open for the job's linger time (default: until
+    the job's timeout). If it starts working again, vigil waits for that turn as well. The run is ok when the session
+    is done and its linger time has passed, or the deadline comes while it is done; timeout when the deadline comes
+    while it is still working.
+    """
     project, job = spec["project"], spec["job"]
-    deadline = time.monotonic() + timeout
+    start = time.monotonic()
+    deadline = start + timeout
+    linger = linger_seconds(spec, timeout)
     last_state, misses, seen = None, 0, False
+    done_since: float | None = None
+    turns = 0
     while True:
         if should_stop():
             return "stopped", 143, None
         item = find_session(info["claude_id"], spec["cwd"], env)
+        now = time.monotonic()
         if item is None:
             misses += 1
             if misses >= 3:
+                if done_since is not None:
+                    return "ok", 0, None  # gone after its work was done (stopped or removed by hand)
                 return "failed", 1, "the background session disappeared from `claude agents`"
         else:
             misses = 0
@@ -277,12 +310,35 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 state.update_heartbeat(project, job, agent_state=st)
                 last_state = st
             if item.get("state") == "done":
-                return "ok", 0, None
-            if "pid" not in item and item.get("state") not in (None, "working"):
-                return "failed", 1, f"the background session ended in state {item.get('state')!r}"
-        if time.monotonic() >= deadline:
-            return "timeout", 124, None
-        _sleep_until(min(deadline, time.monotonic() + poll_interval()), should_stop)
+                if done_since is None:
+                    done_since = now
+                    turns += 1
+                    if linger > 0:
+                        until = state.now() + _td(min(linger, max(0, deadline - now)))
+                        log.write(f"# turn {turns} done; the session stays open until {state.iso(until)} "
+                                  "in case an answer wakes it\n")
+                        log.flush()
+                if "pid" not in item:
+                    return "ok", 0, None  # done, and its process is gone
+                if now - done_since >= linger or now >= deadline:
+                    return "ok", 0, None
+            else:
+                if done_since is not None:
+                    log.write(f"# {state.iso(state.now())} the session woke up again (turn {turns + 1})\n")
+                    log.flush()
+                    done_since = None
+                if "pid" not in item and item.get("state") not in (None, "working"):
+                    return "failed", 1, f"the background session ended in state {item.get('state')!r}"
+        if now >= deadline:
+            return ("ok", 0, None) if done_since is not None else ("timeout", 124, None)
+        nxt = deadline if done_since is None else min(deadline, done_since + linger)
+        _sleep_until(min(nxt, time.monotonic() + poll_interval()), should_stop)
+
+
+def _td(seconds: float):
+    import datetime as dt
+
+    return dt.timedelta(seconds=seconds)
 
 
 def _sleep_until(t: float, should_stop) -> None:

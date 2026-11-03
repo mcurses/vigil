@@ -434,7 +434,10 @@ elif args[:1] == ["agents"]:
         s["polls"] += 1
         if mode == "vanish" and s["polls"] > 1:
             continue
-        done = s["stopped"] or (mode.startswith("done_after_") and s["polls"] > int(mode.rsplit("_", 1)[1]))
+        if mode == "wake":  # done, then an answer wakes it for a second turn, then done again
+            done = s["stopped"] or not (s["polls"] <= 2 or 5 <= s["polls"] <= 7)
+        else:
+            done = s["stopped"] or (mode.startswith("done_after_") and s["polls"] > int(mode.rsplit("_", 1)[1]))
         item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"],
                  "status": "idle" if done else "busy", "state": "done" if done else "working"}}
         if not s["stopped"]:
@@ -484,7 +487,7 @@ class AgentRunTests(unittest.TestCase):
 
     def spec(self, account="alpha", timeout=None, **agent):
         a = {"account": account, "prompt": "do the round", "role": "maintainer", "model": "sonnet",
-             "permission": "acceptEdits", "when_done": "stop"}
+             "permission": "acceptEdits", "when_done": "stop", "linger_s": 0}
         a.update(agent)
         return {
             "project": "demo", "job": "daily", "label": "vigil.demo.daily", "kind": "agent",
@@ -519,6 +522,48 @@ class AgentRunTests(unittest.TestCase):
         log = Path(hb["last_log"]).read_text()
         self.assertIn("round finished", log)
         self.assertIn("claude attach abcd0000", log)
+
+    def test_session_stays_open_and_an_answer_wakes_it(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "wake"
+        self.assertEqual(runner.run_job(self.spec(linger_s=1), "launchd"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "ok")
+        log = Path(hb["last_log"]).read_text()
+        self.assertIn("turn 1 done; the session stays open until", log)
+        self.assertIn("the session woke up again (turn 2)", log)
+        self.assertIn("turn 2 done", log)
+        self.assertEqual(self.calls()[-1]["argv"], ["stop", "abcd0000"])  # closed after lingering
+        self.assertIn("an answer through AXOS wakes it", self.calls()[0]["argv"][-1])
+
+    def test_lingering_until_the_deadline_is_ok_not_timeout(self):
+        spec = self.spec(timeout=1)
+        del spec["agent"]["linger_s"]  # default: stay open until the job's timeout
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
+
+    def test_linger_parses(self):
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "vigil").mkdir()
+        (tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
+            [job.a]
+            kind = "agent"
+            prompt = "x"
+            linger = "20m"
+            at = "08:00"
+            host = "any"
+            owner = "me"
+            why = "w"
+            [job.b]
+            kind = "agent"
+            prompt = "x"
+            linger = "0s"
+            at = "08:00"
+            host = "any"
+            owner = "me"
+            why = "w"
+        """))
+        a, b = load(tmp / "vigil" / "jobs.toml").jobs
+        self.assertEqual((a.agent["linger_s"], b.agent["linger_s"]), (1200, 0))
 
     def test_configured_profile_gets_no_channel(self):
         runner.run_job(self.spec(account="team"), "manual")

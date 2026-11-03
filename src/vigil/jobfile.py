@@ -19,9 +19,9 @@ _KNOWN_FIELDS = {
     "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "host", "owner", "why",
     "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay", "precheck",
     # agent jobs
-    "brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage",
+    "brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage", "linger",
 }
-_AGENT_FIELDS = ("brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage")
+_AGENT_FIELDS = ("brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage", "linger")
 _PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
 
 
@@ -289,6 +289,9 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
     if when_done not in ("stop", "keep"):
         raise JobFileError("when_done must be 'stop' or 'keep'")
     agent["when_done"] = when_done
+    if "linger" in raw:
+        lv = raw["linger"]
+        agent["linger_s"] = 0 if lv in (0, "0", "0s") else parse_duration(lv)
     if "max_usage" in raw:
         mu = raw["max_usage"]
         if isinstance(mu, bool) or not isinstance(mu, (int, float)) or not 0 < mu <= 100:
