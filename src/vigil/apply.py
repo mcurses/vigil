@@ -74,6 +74,8 @@ def plan(project: Project, force: bool = False) -> Plan:
         elif existing != new:
             c = Change("update", job.project, job.name, job.label, "launchd agent changes")
             c.plist_diff = _diff(existing, new, path)
+        elif not launchd.launcher_path(job.project, job.name).exists():
+            c = Change("update", job.project, job.name, job.label, "its launcher is missing; will write it and reload")
         elif job.label not in loaded:
             c = Change("update", job.project, job.name, job.label, "installed but not loaded; will load")
         elif _comparable(old_spec) != _comparable(spec):
@@ -105,12 +107,14 @@ def execute(p: Plan) -> list[str]:
             jdir = state.ensure_dir(state.job_dir(c.project, c.job))
             # launchd creates its log with the default umask (0644); create it first so it stays private
             state.private_open(jdir / "launchd.log", "a").close()
+            launchd.write_launcher(c.spec)
             path.write_bytes(c.new_plist)
             spec = dict(c.spec, installed_sha=launchd.sha(c.new_plist), applied_at=state.iso(state.now()))
             state.write_spec(spec)
             launchd.load(c.label, path)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
         elif c.action == "settings":
+            launchd.write_launcher(c.spec)
             old = state.read_spec(c.project, c.job) or {}
             spec = dict(c.spec, installed_sha=old.get("installed_sha"), applied_at=old.get("applied_at") or state.iso(state.now()))
             state.write_spec(spec)

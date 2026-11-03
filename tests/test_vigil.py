@@ -230,7 +230,15 @@ class ApplyTests(unittest.TestCase):
         applymod.execute(plan)
         plist = plistlib.loads(launchd.plist_path("vigil.demo.tick").read_bytes())
         self.assertEqual(plist["StartInterval"], 60)
-        self.assertEqual(plist["ProgramArguments"][-3:], ["_run", "demo", "tick"])
+        launcher = Path(plist["ProgramArguments"][0])
+        self.assertEqual(plist["ProgramArguments"], [str(launcher)])
+        self.assertEqual(launcher.name, "vigil-demo-tick")  # what macOS shows in its background-item notice
+        self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o700)
+        self.assertIn("vigil job demo/tick: test", launcher.read_text())
+        # the launcher really starts the wrapper for this job
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        self.assertEqual(subprocess.run([str(launcher)], env=env).returncode, 0)
+        self.assertEqual(state.read_heartbeat("demo", "tick")["last_result"], "ok")
         self.assertIn("vigil.demo.tick", launchd.loaded_labels())
 
         self.assertEqual([c.action for c in applymod.plan(p).changes], ["unchanged"])

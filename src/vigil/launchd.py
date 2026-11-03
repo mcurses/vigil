@@ -30,9 +30,37 @@ def _domain() -> str:
     return f"gui/{os.getuid()}"
 
 
+def launcher_path(project: str, job: str) -> Path:
+    """The per-job program launchd starts. macOS names a background item after its program's file name (in the
+    "App Background Activity" notice and in Login Items), so the name says what runs: vigil-<project>-<job>."""
+    return state.job_dir(project, job) / f"vigil-{project}-{job}"
+
+
+def launcher_script(spec: dict) -> str:
+    """A tiny Python shim, like a console script: this very interpreter, so the installed vigil is used."""
+    why = " ".join(str(spec.get("why", "")).split())
+    return (
+        f"#!{sys.executable}\n"
+        f"# vigil job {spec['project']}/{spec['job']}: {why}\n"
+        "# Written by `vigil apply`; launchd starts it. Edit the job file, not this.\n"
+        "import sys\n"
+        "from vigil.cli import main\n"
+        f"sys.exit(main(['_run', {spec['project']!r}, {spec['job']!r}]))\n"
+    )
+
+
+def write_launcher(spec: dict) -> Path:
+    path = launcher_path(spec["project"], spec["job"])
+    state.ensure_dir(path.parent)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(launcher_script(spec))
+    tmp.chmod(0o700)
+    os.replace(tmp, path)
+    return path
+
+
 def wrapper_argv(project: str, job: str) -> list[str]:
-    """How launchd starts the run wrapper: this very interpreter, so the installed vigil is used."""
-    return [sys.executable, "-m", "vigil", "_run", project, job]
+    return [str(launcher_path(project, job))]
 
 
 def render(spec: dict) -> bytes:
