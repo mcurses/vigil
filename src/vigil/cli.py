@@ -45,7 +45,7 @@ def cmd_apply(args) -> int:
         return 1
     done = applymod.execute(plan)
     for c in plan.changes:
-        if c.action in ("skip", "unchanged"):
+        if c.action in ("skip", "unchanged", "done"):
             print(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
     for line in done:
         print(line)
@@ -157,6 +157,59 @@ def cmd_run(args) -> int:
     return code
 
 
+def cmd_once(args) -> int:
+    """Write a one-off job entry into the project's job file and apply it."""
+    import json as _json
+
+    from vigil.jobfile import JOB_FILE, this_host
+    from vigil.schedule import parse_once_at
+
+    path = Path(args.file) if args.file else find_job_file()
+    project = load(path)
+    when = parse_once_at(args.at)
+    if when <= state.now():
+        raise SystemExit(f"vigil: {args.at} has passed")
+    if bool(args.run) == bool(args.agent):
+        raise SystemExit("vigil: name what runs: --run <command>, or --agent with --brief <file> or --prompt <text>")
+    if args.agent and bool(args.brief) == bool(args.prompt):
+        raise SystemExit("vigil: an agent one-off takes --brief <file> or --prompt <text>")
+    name = args.name or "once-" + when.strftime("%Y%m%d-%H%M")
+    if any(j.name == name for j in project.jobs):
+        raise SystemExit(f"vigil: {path} already has a job {name}; pass --name")
+    owner = args.owner or (f"role:{args.role}" if args.role else None)
+    if not owner:
+        raise SystemExit("vigil: pass --owner (or --role, which owns the job then)")
+    why = args.why or (f"one-off: {args.brief or args.prompt}" if args.agent else f"one-off: {args.run}")
+    fields: list[tuple[str, object]] = [("kind", "agent" if args.agent else "script")]
+    if args.run:
+        fields.append(("run", args.run))
+        if args.shell:
+            fields.append(("shell", True))
+    for key in ("brief", "prompt", "account", "model", "permission", "role"):
+        if getattr(args, key):
+            fields.append((key, getattr(args, key)))
+    if args.bell:
+        fields.append(("bell", True))
+    fields += [("once", True), ("at", when.strftime("%Y-%m-%d %H:%M")), ("host", args.host or this_host()),
+               ("owner", owner), ("why", why)]
+    if args.timeout:
+        fields.append(("timeout", args.timeout))
+    entry = f"\n[job.{name}]\n" + "".join(
+        f"{k} = {'true' if v is True else _json.dumps(v)}\n" for k, v in fields)
+    text = path.read_text()
+    path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + entry)
+    try:
+        load(path)
+    except (JobFileError, ScheduleError):
+        path.write_text(text)
+        raise
+    print(f"wrote job {name} to {path.relative_to(Path.cwd()) if path.is_relative_to(Path.cwd()) else path}")
+    if args.no_apply:
+        print("not applied (--no-apply); run `vigil apply` to install it")
+        return 0
+    return cmd_apply(args)
+
+
 def cmd_internal_run(args) -> int:
     spec = state.read_spec(args.project, args.job)
     if not spec:
@@ -228,6 +281,26 @@ def main(argv: list[str] | None = None) -> int:
     p = with_file(sub.add_parser("stop", help="stop a job's current run"))
     p.add_argument("job")
     p.set_defaults(fn=cmd_stop)
+    p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it"))
+    p.add_argument("at", help='when, as "YYYY-MM-DD HH:MM" (local time)')
+    p.add_argument("--name", help="job name (default: once-<date>-<time>)")
+    p.add_argument("--run", help="a script job: the command, as in the job file")
+    p.add_argument("--shell", action="store_true", help="with --run: through /bin/sh -c")
+    p.add_argument("--agent", action="store_true", help="an agent job: a Claude session with a brief or a prompt")
+    p.add_argument("--brief", help="the brief file, inside the repository")
+    p.add_argument("--prompt", help="the prompt text")
+    p.add_argument("--account", help="the Claude profile")
+    p.add_argument("--model")
+    p.add_argument("--permission", help="permission mode")
+    p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
+    p.add_argument("--bell", action="store_true", help="let an AXOS message wake the lingering session")
+    p.add_argument("--timeout", help="e.g. 90m")
+    p.add_argument("--owner")
+    p.add_argument("--why")
+    p.add_argument("--host", help="default: this machine's name")
+    p.add_argument("--no-apply", action="store_true", help="only write the entry")
+    p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+    p.set_defaults(fn=cmd_once)
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("project")
     p.add_argument("job")

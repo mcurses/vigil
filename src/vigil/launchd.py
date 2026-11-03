@@ -89,7 +89,9 @@ def render(spec: dict) -> bytes:
         plist["KeepAlive"] = True
         plist["RunAtLoad"] = True
         plist["ThrottleInterval"] = int(spec.get("restart_delay_s") or 10)
-    elif spec.get("run_at_load"):
+    elif spec.get("run_at_load") or sched.get("once_at"):
+        # a one-off: launchd fires a calendar time missed while asleep on wake, but not one missed while the Mac was
+        # off, so the agent also runs at load (login); the wrapper then runs it only if its time has come
         plist["RunAtLoad"] = True
     return plistlib.dumps(plist, sort_keys=True)
 

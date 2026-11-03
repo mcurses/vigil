@@ -16,7 +16,7 @@ JOB_FILE = Path("vigil") / "jobs.toml"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _KNOWN_FIELDS = {
-    "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "host", "owner", "why",
+    "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay", "precheck",
     # agent jobs
     "brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage", "linger", "bell",

@@ -94,6 +94,16 @@ def write_spec(spec: dict) -> None:
     write_json(job_dir(spec["project"], spec["job"]) / "spec.json", spec)
 
 
+def mark_done(project: str, job: str) -> dict | None:
+    """Record in the spec that this one-off job has had its run; apply then leaves it alone."""
+    spec = read_spec(project, job)
+    if spec is None:
+        return None
+    spec["done_at"] = iso(now())
+    write_spec(spec)
+    return spec
+
+
 def remove_spec(project: str, job: str) -> None:
     try:
         (job_dir(project, job) / "spec.json").unlink()

@@ -85,6 +85,33 @@ class ScheduleTests(unittest.TestCase):
         self.assertEqual(s.describe(), "Mon 09:00")
 
 
+    def test_once(self):
+        s = Schedule.from_job({"once": True, "at": "2026-11-04 18:00"})
+        when = dt.datetime(2026, 11, 4, 18, 0).astimezone()
+        self.assertEqual(s.once_at, when)
+        self.assertEqual(s.calendar, [{"Month": 11, "Day": 4, "Hour": 18, "Minute": 0}])
+        self.assertEqual(s.describe(), "once 2026-11-04 18:00")
+        self.assertEqual(Schedule.from_dict(s.to_dict()), s)
+        now = when - dt.timedelta(hours=1)
+        self.assertEqual(s.next_run(now, None, now), when)
+        self.assertIsNone(s.next_run(when + dt.timedelta(minutes=1), None, now))
+        # not late until its time plus the grace; late however long ago that was; not late once it ran
+        self.assertIsNone(s.late_since(when + dt.timedelta(minutes=4), None, now, 300))
+        self.assertEqual(s.late_since(when + dt.timedelta(minutes=6), None, now, 300), when + dt.timedelta(minutes=5))
+        self.assertEqual(s.late_since(when + dt.timedelta(days=40), None, now, 300), when + dt.timedelta(minutes=5))
+        self.assertIsNone(s.late_since(when + dt.timedelta(days=1), when + dt.timedelta(minutes=2), now, 300))
+        for job, msg in [
+            ({"at": "2026-11-04 18:00"}, "needs once"),
+            ({"once": True, "at": "18:00"}, "date and a time"),
+            ({"once": True, "at": ["2026-11-04 18:00"]}, "one at"),
+            ({"once": True, "every": "5m"}, "one at"),
+            ({"once": True, "at": "2026-13-04 18:00"}, "month"),
+            ({"once": "yes", "at": "2026-11-04 18:00"}, "true or false"),
+        ]:
+            with self.assertRaisesRegex(ScheduleError, msg, msg=job):
+                Schedule.from_job(job)
+
+
 class JobFileTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -293,6 +320,122 @@ class ApplyTests(unittest.TestCase):
             why = "w"
         """)
         self.assertEqual([c.action for c in applymod.plan(p).changes], ["skip"])
+
+    ONCE = """
+        project = "demo"
+        [job.later]
+        kind = "script"
+        run = ["/bin/sh", "-c", "echo ran >> {marker}"]
+        once = true
+        at = "{at}"
+        host = "any"
+        owner = "role:dev"
+        why = "pick the plan up again"
+    """
+
+    def test_once_runs_one_time_and_unloads_itself(self):
+        marker = self.tmp / "ran"
+        soon = state.now() + dt.timedelta(minutes=30)
+        at = soon.strftime("%Y-%m-%d %H:%M")
+        p = self.jobs(self.ONCE.format(marker=marker, at=at))
+        plan = applymod.plan(p)
+        self.assertEqual([c.action for c in plan.changes], ["add"])
+        self.assertIn("once " + at, plan.changes[0].detail)
+        applymod.execute(plan)
+        plist = plistlib.loads(launchd.plist_path("vigil.demo.later").read_bytes())
+        self.assertEqual(plist["StartCalendarInterval"],
+                         {"Month": soon.month, "Day": soon.day, "Hour": soon.hour, "Minute": soon.minute})
+        self.assertTrue(plist["RunAtLoad"])
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        launcher = plist["ProgramArguments"][0]
+
+        # launchd starts it at load, before its time: not its run
+        res = subprocess.run([launcher], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0)
+        self.assertIn("not yet", res.stderr)
+        self.assertFalse(marker.exists())
+        self.assertEqual(state.read_heartbeat("demo", "later"), {})
+        st = statusmod.job_status(state.read_spec("demo", "later"), launchd.loaded_labels(), state.now())
+        self.assertEqual((st["state"], st["schedule_text"]), ("waiting", "once " + at))
+        self.assertEqual(st["next_run"], state.iso(state.parse_iso(state.read_spec("demo", "later")["schedule"]["once_at"])))
+
+        # its time has come (within the minute: the wrapper counts a time less than 60 s away as due)
+        at = (state.now() + dt.timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M")
+        p = self.jobs(self.ONCE.format(marker=marker, at=at))
+        plan = applymod.plan(p)
+        self.assertEqual([c.action for c in plan.changes], ["update"])
+        applymod.execute(plan)
+        res = subprocess.run([launcher], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0)
+        self.assertEqual(marker.read_text(), "ran\n")
+        self.assertIn("ran once; unloading", res.stderr)
+        self.assertEqual(state.read_heartbeat("demo", "later")["last_result"], "ok")
+        self.assertTrue(state.read_spec("demo", "later")["done_at"])
+        self.assertNotIn("vigil.demo.later", launchd.loaded_labels())
+        self.assertFalse(launchd.plist_path("vigil.demo.later").exists())
+        self.assertEqual(statusmod.job_status(state.read_spec("demo", "later"), {}, state.now())["state"], "done")
+
+        # a second start (a login, say) does nothing
+        res = subprocess.run([launcher], env=env, capture_output=True, text=True)
+        self.assertIn("already ran", res.stderr)
+        self.assertEqual(marker.read_text(), "ran\n")
+
+        # apply leaves the done entry alone; a new time is a new one-off; leaving the file removes the record
+        self.assertEqual([(c.action, c.detail[:8]) for c in applymod.plan(p).changes], [("done", "ran once")])
+        later = (state.now() + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
+        p2 = self.jobs(self.ONCE.format(marker=marker, at=later))
+        plan = applymod.plan(p2)
+        self.assertEqual([c.action for c in plan.changes], ["add"])
+        applymod.execute(plan)
+        self.assertNotIn("done_at", state.read_spec("demo", "later"))
+        self.assertIn("vigil.demo.later", launchd.loaded_labels())
+        plan = applymod.plan(self.jobs('project = "demo"\n'))
+        self.assertEqual([c.action for c in plan.changes], ["remove"])
+        applymod.execute(plan)
+        self.assertEqual(state.installed_specs("demo"), [])
+
+    def test_once_missed_is_late(self):
+        p = self.jobs(self.ONCE.format(marker=self.tmp / "ran", at="2026-11-01 18:00"))
+        applymod.execute(applymod.plan(p))
+        spec = state.read_spec("demo", "later")
+        st = statusmod.job_status(spec, launchd.loaded_labels(), t("2026-11-03T12:00:00"))
+        self.assertEqual(st["state"], "late")
+        self.assertEqual(st["late_since"], state.iso(t("2026-11-01T18:05:00")))
+
+    def test_once_command_writes_the_entry_and_applies(self):
+        from vigil.cli import main
+
+        (self.proj / "vigil" / "jobs.toml").write_text('project = "demo"\n')
+        (self.proj / "docs").mkdir()
+        (self.proj / "docs" / "plan.md").write_text("the plan")
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        (self.tmp / ".claude").mkdir()
+        (self.tmp / ".claude.json").write_text("{}")
+        try:
+            at = (state.now() + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
+            f = str(self.proj / "vigil" / "jobs.toml")
+            with self.assertRaisesRegex(SystemExit, "has passed"):
+                main(["once", "2020-01-01 10:00", "--agent", "--brief", "docs/plan.md", "--role", "desk", "-f", f])
+            with self.assertRaises(SystemExit):
+                main(["once", at, "--agent", "--brief", "docs/plan.md", "-f", f])  # no owner
+            code = main(["once", at, "--agent", "--brief", "docs/plan.md", "--role", "desk", "--bell", "-f", f])
+            self.assertEqual(code, 0)
+            text = (self.proj / "vigil" / "jobs.toml").read_text()
+            self.assertIn("[job.once-" + at.replace("-", "").replace(" ", "-").replace(":", "") + "]", text)
+            self.assertIn('brief = "docs/plan.md"', text)
+            self.assertIn("once = true", text)
+            self.assertIn(f'at = "{at}"', text)
+            self.assertIn('owner = "role:desk"', text)
+            self.assertIn("bell = true", text)
+            job = load(self.proj / "vigil" / "jobs.toml").jobs[0]
+            self.assertEqual(job.agent["role"], "desk")
+            self.assertEqual(job.schedule.describe(), "once " + at)
+            self.assertIn(job.label, launchd.loaded_labels())
+            # the same moment twice wants a name
+            with self.assertRaisesRegex(SystemExit, "--name"):
+                main(["once", at, "--agent", "--prompt", "hi", "--role", "desk", "-f", f])
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
     def test_agent_job_needs_a_logged_in_profile(self):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)

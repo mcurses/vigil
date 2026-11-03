@@ -27,6 +27,8 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
 
     if running:
         st = "running"
+    elif spec.get("done_at"):
+        st = "done"
     elif not is_loaded:
         st = "unloaded"
     elif sched.keepalive:
@@ -76,6 +78,7 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         "profile": hb.get("profile"),
         "transcript": hb.get("transcript"),
         "applied_at": spec.get("applied_at"),
+        "done_at": spec.get("done_at"),
     }
 
 

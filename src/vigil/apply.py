@@ -12,7 +12,7 @@ from vigil.jobfile import Project, host_matches
 
 @dataclass
 class Change:
-    action: str  # add | update | settings | unchanged | remove | conflict | skip
+    action: str  # add | update | settings | unchanged | done | remove | conflict | skip
     project: str
     job: str
     label: str
@@ -34,7 +34,7 @@ class Plan:
 def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
-    return {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha")}
+    return {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "done_at")}
 
 
 def plan(project: Project, force: bool = False) -> Plan:
@@ -61,6 +61,11 @@ def plan(project: Project, force: bool = False) -> Plan:
         old_spec = state.read_spec(job.project, job.name)
         recorded = (old_spec or {}).get("installed_sha")
         existing = path.read_bytes() if path.exists() else None
+
+        if old_spec and old_spec.get("done_at") and _comparable(old_spec) == _comparable(spec):
+            # a one-off that has had its run: the entry may stay in the file; a changed entry is a new one-off
+            p.changes.append(Change("done", job.project, job.name, job.label, f"ran once, {old_spec['done_at']}"))
+            continue
 
         if existing is not None and launchd.sha(existing) != recorded and existing != new:
             why = "edited by hand since vigil installed it" if recorded else "exists and was not installed by vigil"

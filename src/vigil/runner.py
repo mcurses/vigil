@@ -10,6 +10,7 @@ import fcntl
 import os
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -56,11 +57,23 @@ def _terminate(proc: subprocess.Popen) -> None:
         proc.wait()
 
 
+ONCE_EARLY_S = 60
+
+
 def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
+    once_at = state.parse_iso(spec["schedule"].get("once_at"))
+    if once_at and trigger != "manual":
+        # a one-off's agent also runs at load (apply, login): before its time that is not its run
+        if (once_at - state.now()).total_seconds() > ONCE_EARLY_S:
+            print(f"vigil: {project}/{job} is due {spec['schedule']['once_at']}; not yet", file=sys.stderr)
+            return 0
+        if (state.read_spec(project, job) or {}).get("done_at"):
+            print(f"vigil: {project}/{job} already ran once; not again", file=sys.stderr)
+            return 0
     jdir = state.job_dir(project, job)
     state.ensure_dir(jdir)
 
@@ -75,13 +88,37 @@ def run_job(spec: dict, trigger: str) -> int:
                 )
                 return 0
         _reap_orphan(spec)
+        code = None
         if spec.get("precheck") and trigger != "manual":
-            skipped = _precheck(spec, trigger, jdir)
-            if skipped is not None:
-                return skipped
-        if spec["kind"] == "agent":
-            return _run_agent_locked(spec, trigger, jdir)
-        return _run_locked(spec, trigger, jdir)
+            code = _precheck(spec, trigger, jdir)
+        if code is None:
+            code = _run_agent_locked(spec, trigger, jdir) if spec["kind"] == "agent" else _run_locked(spec, trigger, jdir)
+    if once_at:
+        _complete_once(spec)
+    return code
+
+
+def _complete_once(spec: dict) -> None:
+    """A one-off has had its run: record it as done, then take its agent out of launchd and delete the plist.
+
+    The record comes first: when launchd started this run, the bootout ends this very process (SIGTERM, ignored here
+    so the log line still gets written), and the state must already say done by then."""
+    from vigil import launchd
+
+    project, job = spec["project"], spec["job"]
+    state.mark_done(project, job)
+    print(f"vigil: {project}/{job} ran once; unloading it", file=sys.stderr)
+    sys.stderr.flush()
+    old = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    try:
+        launchd.unload(spec["label"])
+        path = launchd.plist_path(spec["label"])
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+    finally:
+        signal.signal(signal.SIGTERM, old)
 
 
 def _reap_orphan(spec: dict) -> None:
