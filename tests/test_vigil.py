@@ -533,7 +533,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("the session woke up again (turn 2)", log)
         self.assertIn("turn 2 done", log)
         self.assertEqual(self.calls()[-1]["argv"], ["stop", "abcd0000"])  # closed after lingering
-        self.assertIn("an answer through AXOS wakes it", self.calls()[0]["argv"][-1])
+        self.assertIn("your human can answer you here directly", self.calls()[0]["argv"][-1])
 
     def test_lingering_until_the_deadline_is_ok_not_timeout(self):
         spec = self.spec(timeout=1)

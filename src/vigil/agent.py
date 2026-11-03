@@ -119,8 +119,8 @@ def _ending(spec: dict) -> str:
         return "When the work for this run is finished, end your turn; vigil then closes this session."
     close = state.now() + _td(timeout)
     return ("When the work for this run is finished, or you are waiting for an answer, end your turn. This session "
-            f"stays open until about {close.strftime('%H:%M')} and an answer through AXOS wakes it; "
-            "after that vigil closes it.")
+            f"stays open until about {close.strftime('%H:%M')}, so your human can answer you here directly; "
+            "after that vigil closes it, and an answer sent through AXOS waits in your role's inbox for the next run.")
 
 
 def start_argv(spec: dict, prompt: str, channel: bool) -> list[str]:
