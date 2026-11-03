@@ -69,9 +69,38 @@ def run_job(spec: dict, trigger: str) -> int:
                     project, job, last_skip=state.iso(state.now()), skips=int(hb.get("skips", 0)) + 1
                 )
                 return 0
+        _reap_orphan(spec)
         if spec["kind"] == "agent":
             return _run_agent_locked(spec, trigger, jdir)
         return _run_locked(spec, trigger, jdir)
+
+
+def _reap_orphan(spec: dict) -> None:
+    """A previous wrapper died (kill -9, crash) but its script still runs: stop it before starting another.
+
+    Only the pid this job's heartbeat recorded is touched, and only while it still leads its own process group
+    (the wrapper starts every script in a new session), so a reused pid of an unrelated process is left alone.
+    """
+    if spec["kind"] != "script":
+        return
+    hb = state.read_heartbeat(spec["project"], spec["job"])
+    pid, wpid = hb.get("pid"), hb.get("wrapper_pid")
+    if hb.get("state") != "running" or not pid or (wpid and wpid != os.getpid() and _alive(wpid)):
+        return
+    try:
+        if os.getpgid(pid) != pid:
+            return
+    except ProcessLookupError:
+        return
+    _kill_group(pid, signal.SIGTERM)
+    for _ in range(int(KILL_GRACE_S / 0.2)):
+        if not _alive(pid):
+            break
+        time.sleep(0.2)
+    else:
+        _kill_group(pid, signal.SIGKILL)
+    state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
+                           last_error=f"wrapper had died; stopped its leftover process {pid}")
 
 
 def _new_log(jdir: Path, start, trigger: str) -> Path:

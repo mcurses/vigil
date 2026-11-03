@@ -575,6 +575,24 @@ class RunnerTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertFalse(runner._alive(child))
 
+    def test_orphan_of_killed_wrapper_is_stopped(self):
+        import signal as sig
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        state.write_spec(self.spec(["/bin/sleep", "60"]))
+        wrapper = subprocess.Popen([sys.executable, "-m", "vigil", "_run", "demo", "j"], env=env)
+        for _ in range(50):
+            if state.read_heartbeat("demo", "j").get("state") == "running":
+                break
+            time.sleep(0.1)
+        orphan = state.read_heartbeat("demo", "j")["pid"]
+        wrapper.send_signal(sig.SIGKILL)
+        wrapper.wait()
+        self.assertTrue(runner._alive(orphan))
+        self.assertEqual(runner.run_job(self.spec(["/usr/bin/true"]), "manual"), 0)
+        time.sleep(0.3)
+        self.assertFalse(runner._alive(orphan))
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "ok")
+
     def test_status_states(self):
         s = self.spec(["/bin/sh", "-c", "exit 1"])
         s["applied_at"] = state.iso(state.now() - dt.timedelta(hours=1))
