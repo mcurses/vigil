@@ -71,6 +71,10 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),
         "session_id": hb.get("session_id"),
+        "session_uuid": hb.get("session_uuid"),
+        "agent_state": hb.get("agent_state"),
+        "profile": hb.get("profile"),
+        "transcript": hb.get("transcript"),
         "applied_at": spec.get("applied_at"),
     }
 

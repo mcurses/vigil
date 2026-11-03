@@ -53,8 +53,8 @@ def _terminate(proc: subprocess.Popen) -> None:
 
 def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
-    if spec["kind"] != "script":
-        state.update_heartbeat(project, job, last_error=f"{spec['kind']} jobs are not supported yet")
+    if spec["kind"] not in ("script", "agent"):
+        state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
     jdir = state.job_dir(project, job)
     jdir.mkdir(parents=True, exist_ok=True)
@@ -69,12 +69,12 @@ def run_job(spec: dict, trigger: str) -> int:
                     project, job, last_skip=state.iso(state.now()), skips=int(hb.get("skips", 0)) + 1
                 )
                 return 0
+        if spec["kind"] == "agent":
+            return _run_agent_locked(spec, trigger, jdir)
         return _run_locked(spec, trigger, jdir)
 
 
-def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
-    project, job = spec["project"], spec["job"]
-    start = state.now()
+def _new_log(jdir: Path, start, trigger: str) -> Path:
     stamp = start.strftime("%Y%m%dT%H%M%S")
     logdir = jdir / "logs"
     logdir.mkdir(exist_ok=True)
@@ -83,10 +83,22 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
     while log_path.exists():
         n += 1
         log_path = logdir / f"{stamp}-{trigger}-{n}.log"
+    return log_path
 
+
+def _run_env(spec: dict, trigger: str) -> dict:
     env = dict(os.environ)
     env.update(spec.get("env") or {})
-    env["VIGIL_PROJECT"], env["VIGIL_JOB"], env["VIGIL_TRIGGER"] = project, job, trigger
+    env["VIGIL_PROJECT"], env["VIGIL_JOB"], env["VIGIL_TRIGGER"] = spec["project"], spec["job"], trigger
+    return env
+
+
+def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
+    project, job = spec["project"], spec["job"]
+    start = state.now()
+    log_path = _new_log(jdir, start, trigger)
+    logdir = log_path.parent
+    env = _run_env(spec, trigger)
     timeout = spec.get("timeout_s")
     argv = spec["run"]
 
@@ -131,6 +143,59 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 signal.signal(s, h)
         log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s\n")
     _prune_logs(logdir)
+    return _finish(project, job, start, log_path, result, code, trigger, error=error)
+
+
+def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
+    from vigil import agent
+
+    project, job = spec["project"], spec["job"]
+    start = state.now()
+    log_path = _new_log(jdir, start, trigger)
+    account = spec["agent"].get("account", "default")
+    env = agent.profile_env(account, _run_env(spec, trigger))
+    timeout = spec.get("timeout_s") or agent.DEFAULT_TIMEOUT_S
+    stop_flag: list[int] = []
+
+    def on_signal(signum, _frame):
+        stop_flag.append(signum)
+
+    old = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    info: dict = {}
+    result, code, error = "failed", 1, None
+    with open(log_path, "w") as log:
+        log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
+        try:
+            info = agent.start(spec, env, log, trigger)
+            log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
+            log.flush()
+            state.update_heartbeat(
+                project, job, state="running", pid=None, wrapper_pid=os.getpid(),
+                current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
+                session_id=info["claude_id"], session_uuid=None, transcript=None,
+                profile=info["profile"], channel=info["channel"], agent_state="starting",
+            )
+            result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
+            if result == "timeout":
+                log.write(f"# vigil: timeout after {timeout}s, stopping the session\n")
+            elif result == "stopped":
+                log.write(f"# vigil: stopped by signal {stop_flag[0]}, stopping the session\n")
+            if result in ("timeout", "stopped") or spec["agent"].get("when_done", "stop") == "stop":
+                agent.stop_session(info["claude_id"], env)
+                log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
+            if info.get("session_uuid"):
+                reply = agent.last_reply(agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"]))
+                if reply:
+                    log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
+        except agent.AgentError as e:
+            error = str(e)
+            log.write(f"# vigil: {error}\n")
+            result, code = "failed", 1
+        finally:
+            for s, h in old.items():
+                signal.signal(s, h)
+        log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s\n")
+    _prune_logs(log_path.parent)
     return _finish(project, job, start, log_path, result, code, trigger, error=error)
 
 

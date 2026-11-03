@@ -18,9 +18,11 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _KNOWN_FIELDS = {
     "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "host", "owner", "why",
     "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay",
-    # agent jobs (step 2); accepted now so a file can already describe them
-    "brief", "prompt", "account", "model", "permission", "role",
+    # agent jobs
+    "brief", "prompt", "account", "model", "permission", "role", "channel", "when_done",
 }
+_AGENT_FIELDS = ("brief", "prompt", "account", "model", "permission", "role", "channel", "when_done")
+_PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
 
 
 class JobFileError(ValueError):
@@ -186,7 +188,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
         raise JobFileError("a keepalive job runs until stopped; it takes no timeout")
-    agent = {k: raw[k] for k in ("brief", "prompt", "account", "model", "permission", "role") if k in raw}
+    agent = _parse_agent(raw, root, schedule) if kind == "agent" else {}
+    if kind == "script":
+        stray = [k for k in _AGENT_FIELDS if k in raw]
+        if stray:
+            raise JobFileError(f"only agent jobs take {', '.join(stray)}")
     return Job(
         project=project,
         name=name,
@@ -236,3 +242,43 @@ def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     else:
         argv[0] = first
     return argv
+
+
+def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
+    if "run" in raw or "shell" in raw:
+        raise JobFileError("agent jobs take a brief or a prompt, not run")
+    if not raw.get("brief") and not raw.get("prompt"):
+        raise JobFileError("agent jobs need a brief (a file in the repo) or a prompt")
+    if schedule.keepalive:
+        raise JobFileError("agent jobs cannot be keepalive yet")
+    account = raw.get("account", "default")
+    if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", account) or account in (".", ".."):
+        raise JobFileError(f"account must be a profile name, got {account!r}")
+    if account == "most-headroom":
+        raise JobFileError("account = 'most-headroom' is not supported yet; name a fixed profile")
+    agent: dict = {"account": account}
+    if raw.get("brief"):
+        brief = str(raw["brief"])
+        if os.path.isabs(brief) or ".." in Path(brief).parts:
+            raise JobFileError("brief must be a path inside the repository")
+        if not (root / brief).is_file():
+            raise JobFileError(f"brief {brief} does not exist in {root}")
+        agent["brief"] = brief
+    if raw.get("prompt"):
+        agent["prompt"] = str(raw["prompt"])
+    for k in ("model", "role"):
+        if raw.get(k):
+            agent[k] = str(raw[k])
+    if raw.get("permission"):
+        if raw["permission"] not in _PERMISSION_MODES:
+            raise JobFileError(f"permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
+        agent["permission"] = raw["permission"]
+    if "channel" in raw:
+        if not isinstance(raw["channel"], bool):
+            raise JobFileError("channel must be true or false")
+        agent["channel"] = raw["channel"]
+    when_done = raw.get("when_done", "stop")
+    if when_done not in ("stop", "keep"):
+        raise JobFileError("when_done must be 'stop' or 'keep'")
+    agent["when_done"] = when_done
+    return agent

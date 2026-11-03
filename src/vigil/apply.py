@@ -48,8 +48,12 @@ def plan(project: Project, force: bool = False) -> Plan:
             p.changes.append(Change("skip", job.project, job.name, job.label, f"host {', '.join(job.host)} is not this machine"))
             continue
         if job.kind == "agent":
-            p.changes.append(Change("skip", job.project, job.name, job.label, "agent jobs are not supported yet"))
-            continue
+            from vigil.agent import check_profile
+
+            problem = check_profile(job.agent["account"])
+            if problem:
+                p.changes.append(Change("conflict", job.project, job.name, job.label, problem))
+                continue
         wanted.add(job.name)
         spec = job.to_spec()
         new = launchd.render(spec)

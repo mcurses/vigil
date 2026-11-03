@@ -96,6 +96,9 @@ def cmd_status(args) -> int:
     if args.verbose:
         for j in data["jobs"]:
             print(f"\n{j['project']}/{j['job']}: {j['why']}")
+            if j["session_id"]:
+                print(f"  session {j['session_id']} on profile {j['profile']} ({j['agent_state']}): "
+                      f"claude attach {j['session_id']}")
             if j["late_since"]:
                 print(f"  late since {j['late_since']}")
             if j["last_log"]:

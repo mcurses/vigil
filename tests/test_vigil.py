@@ -249,14 +249,8 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([c.action for c in plan.changes], ["conflict"])
         self.assertIn("not installed by vigil", plan.changes[0].detail)
 
-    def test_agent_and_other_host_are_skipped(self):
+    def test_other_host_is_skipped(self):
         p = self.jobs("""
-            [job.daily]
-            kind = "agent"
-            at = "07:30"
-            host = "any"
-            owner = "role:maintainer"
-            why = "daily round"
             [job.elsewhere]
             kind = "script"
             run = "/usr/bin/true"
@@ -265,7 +259,233 @@ class ApplyTests(unittest.TestCase):
             owner = "me"
             why = "w"
         """)
-        self.assertEqual(sorted(c.action for c in applymod.plan(p).changes), ["skip", "skip"])
+        self.assertEqual([c.action for c in applymod.plan(p).changes], ["skip"])
+
+    def test_agent_job_needs_a_logged_in_profile(self):
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        try:
+            body = """
+                [job.daily]
+                kind = "agent"
+                prompt = "say hi"
+                account = "nobody"
+                at = "07:30"
+                host = "any"
+                owner = "role:maintainer"
+                why = "daily round"
+            """
+            plan = applymod.plan(self.jobs(body))
+            self.assertEqual([c.action for c in plan.changes], ["conflict"])
+            self.assertIn("does not exist", plan.changes[0].detail)
+            (self.tmp / ".claude-nobody").mkdir()
+            (self.tmp / ".claude-nobody" / ".claude.json").write_text("{}")
+            plan = applymod.plan(self.jobs(body))
+            self.assertEqual([c.action for c in plan.changes], ["add"])
+            applymod.execute(plan)
+            plist = plistlib.loads(launchd.plist_path("vigil.proj.daily").read_bytes())
+            self.assertEqual(plist["StartCalendarInterval"], {"Hour": 7, "Minute": 30})
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
+
+
+class AgentJobFileTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        (self.tmp / "vigil").mkdir()
+        (self.tmp / "docs").mkdir()
+        (self.tmp / "docs" / "OWNER.md").write_text("do the round")
+
+    def load(self, extra: str):
+        (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
+            [job.daily]
+            kind = "agent"
+            at = "07:30"
+            host = "any"
+            owner = "role:maintainer"
+            why = "daily round"
+        """) + textwrap.dedent(extra))
+        return load(self.tmp / "vigil" / "jobs.toml")
+
+    def test_valid(self):
+        j = self.load('brief = "docs/OWNER.md"\naccount = "wa2"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
+        self.assertEqual(j.agent, {"account": "wa2", "brief": "docs/OWNER.md", "model": "sonnet",
+                                   "permission": "acceptEdits", "role": "maintainer", "when_done": "stop"})
+        self.assertIsNone(j.run)
+
+    def test_rejections(self):
+        for extra, msg in [
+            ("", "brief"),
+            ('brief = "docs/MISSING.md"', "does not exist"),
+            ('brief = "../outside.md"', "inside the repository"),
+            ('prompt = "x"\naccount = "most-headroom"', "not supported yet"),
+            ('prompt = "x"\npermission = "yolo"', "permission must be"),
+            ('prompt = "x"\nrun = "x"', "not run"),
+            ('prompt = "x"\nwhen_done = "later"', "when_done"),
+        ]:
+            with self.assertRaisesRegex(JobFileError, msg, msg=extra):
+                self.load(extra)
+
+    def test_script_jobs_refuse_agent_fields(self):
+        (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
+            [job.s]
+            kind = "script"
+            run = "/usr/bin/true"
+            every = "1m"
+            host = "any"
+            owner = "me"
+            why = "w"
+            model = "sonnet"
+        """))
+        with self.assertRaisesRegex(JobFileError, "only agent jobs"):
+            load(self.tmp / "vigil" / "jobs.toml")
+
+
+FAKE_CLAUDE = r'''#!{python}
+"""Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from FAKE_CLAUDE_MODE."""
+import json, os, sys, pathlib
+d = pathlib.Path({dir!r})
+db = d / "sessions.json"
+sessions = json.loads(db.read_text()) if db.exists() else {{}}
+args = sys.argv[1:]
+with open(d / "calls.log", "a") as f:
+    f.write(json.dumps({{"argv": args, "CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"),
+                        "VIGIL_JOB": os.environ.get("VIGIL_JOB"), "cwd": os.getcwd()}}) + "\n")
+mode = os.environ.get("FAKE_CLAUDE_MODE", "done_after_2")
+def save(): db.write_text(json.dumps(sessions))
+if "--bg" in args:
+    if mode == "untrusted":
+        print("Workspace not trusted. Run `claude` in X once and accept the trust prompt, then retry.")
+        sys.exit(1)
+    sid = "abcd%04d" % len(sessions)
+    uuid = sid + "-0000-0000-0000-000000000000"
+    sessions[sid] = {{"polls": 0, "stopped": False, "uuid": uuid, "cwd": os.getcwd()}}
+    save()
+    cfg = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["CLAUDE_PROFILE_HOME"], ".claude"))
+    import re
+    t = cfg / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()) / (uuid + ".jsonl")
+    t.parent.mkdir(parents=True, exist_ok=True)
+    t.write_text(json.dumps({{"type": "assistant", "message": {{"content": [{{"type": "text", "text": "round finished"}}]}}}}) + "\n")
+    print("backgrounded · %s · vigil job" % sid)
+elif args[:1] == ["agents"]:
+    out = []
+    for sid, s in sessions.items():
+        s["polls"] += 1
+        if mode == "vanish" and s["polls"] > 1:
+            continue
+        done = s["stopped"] or (mode.startswith("done_after_") and s["polls"] > int(mode.rsplit("_", 1)[1]))
+        item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"],
+                 "status": "idle" if done else "busy", "state": "done" if done else "working"}}
+        if not s["stopped"]:
+            item["pid"] = 4242
+        out.append(item)
+    save()
+    print(json.dumps(out))
+elif args[:1] == ["stop"]:
+    sessions[args[1]]["stopped"] = True
+    save()
+    print("stopped " + args[1])
+'''
+
+
+class AgentRunTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        fake = self.tmp / "claude"
+        fake.write_text(FAKE_CLAUDE.format(python=sys.executable, dir=str(self.tmp)))
+        fake.chmod(0o755)
+        self.env = {
+            "VIGIL_STATE_DIR": str(self.tmp / "state"),
+            "VIGIL_CLAUDE": str(fake),
+            "VIGIL_AGENT_POLL_S": "0.05",
+            "CLAUDE_PROFILE_HOME": str(self.tmp),
+        }
+        self._old = {k: os.environ.get(k) for k in [*self.env, "FAKE_CLAUDE_MODE"]}
+        os.environ.update(self.env)
+        for prof in (".claude-wa2", ".claude-work"):
+            (self.tmp / prof / "plugins").mkdir(parents=True)
+            (self.tmp / prof / ".claude.json").write_text("{}")
+            (self.tmp / prof / "plugins" / "installed_plugins.json").write_text('{"plugins": {"axos@axos": []}}')
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def spec(self, account="wa2", timeout=None, **agent):
+        a = {"account": account, "prompt": "do the round", "role": "maintainer", "model": "sonnet",
+             "permission": "acceptEdits", "when_done": "stop"}
+        a.update(agent)
+        return {
+            "project": "demo", "job": "daily", "label": "vigil.demo.daily", "kind": "agent",
+            "schedule": {"calendar": [{"Hour": 7, "Minute": 30}]}, "host": ["any"], "owner": "role:maintainer",
+            "why": "daily round", "root": str(self.repo), "run": None, "shell": False, "cwd": str(self.repo),
+            "timeout_s": timeout, "grace_s": 300, "env": {}, "overlap": False, "run_at_load": False,
+            "restart_delay_s": 10, "agent": a, "applied_at": state.iso(state.now()),
+        }
+
+    def calls(self):
+        return [json.loads(l) for l in (self.tmp / "calls.log").read_text().splitlines()]
+
+    def test_run_to_done_then_stop(self):
+        self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual((hb["last_result"], hb["session_id"], hb["profile"]), ("ok", "abcd0000", "wa2"))
+        self.assertEqual(hb["agent_state"], "idle/done")
+        self.assertTrue(hb["transcript"].endswith("abcd0000-0000-0000-0000-000000000000.jsonl"))
+        calls = self.calls()
+        start = calls[0]
+        self.assertEqual(start["CLAUDE_CONFIG_DIR"], str(self.tmp / ".claude-wa2"))
+        self.assertEqual(start["VIGIL_JOB"], "daily")
+        self.assertEqual(Path(start["cwd"]).resolve(), self.repo.resolve())
+        argv = start["argv"]
+        self.assertEqual(argv[:2], ["--dangerously-load-development-channels", "plugin:axos@axos"])
+        self.assertIn("--bg", argv)
+        self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
+        self.assertIn('claim the AXOS role "maintainer"', argv[-1])
+        self.assertIn("do the round", argv[-1])
+        self.assertEqual(calls[-1]["argv"], ["stop", "abcd0000"])
+        log = Path(hb["last_log"]).read_text()
+        self.assertIn("round finished", log)
+        self.assertIn("claude attach abcd0000", log)
+
+    def test_work_profile_gets_no_channel(self):
+        runner.run_job(self.spec(account="work"), "manual")
+        self.assertNotIn("--dangerously-load-development-channels", self.calls()[0]["argv"])
+
+    def test_channel_off(self):
+        runner.run_job(self.spec(channel=False), "manual")
+        self.assertNotIn("--dangerously-load-development-channels", self.calls()[0]["argv"])
+
+    def test_keep_session(self):
+        runner.run_job(self.spec(when_done="keep"), "manual")
+        self.assertFalse(any(c["argv"][:1] == ["stop"] for c in self.calls()))
+
+    def test_timeout_stops_session(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "never"
+        self.assertEqual(runner.run_job(self.spec(timeout=1), "manual"), runner.EXIT_TIMEOUT)
+        self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "timeout")
+        self.assertEqual(self.calls()[-1]["argv"], ["stop", "abcd0000"])
+
+    def test_untrusted_folder_fails_with_reason(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "untrusted"
+        self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn("Workspace not trusted", hb["last_error"])
+
+    def test_vanished_session_fails(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "vanish"
+        self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
+        self.assertIn("disappeared", state.read_heartbeat("demo", "daily")["last_error"])
+
+    def test_missing_profile_fails(self):
+        self.assertEqual(runner.run_job(self.spec(account="ghost"), "manual"), 1)
+        self.assertIn("does not exist", state.read_heartbeat("demo", "daily")["last_error"])
 
 
 class RunnerTests(unittest.TestCase):
