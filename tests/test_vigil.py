@@ -434,6 +434,16 @@ elif args[:1] == ["agents"]:
         s["polls"] += 1
         if mode == "vanish" and s["polls"] > 1:
             continue
+        if mode == "stop_resume":  # done; a waker stops it and resumes it in the same id for a second turn
+            n = s["polls"]
+            state_ = "working" if n <= 2 or 6 <= n <= 7 else ("stopped" if 4 <= n <= 5 else "done")
+            item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": state_}}
+            if state_ != "stopped" and not s["stopped"]:
+                item["pid"] = 4242
+            if s["stopped"]:
+                item["state"] = "stopped"
+            out.append(item)
+            continue
         if mode == "wake":  # done, then an answer wakes it for a second turn, then done again
             done = s["stopped"] or not (s["polls"] <= 2 or 5 <= s["polls"] <= 7)
         else:
@@ -534,6 +544,15 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("turn 2 done", log)
         self.assertEqual(self.calls()[-1]["argv"], ["stop", "abcd0000"])  # closed after lingering
         self.assertIn("your human can answer you here directly", self.calls()[0]["argv"][-1])
+
+    def test_stop_and_resume_by_a_waker_during_linger(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "stop_resume"
+        self.assertEqual(runner.run_job(self.spec(linger_s=1), "launchd"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "ok")
+        log = Path(hb["last_log"]).read_text()
+        self.assertIn("session -/stopped", log)
+        self.assertIn("the session woke up again (turn 2)", log)
 
     def test_lingering_until_the_deadline_is_ok_not_timeout(self):
         spec = self.spec(timeout=1)

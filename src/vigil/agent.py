@@ -309,7 +309,12 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 log.flush()
                 state.update_heartbeat(project, job, agent_state=st)
                 last_state = st
-            if item.get("state") == "done":
+            if done_since is not None and item.get("state") == "stopped":
+                # a waker (stop, then `claude --bg --resume`) may stop the idle session to give it a new turn in the
+                # same id: during the linger time that counts as still lingering, not as the session ending
+                if now - done_since >= linger or now >= deadline:
+                    return "ok", 0, None
+            elif item.get("state") == "done":
                 if done_since is None:
                     done_since = now
                     turns += 1
