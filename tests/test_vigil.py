@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import os
 import plistlib
+import re
 import stat
 import subprocess
 import sys
@@ -521,6 +522,25 @@ class AgentJobFileTests(unittest.TestCase):
         from vigil import agent
         prompt = agent.build_prompt(spec, "launchd")
         self.assertIn(str(self.tmp.resolve() / "docs" / "OWNER.md"), prompt)
+
+    def test_transcript_of_a_session_that_entered_a_worktree(self):
+        from vigil import agent
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        try:
+            cwd = self.tmp / "repo"
+            uuid = "c1cd4b8a-0000-0000-0000-000000000000"
+            projects = self.tmp / ".claude" / "projects"
+            expected = projects / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd)) / f"{uuid}.jsonl"
+            self.assertEqual(agent.transcript_path("default", str(cwd), uuid), expected)  # nothing yet: the cwd's path
+            moved = projects / (expected.parent.name + "--claude-worktrees-daily-round") / f"{uuid}.jsonl"
+            moved.parent.mkdir(parents=True)
+            moved.write_text("")
+            self.assertEqual(agent.transcript_path("default", str(cwd), uuid), moved)
+            expected.parent.mkdir(parents=True)
+            expected.write_text("")
+            self.assertEqual(agent.transcript_path("default", str(cwd), uuid), expected)
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
     def test_script_jobs_refuse_agent_fields(self):
         (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""

@@ -311,6 +311,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             extra["session_id"] = info["claude_id"]
             if info.get("session_uuid"):
                 tpath = agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
+                state.update_heartbeat(project, job, transcript=str(tpath))  # the session may have moved (worktree)
                 extra["session_uuid"] = info["session_uuid"]
                 reply = agent.last_reply(tpath)
                 if reply:

@@ -185,8 +185,16 @@ def stop_session(claude_id: str, env: dict) -> None:
 
 
 def transcript_path(account: str, cwd: str, session_uuid: str) -> Path:
+    """Where the session's transcript is. Claude keeps it under the folder the session works in, so a session that
+    entered a git worktree (EnterWorktree) writes under that worktree's slug, not the job's cwd: the uuid is unique,
+    so look for it across the profile's project folders, and fall back to the cwd's path."""
     slug = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd))
-    return profile_dir(account) / "projects" / slug / f"{session_uuid}.jsonl"
+    projects = profile_dir(account) / "projects"
+    expected = projects / slug / f"{session_uuid}.jsonl"
+    if expected.is_file():
+        return expected
+    found = sorted(projects.glob(f"*/{session_uuid}.jsonl")) if projects.is_dir() else []
+    return found[0] if found else expected
 
 
 def last_reply(path: Path, limit: int = 4000) -> str | None:
