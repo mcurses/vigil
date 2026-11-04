@@ -96,7 +96,8 @@ def plan(project: Project, force: bool = False) -> Plan:
             c = Change("update", job.project, job.name, job.label, "installed but not loaded; will load")
         elif _comparable(old_spec) != _comparable(spec):
             changed = sorted(k for k in spec if (old_spec or {}).get(k) != spec[k])
-            c = Change("settings", job.project, job.name, job.label, "changed: " + ", ".join(changed))
+            c = Change("settings", job.project, job.name, job.label,
+                       "changed " + "; ".join(f"{k}: {describe(old_spec or {}, k)} -> {describe(spec, k)}" for k in changed))
         else:
             c = Change("unchanged", job.project, job.name, job.label)
         c.spec, c.new_plist = spec, new
@@ -155,9 +156,61 @@ def execute(p: Plan) -> list[str]:
 
 
 def spec_summary(spec: dict) -> str:
-    from vigil.schedule import Schedule
+    """What apply is about to install, so the one human gate between a commit and launchd shows what will run."""
+    parts = [describe(spec, "schedule"), f"owner {spec['owner']}"]
+    if spec["kind"] == "script":
+        parts.append("runs " + describe(spec, "run"))
+    else:
+        parts.append("agent " + ", ".join(describe(spec, "agent").split(", ")))
+    if spec.get("cwd") and spec["cwd"] != spec.get("root"):
+        parts.append(f"in {spec['cwd']}")
+    if spec.get("precheck"):
+        parts.append("precheck " + describe(spec, "precheck"))
+    if spec.get("env"):
+        parts.append("env " + describe(spec, "env"))
+    return ", ".join(parts)
 
-    return f"{Schedule.from_dict(spec['schedule']).describe()}, owner {spec['owner']}"
+
+def describe(spec: dict, key: str) -> str:
+    """One field of a spec in words; the ones a reviewer should notice are marked."""
+    import shlex
+
+    v = spec.get(key)
+    if key == "schedule":
+        from vigil.schedule import Schedule
+
+        return Schedule.from_dict(v).describe() if v else "-"
+    if key in ("run", "precheck"):
+        if not v:
+            return "-"
+        if spec.get("shell") and key == "run":
+            return f"SHELL {v[-1]!r}"
+        return shlex.join(v)
+    if key == "env":
+        return "{" + ", ".join(sorted(v)) + "}" if v else "-"
+    if key == "agent":
+        if not v:
+            return "-"
+        a = v
+        out = [f"profile {a.get('account', 'default')}"]
+        perm = a.get("permission")
+        out.append(f"permission {perm}" + (" (BYPASSES PERMISSIONS)" if perm == "bypassPermissions" else "")
+                   if perm else "permission from the profile's default")
+        if a.get("brief"):
+            out.append(f"brief {a['brief']}")
+        if a.get("prompt"):
+            out.append(f"prompt {a['prompt'][:60]!r}" + ("…" if len(a["prompt"]) > 60 else ""))
+        for k in ("model", "role"):
+            if a.get(k):
+                out.append(f"{k} {a[k]}")
+        if a.get("bell"):
+            out.append("bell")
+        return ", ".join(out)
+    if key == "shell":
+        return "SHELL" if v else "no shell"
+    if v is None:
+        return "-"
+    return str(v)
 
 
 def _diff(old: bytes, new: bytes, path) -> str:
