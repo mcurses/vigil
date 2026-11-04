@@ -100,19 +100,33 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def loaded_labels() -> dict[str, int | None]:
-    """Labels known to launchd in this login session, with their pid when running."""
+def loaded_labels() -> dict[str, int | None] | None:
+    """Labels known to launchd in this login session, with their pid when running. None when there is no listing:
+    launchctl is missing, fails, or prints something that is not the three-column list vigil knows. That is a
+    different thing from "nothing is loaded", and callers say so instead of calling every job unloaded."""
     try:
-        out = subprocess.run([_launchctl(), "list"], capture_output=True, text=True, check=False).stdout
-    except FileNotFoundError:
-        return {}
+        res = subprocess.run([_launchctl(), "list"], capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    lines = res.stdout.splitlines()
     labels: dict[str, int | None] = {}
-    for line in out.splitlines()[1:]:
+    for line in lines[1:]:
         parts = line.split("\t")
         if len(parts) == 3:
             pid = parts[0].strip()
             labels[parts[2].strip()] = int(pid) if pid.isdigit() else None
+    if not lines or "Label" not in lines[0] or (len(lines) > 1 and not labels):
+        return None  # not launchctl's "PID\tStatus\tLabel" listing
     return labels
+
+
+def require_loaded_labels() -> dict[str, int | None]:
+    loaded = loaded_labels()
+    if loaded is None:
+        raise RuntimeError("launchctl gave no listing (is this a login session, and is launchctl on PATH?)")
+    return loaded
 
 
 UNLOAD_WAIT_S = 20
@@ -122,10 +136,10 @@ def load(label: str, path: Path) -> None:
     """(Re)load an agent. bootout returns before a running job has exited (vigil's wrapper gives it up to 10 s), and a
     bootstrap in that window fails with "5: Input/output error", so wait until launchd has dropped the label and
     retry the bootstrap briefly."""
-    if label in loaded_labels():
+    if label in require_loaded_labels():
         unload(label)
         deadline = time.monotonic() + UNLOAD_WAIT_S
-        while label in loaded_labels() and time.monotonic() < deadline:
+        while label in (loaded_labels() or {}) and time.monotonic() < deadline:
             time.sleep(0.25)
     err = ""
     for attempt in range(8):

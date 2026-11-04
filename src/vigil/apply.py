@@ -42,7 +42,10 @@ def plan(project: Project, force: bool = False) -> Plan:
         raise SystemExit("vigil: only launchd (macOS) is supported so far; systemd comes later")
     p = Plan()
     wanted: set[str] = set()
-    loaded = launchd.loaded_labels()
+    try:
+        loaded = launchd.require_loaded_labels()
+    except RuntimeError as e:
+        raise SystemExit(f"vigil: {e}") from None
     for job in project.jobs:
         if not host_matches(job.host):
             p.changes.append(Change("skip", job.project, job.name, job.label,

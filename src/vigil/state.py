@@ -123,7 +123,9 @@ def update_heartbeat(project: str, job: str, **fields) -> dict:
     return hb
 
 
-def installed_specs(project: str | None = None) -> list[dict]:
+def installed_specs(project: str | None = None, include_unreadable: bool = False) -> list[dict]:
+    """Every installed spec. With include_unreadable, a spec.json that is not valid JSON is returned too, as
+    {"project", "job", "unreadable": why}, so a status can show it instead of hiding it."""
     root = state_root()
     if not root.is_dir():
         return []
@@ -138,4 +140,6 @@ def installed_specs(project: str | None = None) -> list[dict]:
             spec = read_json(jdir / "spec.json")
             if spec:
                 out.append(spec)
+            elif include_unreadable and (jdir / "spec.json").is_file():
+                out.append({"project": pdir.name, "job": jdir.name, "unreadable": "spec.json is not valid JSON"})
     return out

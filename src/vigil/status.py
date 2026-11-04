@@ -12,14 +12,36 @@ from vigil.schedule import Schedule
 SCHEMA = 1
 
 
-def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> dict:
+def _blank(project: str, job: str, st: str, **more) -> dict:
+    """A status row with every field present, for a job whose spec or launchd listing cannot be read."""
+    row = {k: None for k in _FIELDS}
+    row.update(project=project, job=job, state=st, loaded=False, runs=0, consecutive_failures=0, skips=0,
+               wrapper_crashed=False, error=None)
+    row.update(more)
+    return row
+
+
+def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetime) -> dict:
+    """One job's row. A spec vigil cannot make sense of gives state `unreadable` with the reason, and launchd's
+    listing being unavailable gives `unknown`: one bad file or a missing launchctl must not hide the other jobs."""
+    project, job = spec.get("project", "?"), spec.get("job", "?")
+    if spec.get("unreadable"):
+        return _blank(project, job, "unreadable", error=spec["unreadable"])
+    try:
+        return _job_status(spec, loaded, now)
+    except (KeyError, TypeError, ValueError) as e:
+        return _blank(project, job, "unreadable", label=spec.get("label"), kind=spec.get("kind"),
+                      error=f"spec.json: {type(e).__name__}: {e}")
+
+
+def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetime) -> dict:
     project, job = spec["project"], spec["job"]
     hb = state.read_heartbeat(project, job)
     sched = Schedule.from_dict(spec["schedule"])
     applied_at = state.parse_iso(spec.get("applied_at")) or now
     last_start = state.parse_iso(hb.get("last_start"))
     last_end = state.parse_iso(hb.get("last_end"))
-    is_loaded = spec["label"] in loaded
+    is_loaded = loaded is not None and spec["label"] in loaded
 
     running = hb.get("state") == "running" and hb.get("wrapper_pid") and _alive(hb["wrapper_pid"])
     crashed = hb.get("state") == "running" and not running
@@ -27,6 +49,8 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
 
     if running:
         st = "running"
+    elif loaded is None:
+        st = "unknown"  # no launchd listing: whether the agent is loaded cannot be said
     elif spec.get("done_at"):
         st = "done"
     elif not is_loaded:
@@ -80,11 +104,22 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         "last_tokens_error": hb.get("last_tokens_error"),
         "applied_at": spec.get("applied_at"),
         "done_at": spec.get("done_at"),
+        "error": None,
     }
+
+
+_FIELDS = (
+    "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "state", "loaded",
+    "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
+    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "skips", "wrapper_crashed",
+    "session_id", "session_uuid", "agent_state", "profile", "transcript", "last_tokens_error", "applied_at",
+    "done_at", "error",
+)
 
 
 def collect(project: str | None = None) -> dict:
     now = state.now()
     loaded = launchd.loaded_labels()
-    jobs = [job_status(s, loaded, now) for s in state.installed_specs(project)]
-    return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now), "jobs": jobs}
+    jobs = [job_status(s, loaded, now) for s in state.installed_specs(project, include_unreadable=True)]
+    return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
+            "launchctl": "ok" if loaded is not None else "unavailable", "jobs": jobs}

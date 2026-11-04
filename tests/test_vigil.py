@@ -1410,6 +1410,55 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(statusmod.job_status(s, loaded, state.now())["state"], "ok")
         self.assertEqual(statusmod.job_status(s, {}, state.now())["state"], "unloaded")
         json.dumps(statusmod.job_status(s, loaded, state.now()))
+        self.assertEqual(statusmod.job_status(s, None, state.now())["state"], "unknown")  # no launchd listing
+
+    def test_one_unreadable_spec_does_not_hide_the_others(self):
+        good = self.spec(["/usr/bin/true"])
+        state.write_spec(good)
+        bad = dict(self.spec(["/usr/bin/true"]), job="odd")
+        del bad["grace_s"]  # a shape this version does not know
+        state.write_spec(bad)
+        (state.job_dir("demo", "junk")).mkdir(parents=True)
+        (state.job_dir("demo", "junk") / "spec.json").write_text("{not json")
+        fake = _fake_launchctl(self.tmp)
+        (self.tmp / "loaded.json").write_text(json.dumps(["vigil.demo.j"]))
+        os.environ["VIGIL_LAUNCHCTL"] = str(fake)
+        try:
+            data = statusmod.collect()
+        finally:
+            os.environ.pop("VIGIL_LAUNCHCTL", None)
+        by = {j["job"]: j for j in data["jobs"]}
+        self.assertEqual(data["launchctl"], "ok")
+        self.assertEqual(by["j"]["state"], "waiting")
+        self.assertEqual(by["odd"]["state"], "unreadable")
+        self.assertIn("grace_s", by["odd"]["error"])
+        self.assertEqual(by["junk"]["state"], "unreadable")
+        self.assertEqual(set(by["junk"]), set(by["j"]))  # every row has every field
+        json.dumps(data)
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), VIGIL_LAUNCHCTL=str(fake))
+        out = subprocess.run([sys.executable, "-m", "vigil", "status", "-v"], capture_output=True, text=True, env=env)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("demo/odd", out.stdout)
+        self.assertIn("unreadable: its spec.json can't be read", out.stdout)
+        self.assertIn("spec.json: KeyError: 'grace_s'", out.stdout)
+
+    def test_no_launchctl_listing_is_unknown_not_unloaded(self):
+        state.write_spec(self.spec(["/usr/bin/true"]))
+        for fake in (str(self.tmp / "no-such-launchctl"), "/usr/bin/true", "/bin/echo"):
+            os.environ["VIGIL_LAUNCHCTL"] = fake
+            try:
+                data = statusmod.collect()
+            finally:
+                os.environ.pop("VIGIL_LAUNCHCTL", None)
+            self.assertEqual((data["launchctl"], data["jobs"][0]["state"]), ("unavailable", "unknown"), fake)
+        garbage = self.tmp / "garbage-launchctl"
+        garbage.write_text("#!/bin/sh\necho 'PID Status Label'\necho '- 0 vigil.demo.j'\n")
+        garbage.chmod(0o755)
+        os.environ["VIGIL_LAUNCHCTL"] = str(garbage)
+        try:
+            self.assertEqual(statusmod.collect()["jobs"][0]["state"], "unknown")  # spaces, not tabs: no listing
+        finally:
+            os.environ.pop("VIGIL_LAUNCHCTL", None)
 
 
 if __name__ == "__main__":

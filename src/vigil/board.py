@@ -30,9 +30,9 @@ _STATE = {  # vigil state -> vinea state dot and the word on the chip
     "ok": ("ok", "ok"), "running": ("running", "running"), "waiting": ("waiting", "waiting"),
     "late": ("warn", "late"), "failing": ("bad", "failing"), "down": ("bad", "down"),
     "unloaded": ("muted", "unloaded"), "stopped": ("muted", "stopped"), "skipped": ("info", "skipped"),
-    "done": ("muted", "done"),
+    "done": ("muted", "done"), "unknown": ("warn", "unknown"), "unreadable": ("warn", "unreadable"),
 }
-_TONE = {"late": "warn", "failing": "bad", "down": "bad"}
+_TONE = {"late": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
 
 
 def default_board_id() -> str:
@@ -163,11 +163,12 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
 
     items = []
     for j in jobs:
-        if j["state"] in ("late", "failing", "down", "unloaded"):
+        if j["state"] in ("late", "failing", "down", "unloaded", "unreadable"):
             detail = {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
                       "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else ""),
                       "down": "keepalive job is not running",
-                      "unloaded": "spec installed, launchd does not have it: run vigil apply"}[j["state"]]
+                      "unloaded": "spec installed, launchd does not have it: run vigil apply",
+                      "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
             items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": detail[:160]})
     if not items:
         items.append({"label": "nothing needs a look", "state": "ok"})

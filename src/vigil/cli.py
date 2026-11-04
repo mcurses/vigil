@@ -96,6 +96,8 @@ STATE_LEGEND = {
     "done": "a one-off that has had its run",
     "down": "a keepalive job that isn't running",
     "unloaded": "installed, but launchd doesn't have it: vigil apply",
+    "unknown": "launchctl gave no listing, so whether launchd has it can't be said (a login session? launchctl on PATH?)",
+    "unreadable": "its spec.json can't be read (-v says why); the other jobs are unaffected",
 }
 
 
@@ -135,8 +137,8 @@ def cmd_status(args) -> int:
             result = "-"  # the previous run's end says nothing about the one going now
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        rows.append((f"{j['project']}/{j['job']}", j["kind"], j["state"], j["schedule_text"], last, result,
-                     format_duration(j["last_duration_s"]), nxt, j["owner"]))
+        rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", j["state"], j["schedule_text"] or "-", last,
+                     result, format_duration(j["last_duration_s"]), nxt, j["owner"] or "-"))
     if len(rows) == 1:
         if args.project:
             projects = sorted({s["project"] for s in state.installed_specs()})
@@ -153,7 +155,9 @@ def cmd_status(args) -> int:
     print("\n" + "; ".join(f"{st}: {STATE_LEGEND[st]}" for st in seen))
     if args.verbose:
         for j in data["jobs"]:
-            print(f"\n{j['project']}/{j['job']}: {j['why']}")
+            print(f"\n{j['project']}/{j['job']}: {j['why'] or '-'}")
+            if j.get("error"):
+                print(f"  {j['error']}")
             if j["session_id"]:
                 print(f"  session {j['session_id']} on profile {j['profile']} ({j['agent_state']}): "
                       f"claude attach {j['session_id']}")
