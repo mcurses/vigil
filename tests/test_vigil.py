@@ -891,6 +891,9 @@ elif args[:1] == ["agents"]:
         s["polls"] += 1
         if mode == "vanish" and s["polls"] > 1:
             continue
+        if mode == "phase":  # a listing shape vigil does not know
+            out.append({{"id": sid, "sessionId": s["uuid"], "cwd": s["cwd"], "phase": "busy", "pid": 4242}})
+            continue
         if mode == "stop_resume":  # done; a waker stops it and resumes it in the same id for a second turn
             n = s["polls"]
             # Claude lists a stopped session as "done" without a pid (seen 2026-11-03), sometimes as "stopped"
@@ -939,6 +942,8 @@ class AgentRunTests(unittest.TestCase):
             (self.tmp / prof / "plugins").mkdir(parents=True)
             (self.tmp / prof / ".claude.json").write_text("{}")
             (self.tmp / prof / "plugins" / "installed_plugins.json").write_text('{"plugins": {"axos@axos": []}}')
+        (self.tmp / ".claude-plain").mkdir()  # a profile without the AXOS plugin
+        (self.tmp / ".claude-plain" / ".claude.json").write_text("{}")
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         cfg = self.tmp / "config.toml"
@@ -1194,6 +1199,43 @@ f.write_text(json.dumps({{"rate_limits": {{
                              env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")))
         self.assertIn("demo/daily", out.stdout)
         self.assertIn("alpha: 5-hour +2%", out.stdout)
+
+    def test_without_the_axos_plugin_the_prompt_says_nothing_of_axos(self):
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        try:
+            state.write_spec(self.spec())
+            self.assertEqual(runner.run_job(self.spec(linger_s=1), "launchd"), 0)
+            self.assertEqual(runner.run_job(self.spec(account="plain", bell=True, linger_s=1), "launchd"), 0)
+        finally:
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+        starts = [c for c in self.calls() if "--bg" in c["argv"]]
+        with_axos, without = starts[0]["argv"][-1], starts[1]["argv"][-1]
+        self.assertIn('claim the AXOS role "maintainer"', with_axos)
+        self.assertIn("an answer sent through AXOS waits in your role's inbox", with_axos)
+        self.assertNotIn("AXOS", without)
+        self.assertNotIn("inbox", without)
+        self.assertIn("Your human reads the run log afterwards", without)
+        runs = [json.loads(l) for l in (state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()]
+        self.assertEqual([r["role"] for r in runs], ["maintainer", None])
+        log = Path(runs[1]["log"]).read_text()
+        self.assertIn("role maintainer: the AXOS plugin is not in profile plain", log)
+        self.assertIn("role=-", log)
+        self.assertIn("role=maintainer", Path(runs[0]["log"]).read_text())
+
+    def test_a_listing_without_state_ends_the_run_as_failed(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "phase"
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        try:
+            t0 = time.monotonic()
+            self.assertEqual(runner.run_job(self.spec(timeout=600), "launchd"), 1)
+            self.assertLess(time.monotonic() - t0, 30)  # at once, not at the timeout
+        finally:
+            os.environ.pop("FAKE_CLAUDE_MODE", None)
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn("without state or status (keys: cwd, id, phase, pid, sessionId)", hb["last_error"])
+        self.assertTrue(any(c["argv"][:1] == ["stop"] for c in self.calls()))  # the session is not left running
 
     def test_a_missing_transcript_is_an_unknown_cost_not_zero(self):
         os.environ["FAKE_CLAUDE_MODE"] = "no_transcript"

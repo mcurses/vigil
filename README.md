@@ -152,7 +152,7 @@ log ends with the session's last reply.
 | `brief` or `prompt` | One is required. `brief` is a path inside the repo. |
 | `profile` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. (`account` is the older name of this field and still works.) |
 | `model`, `permission` | Passed through (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`, `bypassPermissions`) |
-| `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. |
+| `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. It is a request to the session, not an identity vigil enforces: AXOS records who claimed what. The run record and heartbeat hold the role the session was asked for. Without the AXOS plugin in the profile the session is told nothing about roles, questions or an inbox (the run log says so). |
 | `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
 | `bell` | `true`: while the session lingers, run `axos claude-bell` beside it, so an AXOS message to the session resumes it (an AXOS tool; without the `axos` command the job runs unwoken). Stopped when the linger time ends. |

@@ -87,13 +87,8 @@ def folder_trusted(account: str, cwd: str) -> bool | None:
     return bool(entry and entry.get("hasTrustDialogAccepted"))
 
 
-def wants_channel(account: str, spec_agent: dict) -> bool:
-    """The AXOS channel, unless the job switches it off or the local config excludes the profile (no_channel_profiles,
-    e.g. a team account whose admin hasn't allowed channels)."""
-    if spec_agent.get("channel") is False:
-        return False
-    if not config.channel_allowed(account):
-        return False
+def axos_installed(account: str) -> bool:
+    """Whether the profile has the AXOS plugin: only then is the session told about roles, questions and an inbox."""
     plugins = profile_dir(account) / "plugins" / "installed_plugins.json"
     try:
         return '"axos@axos"' in plugins.read_text()
@@ -101,14 +96,26 @@ def wants_channel(account: str, spec_agent: dict) -> bool:
         return False
 
 
-def build_prompt(spec: dict, trigger: str) -> str:
+def wants_channel(account: str, spec_agent: dict) -> bool:
+    """The AXOS channel, unless the job switches it off or the local config excludes the profile (no_channel_profiles,
+    e.g. a team account whose admin hasn't allowed channels)."""
+    if spec_agent.get("channel") is False:
+        return False
+    if not config.channel_allowed(account):
+        return False
+    return axos_installed(account)
+
+
+def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
+    """The session's instructions. The AXOS lines (claim a role, questions through AXOS, an inbox) are written only
+    when the profile has the plugin; without it they would send the session to tools it does not have."""
     a = spec["agent"]
     lines = [
         f'You are running unattended as the background job "{spec["project"]}/{spec["job"]}", '
         f"started by vigil ({trigger}) at {state.iso(state.now())}.",
         f"Why this job exists: {spec['why']}",
     ]
-    if a.get("role"):
+    if a.get("role") and axos:
         lines.append(
             f'First claim the AXOS role "{a["role"]}" (claim_role). If another session that is online holds it, '
             "do not force it: say so in one AXOS message to that role and end."
@@ -120,13 +127,14 @@ def build_prompt(spec: dict, trigger: str) -> str:
     if a.get("prompt"):
         lines.append(a["prompt"])
     lines.append(
-        "Nobody is watching this terminal. Questions for your human go through AXOS. "
-        + _ending(spec)
+        "Nobody is watching this terminal. "
+        + ("Questions for your human go through AXOS. " if axos else "Your human reads the run log afterwards. ")
+        + _ending(spec, axos)
     )
     return "\n\n".join(lines)
 
 
-def _ending(spec: dict) -> str:
+def _ending(spec: dict, axos: bool = True) -> str:
     timeout = spec.get("timeout_s") or DEFAULT_TIMEOUT_S
     linger = linger_seconds(spec, timeout)
     if spec["agent"].get("when_done") == "keep":
@@ -134,13 +142,15 @@ def _ending(spec: dict) -> str:
     if linger <= 0:
         return "When the work for this run is finished, end your turn; vigil then closes this session."
     close = state.now() + _td(timeout)
-    if spec["agent"].get("bell"):
+    if spec["agent"].get("bell") and axos:
         return ("When the work for this run is finished, or you are waiting for an answer, end your turn. This session "
                 f"stays open until about {close.strftime('%H:%M')}: an answer through AXOS wakes it (you are told to "
                 "read your inbox), and your human can also answer you here directly; after that vigil closes it.")
     return ("When the work for this run is finished, or you are waiting for an answer, end your turn. This session "
             f"stays open until about {close.strftime('%H:%M')}, so your human can answer you here directly; "
-            "after that vigil closes it, and an answer sent through AXOS waits in your role's inbox for the next run.")
+            "after that vigil closes it"
+            + (", and an answer sent through AXOS waits in your role's inbox for the next run."
+               if axos and spec["agent"].get("role") else "."))
 
 
 def start_argv(spec: dict, prompt: str, channel: bool) -> list[str]:
@@ -163,9 +173,14 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     if problem:
         raise AgentError(problem)
     channel = wants_channel(account, spec["agent"])
-    prompt = build_prompt(spec, trigger)
+    axos = axos_installed(account)
+    role = spec["agent"].get("role")
+    if role and not axos:
+        log.write(f"# role {role}: the AXOS plugin is not in profile {account}; the session is not asked to claim it\n")
+    prompt = build_prompt(spec, trigger, axos)
     argv = start_argv(spec, prompt, channel)
-    log.write(f"# profile={account} channel={'axos' if channel else 'off'}\n# prompt:\n")
+    log.write(f"# profile={account} channel={'axos' if channel else 'off'} role={role if role and axos else '-'}\n"
+              "# prompt:\n")
     log.write("".join(f"#   {line}\n" for line in prompt.splitlines()))
     log.flush()
     try:
@@ -179,7 +194,7 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     if res.returncode != 0 or not m:
         reason = out.strip().splitlines()[0] if out.strip() else f"exit {res.returncode}"
         raise AgentError(f"claude --bg failed: {reason}")
-    return {"claude_id": m.group(1), "profile": account, "channel": channel}
+    return {"claude_id": m.group(1), "profile": account, "channel": channel, "role": role if axos else None}
 
 
 def find_session(claude_id: str, cwd: str, env: dict) -> dict | None:
@@ -326,6 +341,9 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 return "failed", 1, "the background session disappeared from `claude agents`"
         else:
             misses = 0
+            if "state" not in item and "status" not in item:
+                return "failed", 1, (f"`claude agents --json` lists the session without state or status (keys: "
+                                     f"{', '.join(sorted(item))}); vigil cannot follow it")
             st = f"{item.get('status') or '-'}/{item.get('state') or '-'}"
             if not seen and item.get("sessionId"):
                 seen = True

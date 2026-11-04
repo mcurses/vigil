@@ -303,8 +303,9 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 project, job, state="running", pid=None, wrapper_pid=os.getpid(),
                 current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
                 session_id=info["claude_id"], session_uuid=None, transcript=None,
-                profile=info["profile"], channel=info["channel"], agent_state="starting",
+                profile=info["profile"], channel=info["channel"], role=info.get("role"), agent_state="starting",
             )
+            extra["role"] = info.get("role")  # the role the session was asked to claim; AXOS says who claimed what
             try:
                 result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
             finally:
