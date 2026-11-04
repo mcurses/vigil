@@ -66,6 +66,17 @@ def plan(project: Project, force: bool = False) -> Plan:
             # a one-off that has had its run: the entry may stay in the file; a changed entry is a new one-off
             p.changes.append(Change("done", job.project, job.name, job.label, f"ran once, {old_spec['done_at']}"))
             continue
+        if old_spec and old_spec.get("root") != spec["root"] and not force:
+            # the same project name from another folder (a second clone, or a repo that borrows the name) must not
+            # silently take a job over
+            p.changes.append(Change("conflict", job.project, job.name, job.label,
+                                    f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over"))
+            continue
+        once_at = state.parse_iso(spec["schedule"].get("once_at"))
+        if once_at and once_at <= state.now() and not force:
+            p.changes.append(Change("conflict", job.project, job.name, job.label,
+                                    f"its time {spec['schedule']['once_at']} has passed; it would run right now (pass --force for that)"))
+            continue
 
         if existing is not None and launchd.sha(existing) != recorded and existing != new:
             why = "edited by hand since vigil installed it" if recorded else "exists and was not installed by vigil"
@@ -98,6 +109,10 @@ def plan(project: Project, force: bool = False) -> Plan:
         if path.exists() and launchd.sha(path.read_bytes()) != spec.get("installed_sha") and not force:
             p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
                                     f"job left the file, but {path} was edited by hand; not removing it"))
+            continue
+        if spec.get("root") != str(project.root) and not force:
+            p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
+                                    f"not in this file, but installed from {spec.get('root')}; not removing it (--force would)"))
             continue
         p.changes.append(Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file"))
     return p

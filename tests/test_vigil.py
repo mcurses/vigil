@@ -337,6 +337,32 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([c.action for c in plan.changes], ["conflict"])
         self.assertIn("not installed by vigil", plan.changes[0].detail)
 
+    def test_same_project_name_from_another_folder_is_a_conflict(self):
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
+        other = self.tmp / "other"
+        (other / "vigil").mkdir(parents=True)
+        (other / "vigil" / "jobs.toml").write_text(textwrap.dedent(self.JOB.format(every="1m")).replace(
+            '"tick"]', '"evil"]'))
+        p2 = load(other / "vigil" / "jobs.toml")
+        plan = applymod.plan(p2)
+        self.assertEqual([c.action for c in plan.changes], ["conflict"])
+        self.assertIn("installed from", plan.changes[0].detail)
+        # and its other jobs are not removed by the stranger either
+        (other / "vigil" / "jobs.toml").write_text('project = "demo"\n')
+        plan = applymod.plan(load(other / "vigil" / "jobs.toml"))
+        self.assertEqual([c.action for c in plan.changes], ["conflict"])
+        self.assertIn("not removing", plan.changes[0].detail)
+        self.assertEqual(state.read_spec("demo", "tick")["run"], ["/bin/echo", "tick"])
+        # --force takes it over (a moved repo, say)
+        self.assertEqual([c.action for c in applymod.plan(p2, force=True).changes], ["update"])
+
+    def test_once_in_the_past_is_a_conflict(self):
+        p = self.jobs(self.ONCE.format(marker=self.tmp / "ran", at="2020-01-01 00:00"))
+        plan = applymod.plan(p)
+        self.assertEqual([c.action for c in plan.changes], ["conflict"])
+        self.assertIn("has passed", plan.changes[0].detail)
+        self.assertEqual([c.action for c in applymod.plan(p, force=True).changes], ["add"])
+
     def test_other_host_is_skipped(self):
         p = self.jobs("""
             [job.elsewhere]
@@ -424,7 +450,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_once_missed_is_late(self):
         p = self.jobs(self.ONCE.format(marker=self.tmp / "ran", at="2026-11-01 18:00"))
-        applymod.execute(applymod.plan(p))
+        applymod.execute(applymod.plan(p, force=True))
         spec = state.read_spec("demo", "later")
         st = statusmod.job_status(spec, launchd.loaded_labels(), t("2026-11-03T12:00:00"))
         self.assertEqual(st["state"], "late")
