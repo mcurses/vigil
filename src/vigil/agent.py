@@ -1,8 +1,9 @@
 """Agent jobs: a run is a Claude Code background session (`claude --bg`) under a fixed profile.
 
-Facts this relies on, checked against Claude Code 2.1.317 (docs/claude-background-sessions.md):
+Facts this relies on, checked against Claude Code 2.1.318 (docs/claude-background-sessions.md):
 - `claude --bg ... <prompt>` returns at once and prints "backgrounded · <id> · <name>".
-- The session inherits the starting process's environment, so CLAUDE_CONFIG_DIR picks the profile.
+- CLAUDE_CONFIG_DIR picks the profile: the session runs under a per-profile daemon. The session does not get the
+  caller's environment beyond that (it gets the daemon's), so everything it must know is in the prompt.
 - `claude agents --json --all` lists the profile's sessions; a session whose turn has ended shows
   state "done". `claude stop <id>` ends it and keeps the conversation (`claude attach <id>` resumes it).
 - A folder that was never trusted refuses: "Workspace not trusted".

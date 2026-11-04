@@ -420,10 +420,13 @@ class ApplyTests(unittest.TestCase):
                 host = "any"
                 owner = "role:po"
                 why = "w"
+                env = { X = "1" }
             """))
-            self.assertEqual(plan.changes[0].detail,
-                             "03:00, owner role:po, agent profile p, permission bypassPermissions (BYPASSES PERMISSIONS), "
-                             "prompt 'do the round'")
+            d = plan.changes[0].detail
+            self.assertTrue(d.startswith(
+                "03:00, owner role:po, agent profile p, permission bypassPermissions (BYPASSES PERMISSIONS), "
+                "prompt 'do the round', env {X}"), d)
+            self.assertIn("WARNING env reaches the precheck but not the Claude session", d)
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
@@ -971,7 +974,7 @@ class AgentRunTests(unittest.TestCase):
         calls = self.calls()
         start = calls[0]
         self.assertEqual(start["CLAUDE_CONFIG_DIR"], str(self.tmp / ".claude-alpha"))
-        self.assertEqual(start["VIGIL_JOB"], "daily")
+        self.assertIsNone(start["VIGIL_JOB"])  # nothing of the job goes to claude --bg: the daemon would keep it
         self.assertEqual(Path(start["cwd"]).resolve(), self.repo.resolve())
         argv = start["argv"]
         self.assertEqual(argv[:2], ["--dangerously-load-development-channels", "plugin:axos@axos"])

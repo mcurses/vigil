@@ -203,6 +203,14 @@ def _run_env(spec: dict, trigger: str) -> dict:
     return env
 
 
+def _session_env() -> dict:
+    """The environment for `claude --bg`. Nothing of the job goes in: Claude Code (2.1.318) hands a background session
+    the environment of its per-profile daemon, which the first `claude --bg` of the profile started and every later
+    session shares, so a job's variables would never reach its own session and would leak into everyone else's.
+    The session learns its job from the prompt instead."""
+    return {k: v for k, v in os.environ.items() if k not in ("VIGIL_PROJECT", "VIGIL_JOB", "VIGIL_TRIGGER")}
+
+
 def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
     project, job = spec["project"], spec["job"]
     start = state.now()
@@ -263,7 +271,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     start = state.now()
     log_path = _new_log(jdir, start, trigger)
     account = spec["agent"].get("account", "default")
-    env = agent.profile_env(account, _run_env(spec, trigger))
+    env = agent.profile_env(account, _session_env())
     timeout = spec.get("timeout_s") or agent.DEFAULT_TIMEOUT_S
     stop_flag: list[int] = []
 
