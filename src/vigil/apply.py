@@ -92,7 +92,7 @@ def plan(project: Project, force: bool = False) -> Plan:
         p.changes.append(c)
 
     for spec in state.installed_specs(project.name):
-        if spec["job"] in wanted:
+        if spec["job"] in wanted or spec.get("builtin"):
             continue
         path = launchd.plist_path(spec["label"])
         if path.exists() and launchd.sha(path.read_bytes()) != spec.get("installed_sha") and not force:
@@ -103,20 +103,25 @@ def plan(project: Project, force: bool = False) -> Plan:
     return p
 
 
+def install(spec: dict, plist: bytes | None = None) -> None:
+    """Write a job's launcher, plist and spec, and load the agent."""
+    path = launchd.plist_path(spec["label"])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    jdir = state.ensure_dir(state.job_dir(spec["project"], spec["job"]))
+    # launchd creates its log with the default umask (0644); create it first so it stays private
+    state.private_open(jdir / "launchd.log", "a").close()
+    launchd.write_launcher(spec)
+    plist = plist if plist is not None else launchd.render(spec)
+    path.write_bytes(plist)
+    state.write_spec(dict(spec, installed_sha=launchd.sha(plist), applied_at=state.iso(state.now())))
+    launchd.load(spec["label"], path)
+
+
 def execute(p: Plan) -> list[str]:
     done = []
     for c in p.changes:
         if c.action in ("add", "update"):
-            path = launchd.plist_path(c.label)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            jdir = state.ensure_dir(state.job_dir(c.project, c.job))
-            # launchd creates its log with the default umask (0644); create it first so it stays private
-            state.private_open(jdir / "launchd.log", "a").close()
-            launchd.write_launcher(c.spec)
-            path.write_bytes(c.new_plist)
-            spec = dict(c.spec, installed_sha=launchd.sha(c.new_plist), applied_at=state.iso(state.now()))
-            state.write_spec(spec)
-            launchd.load(c.label, path)
+            install(c.spec, c.new_plist)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
         elif c.action == "settings":
             launchd.write_launcher(c.spec)

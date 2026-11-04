@@ -557,6 +557,121 @@ class AgentJobFileTests(unittest.TestCase):
             load(self.tmp / "vigil" / "jobs.toml")
 
 
+def _fake_vinea(dirpath: Path) -> Path:
+    """A vinea CLI stand-in: records every call with its stdin as one JSON line."""
+    script = dirpath / "vinea"
+    script.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import sys, json
+        with open({str(dirpath / 'vinea.log')!r}, 'a') as f:
+            f.write(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read() if not sys.stdin.isatty() else ""}}) + '\\n')
+        print("ok")
+    """))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+@unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+class BoardTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.env = {
+            "VIGIL_STATE_DIR": str(self.tmp / "state"),
+            "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+            "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp)),
+            "VIGIL_VINEA": str(_fake_vinea(self.tmp)),
+        }
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def calls(self):
+        log = self.tmp / "vinea.log"
+        return [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []
+
+    def test_connect_feed_disconnect(self):
+        from vigil import board
+        from vigil.cli import main
+
+        # a job of a project, so the feed has something to show; it ran once and failed
+        spec = {
+            "project": "demo", "job": "j", "label": "vigil.demo.j", "kind": "script", "schedule": {"every_s": 60},
+            "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/sh", "-c", "exit 1"],
+            "shell": False, "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+            "run_at_load": False, "restart_delay_s": 10, "agent": {}, "applied_at": state.iso(state.now()),
+        }
+        state.write_spec(spec)
+        runner.run_job(spec, "manual")
+        (self.tmp / "loaded.json").write_text(json.dumps(["vigil.demo.j"]))  # launchd has it
+
+        self.assertEqual(main(["board", "connect", "--board", "max/mac/vigil", "--every", "2m"]), 0)
+        apply_call = self.calls()[0]
+        self.assertEqual(apply_call["argv"][0], "apply")
+        d = json.loads(Path(apply_call["argv"][1]).read_text())
+        self.assertEqual((d["project"], d["board"]), ("max/mac", "vigil"))
+        self.assertTrue(all(w["ttl_s"] == 300 for w in d["widgets"]))  # twice the interval plus a minute
+        fs = state.read_spec("vigil", "board-feed")
+        self.assertTrue(fs["builtin"])
+        self.assertEqual(fs["board"], "max/mac/vigil")
+        self.assertEqual(fs["schedule"], {"every_s": 120})
+        plist = plistlib.loads(launchd.plist_path("vigil.vigil.board-feed").read_bytes())
+        self.assertEqual(plist["StartInterval"], 120)
+        self.assertTrue(plist["RunAtLoad"])
+        self.assertIn("vigil.vigil.board-feed", launchd.loaded_labels())
+
+        # the feed job runs through the launcher like any job and pushes every widget of the definition
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        self.assertEqual(subprocess.run([plist["ProgramArguments"][0]], env=env).returncode, 0)
+        self.assertEqual(state.read_heartbeat("vigil", "board-feed")["last_result"], "ok")
+        pushes = [c for c in self.calls() if c["argv"][0] == "push"]
+        self.assertEqual([c["argv"][1:3] for c in pushes],
+                         [["max/mac/vigil", w["key"]] for w in d["widgets"]])
+        by_key = {c["argv"][2]: json.loads(c["stdin"]) for c in pushes}
+        self.assertEqual(by_key["summary"]["status"], "1 failing")
+        self.assertEqual(by_key["attention"]["items"][0]["label"], "demo/j")
+        rows = by_key["jobs"]["rows"]
+        self.assertEqual([r["job"] for r in rows], ["j", "board-feed"])
+        self.assertEqual(rows[0]["state"], {"state": "bad", "text": "failing"})
+        self.assertEqual(rows[0]["_tone"], "bad")
+        self.assertEqual(sum(by_key["runs"]["series"][1]["data"]), 1)  # one failed run today
+        self.assertEqual(by_key["usage"]["value"], "-")
+
+        # apply of a job file never removes the builtin feed job
+        from vigil.jobfile import load as load_jobs
+        (self.tmp / "vigil").mkdir()
+        (self.tmp / "vigil" / "jobs.toml").write_text('project = "vigil"\n')
+        self.assertEqual([c.action for c in applymod.plan(load_jobs(self.tmp / "vigil" / "jobs.toml")).changes], [])
+
+        self.assertEqual(main(["board", "disconnect"]), 0)
+        self.assertIsNone(state.read_spec("vigil", "board-feed"))
+        self.assertNotIn("vigil.vigil.board-feed", launchd.loaded_labels())
+        self.assertFalse(launchd.plist_path("vigil.vigil.board-feed").exists())
+
+    def test_without_vinea(self):
+        from vigil.cli import main
+        old_path = os.environ["PATH"]
+        os.environ.pop("VIGIL_VINEA")
+        os.environ["PATH"] = str(self.tmp / "empty")
+        try:
+            self.assertEqual(main(["board", "connect"]), 1)  # "the vinea command is not on PATH"
+        finally:
+            os.environ["PATH"] = old_path
+        self.assertEqual(state.installed_specs(), [])
+
+    def test_empty_board(self):
+        from vigil import board
+        w = board.widgets({"host": "mac", "jobs": []}, [], state.now())
+        self.assertEqual(w["summary"][1]["status"], "nothing installed")
+        self.assertEqual(w["attention"][1]["items"], [{"label": "nothing needs a look", "state": "ok"}])
+        self.assertEqual(w["jobs"][1]["rows"], [])
+
+
 FAKE_CLAUDE = r'''#!{python}
 """Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from FAKE_CLAUDE_MODE."""
 import json, os, sys, pathlib

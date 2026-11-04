@@ -133,6 +133,8 @@ def installed_specs(project: str | None = None) -> list[dict]:
         if not pdir.is_dir():
             continue
         for jdir in sorted(pdir.iterdir()):
+            if not jdir.is_dir():
+                continue
             spec = read_json(jdir / "spec.json")
             if spec:
                 out.append(spec)

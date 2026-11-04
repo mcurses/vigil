@@ -1,0 +1,18 @@
+{
+  "board": "vigil",
+  "title": "vigil",
+  "description": "Background jobs on this Mac as vigil sees them: what needs a look, every job's state, last and next run, and what the runs cost. Fed by `vigil board feed`, a vigil job installed by `vigil board connect`.",
+  "sections": [
+    { "id": "now", "title": "Now" },
+    { "id": "jobs", "title": "Jobs" },
+    { "id": "cost", "title": "Cost, 7 days" }
+  ],
+  "widgets": [
+    { "key": "summary", "type": "Summary", "section": "now", "order": 0, "size": "s", "source": "vigil status --json" },
+    { "key": "attention", "type": "Status", "title": "Needs a look", "section": "now", "order": 1, "size": "m", "source": "vigil status --json" },
+    { "key": "jobs", "type": "Table", "title": "Jobs on this Mac", "section": "jobs", "order": 0, "size": "full", "source": "vigil status --json" },
+    { "key": "runs", "type": "Chart", "title": "Runs per day", "section": "cost", "order": 0, "size": "l", "source": "vigil cost --json" },
+    { "key": "tokens", "type": "Metric", "title": "Tokens", "section": "cost", "order": 1, "size": "s", "source": "vigil cost --json" },
+    { "key": "usage", "type": "Metric", "title": "Allowance used by jobs", "section": "cost", "order": 2, "size": "s", "source": "vigil cost --json" }
+  ]
+}

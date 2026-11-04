@@ -178,6 +178,26 @@ The job's folder must be trusted by that profile: run `claude` there once and ac
 fails with that reason. What vigil relies on in the Claude CLI is written down in
 `docs/claude-background-sessions.md`.
 
+## vigil's board in vinea
+
+vigil can show itself on a [vinea](../vinea) board: what needs a look, every job on this Mac with its state, last
+and next run, and what the runs cost over seven days. The board belongs to the installed vigil on this machine, not
+to any repo, so its id names the machine: `<owner>/<machine>/vigil`.
+
+```sh
+vigil board connect --board max/mac/vigil     # default id: <user>/<host>/vigil; --every 5m
+vigil board                                   # connected? which board, last feed
+vigil board feed                              # push once, by hand
+vigil board disconnect                        # remove the feed job; the board stays in vinea
+```
+
+`connect` applies the definition shipped with vigil (`src/vigil/board.json`) through the `vinea` command and installs
+one job, `vigil/board-feed`, that pushes the data every five minutes, also through the `vinea` command. vinea's
+address and token stay in vinea's own configuration: vigil never reads or holds them. Without the `vinea` command
+`connect` refuses with one line, and nothing else changes. Widgets go stale after twice the feed interval plus a
+minute, so a grey board means the feed really stopped (the Mac asleep, say). The feed job is installed by `connect`
+only: `vigil apply` of any project leaves it alone, and `vigil status` lists it like any job.
+
 ## Commands
 
 | Command | |
@@ -190,6 +210,7 @@ fails with that reason. What vigil relies on in the Claude CLI is written down i
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
 | `vigil cost [--days N \| --since DATE] [--project P] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session |
+| `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.
 
@@ -231,6 +252,7 @@ no_channel_profiles = ["*team*"]                         # profiles (fnmatch) wh
   - `logs/`: one file per run, the newest 50 kept;
   - `runs.jsonl`: one record per run (see Cost);
   - `launchd.log`: the wrapper's own output.
+- `~/.local/state/vigil/vigil/board-feed/board.json`: the board definition as applied to vinea.
 
 Directories are created 0700 and logs and records 0600, because they hold job output.
 `VIGIL_STATE_DIR`, `VIGIL_LAUNCH_AGENTS_DIR` and `VIGIL_LAUNCHCTL` override these locations, for tests.

@@ -210,6 +210,38 @@ def cmd_once(args) -> int:
     return cmd_apply(args)
 
 
+def cmd_board(args) -> int:
+    from vigil import board
+
+    if args.board_cmd == "connect":
+        board_id = args.board or board.default_board_id()
+        from vigil.schedule import parse_duration
+
+        for line in board.connect(board_id, parse_duration(args.every)):
+            print(line)
+        return 0
+    if args.board_cmd == "disconnect":
+        print(board.disconnect())
+        return 0
+    if args.board_cmd == "feed":
+        spec = board.connected()
+        board_id = args.board or (spec or {}).get("board")
+        if not board_id:
+            raise SystemExit("vigil: no board: pass --board <owner>/<project>/<board>, or vigil board connect first")
+        print("fed " + ", ".join(board.feed(board_id)))
+        return 0
+    spec = board.connected()
+    if not spec:
+        print(f"not connected: `vigil board connect` applies vigil's board to vinea as {board.default_board_id()} "
+              "and installs the feed job")
+        return 0
+    hb = state.read_heartbeat(board.PROJECT, board.JOB)
+    print(f"board {spec['board']}, fed by {board.PROJECT}/{board.JOB} every "
+          f"{format_duration(spec['schedule']['every_s'])}; last feed {hb.get('last_result') or 'none yet'}"
+          + (f" at {hb['last_end']}" if hb.get("last_end") else ""))
+    return 0
+
+
 def cmd_internal_run(args) -> int:
     spec = state.read_spec(args.project, args.job)
     if not spec:
@@ -301,6 +333,15 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-apply", action="store_true", help="only write the entry")
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_once)
+    p = sub.add_parser("board", help="vigil's own board in vinea: connect, disconnect, feed, or show the state")
+    bsub = p.add_subparsers(dest="board_cmd")
+    bp = bsub.add_parser("connect", help="apply the board to vinea and install the feed job (a launch agent)")
+    bp.add_argument("--board", help="board id <owner>/<project>/<board>; default <user>/<host>/vigil")
+    bp.add_argument("--every", default="5m", help="feed interval (default 5m)")
+    bsub.add_parser("disconnect", help="remove the feed job; the board stays in vinea")
+    bp = bsub.add_parser("feed", help="push this Mac's jobs and costs to the board once")
+    bp.add_argument("--board", help="board id (default: the connected one)")
+    p.set_defaults(fn=cmd_board)
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("project")
     p.add_argument("job")

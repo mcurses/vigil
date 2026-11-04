@@ -1,0 +1,255 @@
+"""vigil's own board in vinea: this Mac's jobs, what needs a look, and what the runs cost.
+
+`vigil board connect` applies the definition shipped here (board.json) to a board of this Mac through the vinea
+command and installs one vigil job, vigil/board-feed, that pushes the data every few minutes, also through the vinea
+command. vinea's address and token stay in vinea's own configuration: vigil never reads or holds them, it only runs
+`vinea`. Without the vinea command there is no board, and nothing else changes.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import getpass
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from vigil import cost, launchd, state, status as statusmod
+from vigil.jobfile import this_host
+from vigil.schedule import format_duration
+
+PROJECT, JOB = "vigil", "board-feed"
+DEFINITION = Path(__file__).with_name("board.json")
+DEFAULT_EVERY_S = 300
+VINEA_TIMEOUT_S = 60
+
+_STATE = {  # vigil state -> vinea state dot and the word on the chip
+    "ok": ("ok", "ok"), "running": ("running", "running"), "waiting": ("waiting", "waiting"),
+    "late": ("warn", "late"), "failing": ("bad", "failing"), "down": ("bad", "down"),
+    "unloaded": ("muted", "unloaded"), "stopped": ("muted", "stopped"), "skipped": ("info", "skipped"),
+    "done": ("muted", "done"),
+}
+_TONE = {"late": "warn", "failing": "bad", "down": "bad"}
+
+
+def default_board_id() -> str:
+    """<user>/<host>/vigil: a board of this machine, not of a repo (the owner's naming, 2026-11-04)."""
+    return f"{getpass.getuser()}/{this_host()}/vigil"
+
+
+def vinea_bin() -> str:
+    found = os.environ.get("VIGIL_VINEA") or shutil.which("vinea")
+    if not found:
+        raise RuntimeError("the vinea command is not on PATH: install vinea and set it up (vinea --help), then retry")
+    return found
+
+
+def _vinea(args: list[str], stdin: str = "") -> str:
+    try:
+        res = subprocess.run([vinea_bin(), *args], input=stdin, capture_output=True, text=True,
+                             timeout=VINEA_TIMEOUT_S, env=dict(os.environ))
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"vinea {args[0]} did not answer within {VINEA_TIMEOUT_S} s") from None
+    if res.returncode != 0:
+        why = (res.stderr or res.stdout).strip().splitlines()
+        raise RuntimeError(f"vinea {args[0]} failed: {why[-1] if why else f'exit {res.returncode}'}")
+    return res.stdout
+
+
+def split_board_id(board_id: str) -> tuple[str, str]:
+    parts = board_id.split("/")
+    if len(parts) != 3 or not all(parts):
+        raise RuntimeError(f"a board id is <owner>/<project>/<board>, got {board_id!r}")
+    return "/".join(parts[:2]), parts[2]
+
+
+def render_definition(board_id: str, every_s: int) -> dict:
+    """The shipped definition with this Mac's project and board, and a ttl of twice the feed interval plus a minute:
+    a stale widget then means the feed really stopped."""
+    d = json.loads(DEFINITION.read_text())
+    d["project"], d["board"] = split_board_id(board_id)
+    for w in d["widgets"]:
+        w["ttl_s"] = 2 * every_s + 60
+    return d
+
+
+def definition_path() -> Path:
+    """The rendered definition, kept beside the feed job's state."""
+    return state.job_dir(PROJECT, JOB) / "board.json"
+
+
+def feed_spec(board_id: str, every_s: int) -> dict:
+    root = str(state.state_root())
+    return {
+        "project": PROJECT, "job": JOB, "label": f"vigil.{PROJECT}.{JOB}", "kind": "script",
+        "schedule": {"every_s": every_s}, "host": [this_host()], "owner": "vigil",
+        "why": f"feeds this Mac's vigil board {board_id} in vinea",
+        "root": root, "run": [sys.executable, "-m", "vigil", "board", "feed", "--board", board_id],
+        "shell": False, "cwd": root, "timeout_s": 120, "grace_s": 120 + max(60, every_s // 10), "env": {},
+        "overlap": False, "run_at_load": True, "restart_delay_s": 10, "agent": {}, "precheck": None,
+        "builtin": True,  # installed by `vigil board connect`, not from a job file: apply leaves it alone
+        "board": board_id,
+    }
+
+
+def connect(board_id: str, every_s: int = DEFAULT_EVERY_S) -> list[str]:
+    from vigil import apply as applymod
+
+    vinea_bin()
+    d = render_definition(board_id, every_s)
+    path = definition_path()
+    state.ensure_dir(path.parent)
+    path.write_text(json.dumps(d, indent=2) + "\n")
+    out = _vinea(["apply", str(path)])
+    lines = [l for l in out.strip().splitlines() if l]
+    spec = feed_spec(board_id, every_s)
+    applymod.install(spec)
+    lines.append(f"installed {PROJECT}/{JOB}: every {format_duration(every_s)}, feeds {board_id}")
+    return lines
+
+
+def disconnect() -> str:
+    spec = state.read_spec(PROJECT, JOB)
+    if not spec:
+        return "not connected"
+    launchd.unload(spec["label"])
+    p = launchd.plist_path(spec["label"])
+    if p.exists():
+        p.unlink()
+    state.remove_spec(PROJECT, JOB)
+    return f"removed {PROJECT}/{JOB}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
+
+
+def connected() -> dict | None:
+    return state.read_spec(PROJECT, JOB)
+
+
+# ---- the feed --------------------------------------------------------------------------------------------------
+
+def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[str, dict]]:
+    """{key: (component, props)} from `vigil status --json` data and the run records of the last 7 days."""
+    jobs = data["jobs"]
+    by_state: dict[str, int] = {}
+    for j in jobs:
+        if j["project"] == PROJECT and j["job"] == JOB and j["state"] == "running":
+            continue  # the feed itself, running to write this
+        by_state[j["state"]] = by_state.get(j["state"], 0) + 1
+    late, failing = by_state.get("late", 0), by_state.get("failing", 0) + by_state.get("down", 0)
+    running = by_state.get("running", 0)
+
+    if not jobs:
+        status, st = "nothing installed", "muted"
+    elif failing:
+        status, st = f"{failing} failing", "bad"
+    elif late:
+        status, st = f"{late} late", "warn"
+    elif running:
+        status, st = f"{running} running", "running"
+    else:
+        status, st = "all ok", "ok"
+    nxt = min((j for j in jobs if j["next_run"]), key=lambda j: j["next_run"], default=None)
+    line = f"{len(jobs)} jobs on {data['host']}"
+    if nxt:
+        line += f"; next {nxt['project']}/{nxt['job']} {_in(nxt['next_run'], now)}"
+    summary = {"status": status, "state": st, "line": line[:120], "figures": [
+        {"label": "jobs", "value": len(jobs)},
+        {"label": "late", "value": late, "tone": "warn" if late else "muted"},
+        {"label": "failing", "value": failing, "tone": "bad" if failing else "muted"},
+        {"label": "running", "value": running, "tone": "info" if running else "muted"},
+    ]}
+
+    items = []
+    for j in jobs:
+        if j["state"] in ("late", "failing", "down", "unloaded"):
+            detail = {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
+                      "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else ""),
+                      "down": "keepalive job is not running",
+                      "unloaded": "spec installed, launchd does not have it: run vigil apply"}[j["state"]]
+            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": detail[:160]})
+    if not items:
+        items.append({"label": "nothing needs a look", "state": "ok"})
+    attention = {"items": items[:200]}
+
+    rows = []
+    for j in jobs:
+        dot, word = _STATE.get(j["state"], ("info", j["state"]))
+        row = {
+            "project": j["project"], "job": j["job"], "state": {"state": dot, "text": word},
+            "schedule": j["schedule_text"],
+            "last": j["current_start"] if j["state"] == "running" else j["last_end"],
+            "result": (j["last_result"] or "-") + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else ""),
+            "took": format_duration(j["last_duration_s"]) if j["last_duration_s"] is not None else "-",
+            "next": j["next_run"], "owner": j["owner"],
+        }
+        if j["state"] in _TONE:
+            row["_tone"] = _TONE[j["state"]]
+        rows.append(row)
+    table = {
+        "columns": [
+            {"key": "job", "label": "Job"}, {"key": "state", "label": "State", "kind": "state"},
+            {"key": "schedule", "label": "Schedule"}, {"key": "last", "label": "Last run", "kind": "ago"},
+            {"key": "result", "label": "Result"}, {"key": "took", "label": "Took"},
+            {"key": "next", "label": "Next", "kind": "ago"}, {"key": "owner", "label": "Owner"},
+        ],
+        "rows": rows[:500], "group": "project", "empty": "no jobs installed on this Mac: vigil apply in a project",
+    }
+
+    days = [(now - dt.timedelta(days=i)).date() for i in range(6, -1, -1)]
+    per_day = {d: {"ok": 0, "failed": 0, "skipped": 0} for d in days}
+    for r in runs:
+        start = state.parse_iso(r.get("start"))
+        if not start:
+            continue
+        bucket = per_day.get(start.astimezone(now.tzinfo).date())
+        if bucket is None:
+            continue
+        res = r.get("result")
+        bucket["skipped" if res == "skipped" else "ok" if res == "ok" else "failed"] += 1
+    chart = {
+        "kind": "stacked-bar", "x": [d.strftime("%a %-d") for d in days],
+        "series": [{"name": n, "data": [per_day[d][n] for d in days]} for n in ("ok", "failed", "skipped")],
+    }
+
+    summ = cost.summarize(runs, now - dt.timedelta(days=7), now)
+    t = summ["total"]["tokens"]
+    total = sum(t.values())
+    tokens = {"label": "tokens, 7 days", "value": cost.fmt_tokens(total),
+              "sub": f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
+                     f"{summ['total']['runs']} runs"[:120]}
+    by_prof = summ["usage_delta_by_profile"]
+    weekly = {p: w.get("seven_day") for p, w in by_prof.items() if w.get("seven_day") is not None}
+    if weekly:
+        worst = max(weekly.values())
+        usage = {"label": "weekly allowance used by jobs", "value": f"{worst:g}", "unit": "%",
+                 "sub": ", ".join(f"{p} {v:g}%" for p, v in sorted(weekly.items()))[:120],
+                 "meter": {"value": min(worst, 100), "max": 100, "tone": "bad" if worst > 50 else "warn" if worst > 25 else "ok"}}
+    else:
+        usage = {"label": "weekly allowance used by jobs", "value": "-", "sub": "no usage readings from agent runs yet",
+                 "tone": "muted"}
+    return {"summary": ("Summary", summary), "attention": ("Status", attention), "jobs": ("Table", table),
+            "runs": ("Chart", chart), "tokens": ("Metric", tokens), "usage": ("Metric", usage)}
+
+
+def feed(board_id: str) -> list[str]:
+    now = state.now()
+    data = statusmod.collect()
+    runs = cost.read_runs(now - dt.timedelta(days=7))
+    out = []
+    for key, (component, props) in widgets(data, runs, now).items():
+        _vinea(["push", board_id, key, "--type", component], stdin=json.dumps(props))
+        out.append(key)
+    return out
+
+
+def _in(iso: str, now: dt.datetime) -> str:
+    t = state.parse_iso(iso)
+    secs = (t - now).total_seconds() if t else 0
+    return f"in {format_duration(secs)}" if secs > 0 else "now"
+
+
+def _hhmm(iso: str | None) -> str:
+    t = state.parse_iso(iso)
+    return t.strftime("%a %H:%M") if t else "?"
