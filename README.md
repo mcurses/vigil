@@ -80,7 +80,7 @@ why       = "keeps the bridge to the app running"
 | `timeout` | stops the run's whole process group: SIGTERM, then SIGKILL after 10 s. The heartbeat records `timeout`. |
 | `grace` | how long after the due time a missing run counts as late. Default for `every` jobs: the timeout plus the larger of 60 s and a tenth of the interval. Default for calendar jobs: the timeout plus 5 min. |
 | `overlap` | `false` (the default): a run that finds the previous run still going is skipped and counted |
-| `env` | a table of extra environment variables. Each run also gets `VIGIL_PROJECT`, `VIGIL_JOB` and `VIGIL_TRIGGER`. |
+| `env` | a table of extra environment variables. Each run also gets `VIGIL_PROJECT`, `VIGIL_JOB` and `VIGIL_TRIGGER`. A job file may not set what picks the profile, the program or Claude's endpoint: `HOME`, `PATH`, `CLAUDE_CONFIG_DIR`, `ANTHROPIC_*`, `CLAUDE_*`, `DYLD_*`, `VIGIL_*` and a few more are refused. |
 | `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (`1970-01-01T00:00:00+00:00` before the first, together with `VIGIL_FIRST_RUN=1`), so "only when something changed" is a one-liner, e.g. `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"`. A manual `vigil run` skips the precheck. Not for keepalive jobs. |
 | `run_at_load` | also run when the agent is loaded |
 | `restart_delay` | for keepalive jobs: launchd's minimum time between restarts (default 10 s) |
@@ -123,7 +123,8 @@ vigil once "2026-11-04 18:00" --run "bin/report.py" --owner role:dev --why "the 
 
 An agent one-off takes `--brief` or `--prompt`, and the agent fields as options (`--account`, `--model`,
 `--permission`, `--role`, `--bell`, `--timeout`). `--role` also owns the job unless `--owner` says otherwise;
-`--why` defaults to the brief or command, `--host` to this machine, and `--name` to `once-<date>-<time>`.
+`--why` defaults to the brief or command, `--host` to `mac`, and `--name` to `once-<date>-<time>`. The entry is
+printed before it is written, since it lands in a tracked file.
 `--no-apply` only writes the entry. Applying installs a launch agent, like any `vigil apply`.
 
 ## Agent jobs
@@ -203,7 +204,7 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 | Command | |
 |---|---|
 | `vigil diff` | what `apply` would change, with the plist diff |
-| `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. It refuses to overwrite a plist that was edited by hand, or one vigil didn't install, unless you pass `--force`. |
+| `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. Each line says what will run: the command (marked when it goes through a shell), env keys, and for agent jobs the profile and permission mode. It refuses, unless you pass `--force`: a plist that was edited by hand or that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
 | `vigil once "YYYY-MM-DD HH:MM" …` | adds a one-off job to the job file and applies it (see One-off jobs) |
 | `vigil status [--json] [--project P] [-v]` | every job installed on this machine. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |

@@ -190,20 +190,23 @@ def cmd_once(args) -> int:
             fields.append((key, getattr(args, key)))
     if args.bell:
         fields.append(("bell", True))
-    fields += [("once", True), ("at", when.strftime("%Y-%m-%d %H:%M")), ("host", args.host or this_host()),
+    # host defaults to the platform, not this machine's name: the entry lands in a tracked file
+    fields += [("once", True), ("at", when.strftime("%Y-%m-%d %H:%M")), ("host", args.host or "mac"),
                ("owner", owner), ("why", why)]
     if args.timeout:
         fields.append(("timeout", args.timeout))
     entry = f"\n[job.{name}]\n" + "".join(
         f"{k} = {'true' if v is True else _json.dumps(v)}\n" for k, v in fields)
     text = path.read_text()
+    print(f"adding to {path.relative_to(Path.cwd()) if path.is_relative_to(Path.cwd()) else path}:")
+    print(entry.rstrip("\n").replace("\n", "\n  ") + "\n")
     path.write_text(text + ("" if text.endswith("\n") or not text else "\n") + entry)
     try:
         load(path)
     except (JobFileError, ScheduleError):
         path.write_text(text)
         raise
-    print(f"wrote job {name} to {path.relative_to(Path.cwd()) if path.is_relative_to(Path.cwd()) else path}")
+    print(f"wrote job {name}")
     if args.no_apply:
         print("not applied (--no-apply); run `vigil apply` to install it")
         return 0
@@ -313,7 +316,9 @@ def main(argv: list[str] | None = None) -> int:
     p = with_file(sub.add_parser("stop", help="stop a job's current run"))
     p.add_argument("job")
     p.set_defaults(fn=cmd_stop)
-    p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it"))
+    p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it",
+                                 description="Adds a [job.<name>] entry to the project's job file, a tracked file: "
+                                             "the prompt, brief, role and why you give land in the repository."))
     p.add_argument("at", help='when, as "YYYY-MM-DD HH:MM" (local time)')
     p.add_argument("--name", help="job name (default: once-<date>-<time>)")
     p.add_argument("--run", help="a script job: the command, as in the job file")
@@ -329,7 +334,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--timeout", help="e.g. 90m")
     p.add_argument("--owner")
     p.add_argument("--why")
-    p.add_argument("--host", help="default: this machine's name")
+    p.add_argument("--host", help="mac, any, or a machine name (default: mac)")
     p.add_argument("--no-apply", action="store_true", help="only write the entry")
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_once)

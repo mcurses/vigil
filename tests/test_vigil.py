@@ -515,6 +515,7 @@ class ApplyTests(unittest.TestCase):
             self.assertIn(f'at = "{at}"', text)
             self.assertIn('owner = "role:desk"', text)
             self.assertIn("bell = true", text)
+            self.assertIn('host = "mac"', text)  # not this machine's name: the file is tracked
             job = load(self.proj / "vigil" / "jobs.toml").jobs[0]
             self.assertEqual(job.agent["role"], "desk")
             self.assertEqual(job.schedule.describe(), "once " + at)
