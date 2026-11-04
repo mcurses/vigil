@@ -213,7 +213,7 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 | `vigil status [--json] [--project P] [-v]` | every job installed on this machine, with a legend of the states shown; `-v` adds why, session, profile, attach command and last log. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
-| `vigil cost [--days N \| --since DATE] [--project P] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas |
+| `vigil cost [--days N \| --since DATE] [--project P] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 

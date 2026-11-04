@@ -157,6 +157,8 @@ def cmd_status(args) -> int:
             if j["session_id"]:
                 print(f"  session {j['session_id']} on profile {j['profile']} ({j['agent_state']}): "
                       f"claude attach {j['session_id']}")
+            if j.get("last_tokens_error"):
+                print(f"  last run's tokens unknown: {j['last_tokens_error']}")
             if j["late_since"]:
                 print(f"  late since {j['late_since']}")
             if j["last_log"]:
@@ -189,12 +191,17 @@ def cmd_cost(args) -> int:
         delta = "; ".join(f"{prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items()))
                           for prof, ws in sorted(j["usage_delta"].items())) or "-"
         name = f"{j['project']}/{j['job']}" if j["project"] else j["job"]
+        q = "?" if j.get("tokens_unknown") else ""  # a floor: some runs gave no count
         rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), format_duration(j["duration_s"]),
-                     cost.fmt_tokens(t["input"]), cost.fmt_tokens(t["output"]), cost.fmt_tokens(t["cache_read"]),
-                     cost.fmt_tokens(t["cache_write"]), delta))
+                     cost.fmt_tokens(t["input"]) + q, cost.fmt_tokens(t["output"]) + q,
+                     cost.fmt_tokens(t["cache_read"]) + q, cost.fmt_tokens(t["cache_write"]) + q, delta))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    if data["total"].get("tokens_unknown"):
+        n = data["total"]["tokens_unknown"]
+        print(f"\n?: a floor; {n} agent run{'s' if n != 1 else ''} gave no token count (transcript missing or "
+              "unreadable; `vigil status -v` names it)")
     if data["usage_delta_by_profile"]:
         print("\nShare of each profile's windows used by these runs (upper bound):")
         for prof, ws in sorted(data["usage_delta_by_profile"].items()):

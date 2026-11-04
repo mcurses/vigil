@@ -77,6 +77,7 @@ def job_status(spec: dict, loaded: dict[str, int | None], now: dt.datetime) -> d
         "agent_state": hb.get("agent_state"),
         "profile": hb.get("profile"),
         "transcript": hb.get("transcript"),
+        "last_tokens_error": hb.get("last_tokens_error"),
         "applied_at": spec.get("applied_at"),
         "done_at": spec.get("done_at"),
     }

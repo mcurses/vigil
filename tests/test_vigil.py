@@ -877,10 +877,11 @@ if "--bg" in args:
         return json.dumps({{"type": "assistant", "isSidechain": sidechain, "message": {{"id": mid, "model": model, "content": c,
             "usage": {{"input_tokens": 3, "output_tokens": out, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}}}}}}) + "\n"
     # m1 streams twice (the last entry counts), m2 is the final reply
-    t.write_text(msg("m1", "claude-opus-5-5", 5) + msg("m1", "claude-opus-5-5", 40) + msg("m2", "claude-opus-5-5", 7, "round finished"))
-    sub = t.with_suffix("") / "subagents"
-    sub.mkdir(parents=True, exist_ok=True)
-    (sub / "agent-x.jsonl").write_text(msg("s1", "claude-haiku-5-5", 11, "sub done", True))
+    if mode != "no_transcript":
+        t.write_text(msg("m1", "claude-opus-5-5", 5) + msg("m1", "claude-opus-5-5", 40) + msg("m2", "claude-opus-5-5", 7, "round finished"))
+        sub = t.with_suffix("") / "subagents"
+        sub.mkdir(parents=True, exist_ok=True)
+        (sub / "agent-x.jsonl").write_text(msg("s1", "claude-haiku-5-5", 11, "sub done", True))
     print("backgrounded · %s · vigil job" % sid)
 elif args[:1] == ["agents"]:
     out = []
@@ -902,7 +903,8 @@ elif args[:1] == ["agents"]:
         if mode == "wake":  # done, then an answer wakes it for a second turn, then done again
             done = s["stopped"] or not (s["polls"] <= 2 or 5 <= s["polls"] <= 7)
         else:
-            done = s["stopped"] or (mode.startswith("done_after_") and s["polls"] > int(mode.rsplit("_", 1)[1]))
+            after = int(mode.rsplit("_", 1)[1]) if mode.startswith("done_after_") else 2 if mode == "no_transcript" else 10**9
+            done = s["stopped"] or s["polls"] > after
         item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"],
                  "status": "idle" if done else "busy", "state": "done" if done else "working"}}
         if not s["stopped"]:
@@ -1190,6 +1192,34 @@ f.write_text(json.dumps({{"rate_limits": {{
                              env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")))
         self.assertIn("demo/daily", out.stdout)
         self.assertIn("alpha: 5-hour +2%", out.stdout)
+
+    def test_a_missing_transcript_is_an_unknown_cost_not_zero(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "no_transcript"
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        try:
+            state.write_spec(self.spec())
+            self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        finally:
+            os.environ.pop("FAKE_CLAUDE_MODE", None)
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "ok")
+        self.assertIsNone(hb["last_tokens"])
+        self.assertIn("transcript not found", hb["last_tokens_error"])
+        r = json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[0])
+        self.assertIsNone(r["tokens"])
+        self.assertIn("tokens: unknown", Path(r["log"]).read_text())
+        from vigil import cost
+        since = state.now() - dt.timedelta(days=7)
+        summary = cost.summarize(cost.read_runs(since), since, state.now())
+        self.assertEqual((summary["total"]["runs"], summary["total"]["tokens_unknown"]), (1, 1))
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        out = subprocess.run([sys.executable, "-m", "vigil", "cost"], capture_output=True, text=True, env=env).stdout
+        self.assertIn("0?", out)
+        self.assertIn("1 agent run gave no token count", out)
+        out = subprocess.run([sys.executable, "-m", "vigil", "status", "-v"], capture_output=True, text=True,
+                             env=dict(env, VIGIL_LAUNCHCTL=str(_fake_launchctl(self.tmp)))).stdout
+        self.assertIn("tokens unknown: transcript not found", out)
 
     def test_skipped_run_is_recorded_but_not_counted(self):
         os.environ["VIGIL_USAGE_COMMAND"] = ""

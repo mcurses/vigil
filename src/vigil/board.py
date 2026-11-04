@@ -216,9 +216,10 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     summ = cost.summarize(runs, now - dt.timedelta(days=7), now)
     t = summ["total"]["tokens"]
     total = sum(t.values())
-    tokens = {"label": "tokens, 7 days", "value": cost.fmt_tokens(total),
-              "sub": f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
-                     f"{summ['total']['runs']} runs"[:120]}
+    unknown = summ["total"].get("tokens_unknown", 0)
+    tokens = {"label": "tokens, 7 days", "value": cost.fmt_tokens(total) + ("+?" if unknown else ""),
+              "sub": (f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
+                      f"{summ['total']['runs']} runs" + (f", {unknown} uncounted" if unknown else ""))[:120]}
     by_prof = summ["usage_delta_by_profile"]
     weekly = {p: w.get("seven_day") for p, w in by_prof.items() if w.get("seven_day") is not None}
     if weekly:

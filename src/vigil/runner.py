@@ -324,10 +324,19 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 reply = agent.last_reply(tpath)
                 if reply:
                     log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
-                extra["tokens"] = cost.transcript_tokens(tpath)
-                t = extra["tokens"]["total"]
-                log.write(f"# tokens: input {t['input']}, output {t['output']}, cache read {t['cache_read']}, "
-                          f"cache write {t['cache_write']} ({extra['tokens']['messages']} messages)\n")
+                counted = cost.transcript_tokens(tpath)
+                if counted["messages"]:
+                    extra["tokens"] = counted
+                    t = counted["total"]
+                    log.write(f"# tokens: input {t['input']}, output {t['output']}, cache read {t['cache_read']}, "
+                              f"cache write {t['cache_write']} ({counted['messages']} messages)\n")
+                else:
+                    # a session that ran has cost something: a count of zero is not a count but a missing or
+                    # reshaped transcript, and is recorded as unknown, never as free
+                    extra["tokens"] = None
+                    extra["tokens_error"] = (f"transcript not found: {tpath}" if not tpath.is_file()
+                                             else f"no token counts in {tpath}")
+                    log.write(f"# tokens: unknown ({extra['tokens_error']})\n")
             after, why_after = agent.read_usage(account, env)
             extra["usage_after"] = after
             extra["usage_delta"] = cost.usage_delta(extra.get("usage_before"), after)
@@ -382,7 +391,8 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         fields["last_ran"] = state.iso(start)
     extra = extra or {}
     if "tokens" in extra:
-        fields["last_tokens"] = extra["tokens"]["total"]
+        fields["last_tokens"] = extra["tokens"]["total"] if extra["tokens"] else None
+        fields["last_tokens_error"] = extra.get("tokens_error")
     if extra.get("usage_delta") is not None and "usage_after" in extra:
         fields["last_usage_delta"] = extra["usage_delta"]
     state.update_heartbeat(project, job, **fields)
