@@ -6,7 +6,7 @@ import datetime as dt
 
 from vigil import launchd, state
 from vigil.jobfile import this_host
-from vigil.runner import _alive
+from vigil.runner import _same_process
 from vigil.schedule import Schedule
 
 SCHEMA = 1
@@ -43,7 +43,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     last_end = state.parse_iso(hb.get("last_end"))
     is_loaded = loaded is not None and spec["label"] in loaded
 
-    running = hb.get("state") == "running" and hb.get("wrapper_pid") and _alive(hb["wrapper_pid"])
+    running = hb.get("state") == "running" and _same_process(hb.get("wrapper_pid"), hb.get("wrapper_start"))
     crashed = hb.get("state") == "running" and not running
     late = None if running else sched.late_since(now, last_end, applied_at, int(spec["grace_s"]))
 

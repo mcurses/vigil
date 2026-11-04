@@ -18,10 +18,12 @@ vigil has no daemon of its own: launchd does the scheduling and vigil does the b
 ## Install
 
 ```sh
-uv tool install --editable .
+uv tool install .                # what launchd runs; after a version bump: uv tool install --reinstall .
 ```
 
-Python 3.11 or newer; no dependencies outside the standard library.
+Python 3.11 or newer; no dependencies outside the standard library. launchd runs the installed copy, never a
+checkout, so a `git pull` changes no job until you reinstall; `vigil --version` says when the checkout you stand in
+is not what runs. To try the checkout itself, `uv run vigil …` there (or `PYTHONPATH=src python3 -m vigil …`).
 
 ## The job file
 
@@ -151,7 +153,7 @@ log ends with the session's last reply.
 |---|---|
 | `brief` or `prompt` | One is required. `brief` is a path inside the repo. |
 | `profile` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. (`account` is the older name of this field and still works.) |
-| `model`, `permission` | Passed through (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`, `bypassPermissions`) |
+| `model`, `permission` | Passed through. `permission` is required (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`); `bypassPermissions` is refused unless the local config lists the project in `bypass_projects`, because a job file is a repo commit and a commit must not act as you without a prompt. |
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. It is a request to the session, not an identity vigil enforces: AXOS records who claimed what. The run record and heartbeat hold the role the session was asked for. Without the AXOS plugin in the profile the session is told nothing about roles, questions or an inbox (the run log says so). |
 | `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
@@ -256,11 +258,12 @@ it is optional:
 ```toml
 usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile dir>/usage/last-usage.json
 no_channel_profiles = ["*team*"]                         # profiles (fnmatch) whose agent jobs get no AXOS channel
+bypass_projects     = ["sandbox"]                        # projects whose agent jobs may say bypassPermissions
 ```
 
 ## Where things live
 
-- `~/Library/LaunchAgents/vigil.<project>.<job>.plist`: the launchd agent. It starts `python -m vigil _run <project> <job>`.
+- `~/Library/LaunchAgents/vigil.<project>.<job>.plist`: the launchd agent, mode 0600 (it names the folder and the command). It starts the job's launcher, `vigil-<project>-<job>` in the state directory, which runs the wrapper; both go when the job is removed.
 - `~/.local/state/vigil/<project>/<job>/` holds:
   - `spec.json`: what apply installed;
   - `heartbeat.json`;
@@ -270,7 +273,8 @@ no_channel_profiles = ["*team*"]                         # profiles (fnmatch) wh
   - `launchd.log`: the wrapper's own output.
 - `~/.local/state/vigil/vigil/board-feed/board.json`: the board definition as applied to vinea.
 
-Directories are created 0700 and logs and records 0600, because they hold job output.
+Directories are created 0700 and logs and records 0600, because they hold job output. A running job is identified
+by its pid and its start time, so a pid that another process got later is never signalled or shown as running.
 `VIGIL_STATE_DIR`, `VIGIL_LAUNCH_AGENTS_DIR` and `VIGIL_LAUNCHCTL` override these locations, for tests.
 
 ## Tests

@@ -221,7 +221,7 @@ class JobFileTests(unittest.TestCase):
             os.chdir(old)
 
     def test_profile_is_the_field_account_still_works(self):
-        base = '[job.a]\nkind = "agent"\nprompt = "x"\nat = "07:30"\nhost = "any"\nowner = "me"\nwhy = "w"\n'
+        base = '[job.a]\nkind = "agent"\npermission = "acceptEdits"\nprompt = "x"\nat = "07:30"\nhost = "any"\nowner = "me"\nwhy = "w"\n'
         self.assertEqual(load(self.write(base + 'profile = "p"\n')).jobs[0].agent["account"], "p")
         self.assertEqual(load(self.write(base + 'account = "p"\n')).jobs[0].agent["account"], "p")
         with self.assertRaisesRegex(JobFileError, "same field"):
@@ -345,6 +345,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(plist["ProgramArguments"], [str(launcher)])
         self.assertEqual(launcher.name, "vigil-demo-tick")  # what macOS shows in its background-item notice
         self.assertEqual(stat.S_IMODE(launcher.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(launchd.plist_path("vigil.demo.tick").stat().st_mode), 0o600)
         self.assertIn("vigil job demo/tick: test", launcher.read_text())
         # the launcher really starts the wrapper for this job
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
@@ -365,6 +366,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([c.action for c in plan.changes], ["remove"])
         applymod.execute(plan)
         self.assertFalse(launchd.plist_path("vigil.demo.tick").exists())
+        self.assertFalse(launcher.exists())  # nothing of the job stays runnable
         self.assertNotIn("vigil.demo.tick", launchd.loaded_labels())
         self.assertEqual(state.installed_specs("demo"), [])
 
@@ -408,6 +410,10 @@ class ApplyTests(unittest.TestCase):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         (self.tmp / ".claude-p").mkdir()
         (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        cfg = self.tmp / "config.toml"
+        cfg.write_text('bypass_projects = ["demo"]\n')
+        old_cfg = os.environ["VIGIL_CONFIG"]
+        os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
             plan = applymod.plan(self.jobs("""
                 project = "demo"
@@ -429,6 +435,7 @@ class ApplyTests(unittest.TestCase):
             self.assertIn("WARNING env reaches the precheck but not the Claude session", d)
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
+            os.environ["VIGIL_CONFIG"] = old_cfg
 
     def test_same_project_name_from_another_folder_is_a_conflict(self):
         applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
@@ -480,6 +487,7 @@ class ApplyTests(unittest.TestCase):
             body = """
                 [job.daily]
                 kind = "agent"
+                permission = "acceptEdits"
                 prompt = "say hi"
                 profile = "t"
                 at = "07:30"
@@ -553,8 +561,10 @@ class ApplyTests(unittest.TestCase):
         self.assertFalse(launchd.plist_path("vigil.demo.later").exists())
         self.assertEqual(statusmod.job_status(state.read_spec("demo", "later"), {}, state.now())["state"], "done")
 
-        # a second start (a login, say) does nothing
-        res = subprocess.run([launcher], env=env, capture_output=True, text=True)
+        self.assertFalse(Path(launcher).exists())  # the launcher went with the agent
+        # a second start (a stale launchd entry, say) does nothing
+        res = subprocess.run([sys.executable, "-m", "vigil", "_run", "demo", "later"], env=env,
+                             capture_output=True, text=True)
         self.assertIn("already ran", res.stderr)
         self.assertEqual(marker.read_text(), "ran\n")
 
@@ -622,6 +632,7 @@ class ApplyTests(unittest.TestCase):
             body = """
                 [job.daily]
                 kind = "agent"
+                permission = "acceptEdits"
                 prompt = "say hi"
                 account = "nobody"
                 at = "07:30"
@@ -651,6 +662,8 @@ class AgentJobFileTests(unittest.TestCase):
         (self.tmp / "docs" / "OWNER.md").write_text("do the round")
 
     def load(self, extra: str):
+        if "permission" not in extra:
+            extra = 'permission = "acceptEdits"\n' + extra
         (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
             [job.daily]
             kind = "agent"
@@ -666,6 +679,21 @@ class AgentJobFileTests(unittest.TestCase):
         self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "model": "sonnet",
                                    "permission": "acceptEdits", "role": "maintainer", "when_done": "stop"})
         self.assertIsNone(j.run)
+
+    def test_permission_is_said_and_bypass_needs_the_local_config(self):
+        with self.assertRaisesRegex(JobFileError, "agent jobs say permission explicitly"):
+            self.load('permission = ""\nprompt = "x"\n')
+        with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*bypass_projects"):
+            self.load('permission = "bypassPermissions"\nprompt = "x"\n')
+        cfg = self.tmp / "config.toml"
+        cfg.write_text(f'bypass_projects = ["{self.tmp.name}"]\n')
+        old = os.environ["VIGIL_CONFIG"]
+        os.environ["VIGIL_CONFIG"] = str(cfg)
+        try:
+            j = self.load('permission = "bypassPermissions"\nprompt = "x"\n').jobs[0]
+            self.assertEqual(j.agent["permission"], "bypassPermissions")
+        finally:
+            os.environ["VIGIL_CONFIG"] = old
 
     def test_rejections(self):
         for extra, msg in [
@@ -687,6 +715,7 @@ class AgentJobFileTests(unittest.TestCase):
         (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent(f"""
             [job.critic]
             kind = "agent"
+            permission = "acceptEdits"
             brief = "docs/OWNER.md"
             cwd = "{tool_repo}"
             every = "14d"
@@ -1070,6 +1099,7 @@ time.sleep(60)
         (tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
             [job.a]
             kind = "agent"
+            permission = "acceptEdits"
             prompt = "x"
             linger = "20m"
             at = "08:00"
@@ -1078,6 +1108,7 @@ time.sleep(60)
             why = "w"
             [job.b]
             kind = "agent"
+            permission = "acceptEdits"
             prompt = "x"
             linger = "0s"
             at = "08:00"
@@ -1484,6 +1515,37 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(statusmod.job_status(s, {}, state.now())["state"], "unloaded")
         json.dumps(statusmod.job_status(s, loaded, state.now()))
         self.assertEqual(statusmod.job_status(s, None, state.now())["state"], "unknown")  # no launchd listing
+
+    def test_a_reused_pid_is_not_this_job(self):
+        s = self.spec(["/usr/bin/true"])
+        state.write_spec(s)
+        me = os.getpid()
+        state.update_heartbeat("demo", "j", state="running", wrapper_pid=me, wrapper_start=runner._proc_start(me),
+                               current_start=state.iso(state.now()))
+        self.assertEqual(statusmod.job_status(s, {"vigil.demo.j": None}, state.now())["state"], "running")
+        # the same pid, but a process that started at another time: not this job's wrapper
+        state.update_heartbeat("demo", "j", wrapper_start="Mon Jan  1 00:00:00 2001")
+        st = statusmod.job_status(s, {"vigil.demo.j": None}, state.now())
+        self.assertEqual((st["state"], st["wrapper_crashed"]), ("failing", True))
+        self.assertEqual(runner.stop_job(s), "not running (stale heartbeat)")
+        # an older heartbeat without a start time still counts the pid as alive
+        state.update_heartbeat("demo", "j", wrapper_start=None)
+        self.assertEqual(statusmod.job_status(s, {"vigil.demo.j": None}, state.now())["state"], "running")
+        code = runner.run_job(s, "manual")  # a run records both start times and clears them at the end
+        self.assertEqual(code, 0)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual((hb["pid_start"], hb["wrapper_start"]), (None, None))
+
+    def test_version_says_when_the_checkout_is_not_what_runs(self):
+        from vigil import __version__
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        out = subprocess.run([sys.executable, "-m", "vigil", "--version"], capture_output=True, text=True, env=env,
+                             cwd=str(Path(__file__).resolve().parents[1])).stdout
+        self.assertEqual(out.strip(), f"vigil {__version__}")
+        (self.tmp / "pyproject.toml").write_text('[project]\nname = "vigil"\nversion = "99.0.0"\n')
+        out = subprocess.run([sys.executable, "-m", "vigil", "--version"], capture_output=True, text=True, env=env,
+                             cwd=str(self.tmp)).stdout
+        self.assertIn(f"vigil {__version__} is installed; this checkout is 99.0.0 and is not what runs", out)
 
     def test_one_unreadable_spec_does_not_hide_the_others(self):
         good = self.spec(["/usr/bin/true"])

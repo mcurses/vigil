@@ -43,7 +43,8 @@ TEMPLATE = '''\
 # profile    = "default"          # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>); the
 #                                 # folder must be trusted by it: run `claude` there once under that profile
 # model      = "sonnet"
-# permission = "acceptEdits"      # acceptEdits, auto, plan, manual, dontAsk, bypassPermissions
+# permission = "acceptEdits"      # required: acceptEdits, auto, plan, manual, dontAsk; bypassPermissions only
+#                                 # for projects the local config lists in bypass_projects
 # at         = "07:30"
 # timeout    = "90m"              # default 2h
 # host       = "mac"

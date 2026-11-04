@@ -142,6 +142,7 @@ def install(spec: dict, plist: bytes | None = None) -> None:
     launchd.write_launcher(spec)
     plist = plist if plist is not None else launchd.render(spec)
     path.write_bytes(plist)
+    path.chmod(0o600)  # it names the project's folder and command; launchd reads it as this user
     state.write_spec(dict(spec, installed_sha=launchd.sha(plist), applied_at=state.iso(state.now())))
     launchd.load(spec["label"], path)
 
@@ -160,9 +161,9 @@ def execute(p: Plan) -> list[str]:
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
         elif c.action == "remove":
             launchd.unload(c.label)
-            path = launchd.plist_path(c.label)
-            if path.exists():
-                path.unlink()
+            for path in (launchd.plist_path(c.label), launchd.launcher_path(c.project, c.job)):
+                if path.exists():
+                    path.unlink()
             state.remove_spec(c.project, c.job)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
     return done

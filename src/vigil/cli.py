@@ -349,6 +349,41 @@ def cmd_stop(args) -> int:
     return 0
 
 
+def checkout_version(start: Path | None = None) -> str | None:
+    """The version in a vigil checkout's pyproject.toml at or above the working directory, if any."""
+    import tomllib
+
+    here = (start or Path.cwd()).resolve()
+    for d in [here, *here.parents]:
+        pp = d / "pyproject.toml"
+        if pp.is_file():
+            try:
+                data = tomllib.loads(pp.read_text())
+            except (OSError, tomllib.TOMLDecodeError):
+                return None
+            proj = data.get("project") or {}
+            return str(proj.get("version")) if proj.get("name") == "vigil" else None
+    return None
+
+
+def version_line() -> str:
+    """What runs is the installed vigil, not the checkout: say so when they differ, so a forgotten reinstall shows."""
+    line = f"vigil {__version__}"
+    co = checkout_version()
+    if co and co != __version__:
+        line += f" is installed; this checkout is {co} and is not what runs (uv tool install --reinstall .)"
+    return line
+
+
+class _Version(argparse.Action):
+    def __init__(self, option_strings, dest, **kw):
+        super().__init__(option_strings, dest, nargs=0, **kw)
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        print(version_line())
+        parser.exit()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="vigil",
@@ -358,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
                "Jobs run while the Mac is awake: launchd fires a missed time on wake, nothing runs while the Mac is off. "
                "AXOS (role, bell, channel) is optional: agent jobs run without it.",
     )
-    ap.add_argument("--version", action="version", version=f"vigil {__version__}")
+    ap.add_argument("--version", action=_Version, help="the installed version (and whether this checkout differs)")
     sub = ap.add_subparsers(dest="cmd", metavar="<command>")
 
     def with_file(p):
@@ -415,7 +450,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--prompt", help="the prompt text")
     p.add_argument("--profile", "--account", dest="profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
     p.add_argument("--model")
-    p.add_argument("--permission", help="permission mode")
+    p.add_argument("--permission", default="acceptEdits",
+                   help="permission mode (default acceptEdits; bypassPermissions needs the project in the local "
+                        "config's bypass_projects)")
     p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
     p.add_argument("--bell", action="store_true", help="let an AXOS message wake the lingering session")
     p.add_argument("--timeout", help="e.g. 90m")

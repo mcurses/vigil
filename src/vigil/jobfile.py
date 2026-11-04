@@ -10,6 +10,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from vigil import config
 from vigil.schedule import Schedule, ScheduleError, parse_duration
 
 JOB_FILE = Path("vigil") / "jobs.toml"
@@ -206,7 +207,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         if schedule.keepalive:
             raise JobFileError("a keepalive job takes no precheck")
         precheck = _parse_run(raw["precheck"], False, root, raw.get("cwd"))
-    agent = _parse_agent(raw, root, schedule) if kind == "agent" else {}
+    agent = _parse_agent(raw, root, schedule, project) if kind == "agent" else {}
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
@@ -275,7 +276,7 @@ def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     return argv
 
 
-def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
+def _parse_agent(raw: dict, root: Path, schedule: Schedule, project: str) -> dict:
     if "run" in raw or "shell" in raw:
         raise JobFileError("agent jobs take a brief or a prompt, not run")
     if not raw.get("brief") and not raw.get("prompt"):
@@ -305,7 +306,15 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
     if raw.get("permission"):
         if raw["permission"] not in _PERMISSION_MODES:
             raise JobFileError(f"permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
+        if raw["permission"] == "bypassPermissions" and not config.bypass_allowed(project):
+            raise JobFileError(
+                'permission = "bypassPermissions" is refused: a job file is a repo commit, and it must not act as you '
+                f"without a prompt. To allow it for this project, list {project!r} in bypass_projects in {config.path()}"
+            )
         agent["permission"] = raw["permission"]
+    else:
+        raise JobFileError("agent jobs say permission explicitly: one of "
+                           f"{', '.join(sorted(_PERMISSION_MODES))} (acceptEdits is the usual one)")
     if "channel" in raw:
         if not isinstance(raw["channel"], bool):
             raise JobFileError("channel must be true or false")

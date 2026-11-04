@@ -112,13 +112,30 @@ def _complete_once(spec: dict) -> None:
     old = signal.signal(signal.SIGTERM, signal.SIG_IGN)
     try:
         launchd.unload(spec["label"])
-        path = launchd.plist_path(spec["label"])
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+        for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(project, job)):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
     finally:
         signal.signal(signal.SIGTERM, old)
+
+
+def _proc_start(pid: int) -> str | None:
+    """When the process started, as ps reports it: with the pid it identifies the process, so a pid that another
+    process got after the recorded one died is never signalled or reported as this job's."""
+    try:
+        res = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return res.stdout.strip() or None
+
+
+def _same_process(pid: int | None, start: str | None) -> bool:
+    """Alive, and the process whose start was recorded (an older heartbeat without a start falls back to alive)."""
+    if not pid or not _alive(pid):
+        return False
+    return True if not start else _proc_start(pid) == start
 
 
 def _reap_orphan(spec: dict) -> None:
@@ -131,8 +148,12 @@ def _reap_orphan(spec: dict) -> None:
         return
     hb = state.read_heartbeat(spec["project"], spec["job"])
     pid, wpid = hb.get("pid"), hb.get("wrapper_pid")
-    if hb.get("state") != "running" or not pid or (wpid and wpid != os.getpid() and _alive(wpid)):
+    if hb.get("state") != "running" or not pid:
         return
+    if wpid and wpid != os.getpid() and _same_process(wpid, hb.get("wrapper_start")):
+        return  # that wrapper is alive; the lock would have told, but be safe
+    if not _same_process(pid, hb.get("pid_start")):
+        return  # gone, or the pid belongs to something else by now
     try:
         if os.getpgid(pid) != pid:
             return
@@ -234,7 +255,8 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
             return _finish(project, job, start, log_path, "failed", 127, trigger, error=str(e), extra={"kind": "script"})
 
         state.update_heartbeat(
-            project, job, state="running", pid=proc.pid, wrapper_pid=os.getpid(),
+            project, job, state="running", pid=proc.pid, pid_start=_proc_start(proc.pid),
+            wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
             current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
         )
 
@@ -300,7 +322,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
             log.flush()
             state.update_heartbeat(
-                project, job, state="running", pid=None, wrapper_pid=os.getpid(),
+                project, job, state="running", pid=None, pid_start=None,
+                wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
                 current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
                 session_id=info["claude_id"], session_uuid=None, transcript=None,
                 profile=info["profile"], channel=info["channel"], role=info.get("role"), agent_state="starting",
@@ -371,7 +394,9 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     fields = dict(
         state=result,
         pid=None,
+        pid_start=None,
         wrapper_pid=None,
+        wrapper_start=None,
         current_start=None,
         current_log=None,
         current_trigger=None,
@@ -422,8 +447,8 @@ def _stop_wrapper(spec: dict) -> str:
     wpid, pid = hb.get("wrapper_pid"), hb.get("pid")
     if hb.get("state") != "running" or not wpid:
         return "not running"
-    if not _alive(wpid):
-        if pid and _alive(pid):
+    if not _same_process(wpid, hb.get("wrapper_start")):
+        if _same_process(pid, hb.get("pid_start")):
             _kill_group(pid, signal.SIGTERM)
             return f"wrapper gone; sent SIGTERM to process group {pid}"
         return "not running (stale heartbeat)"
