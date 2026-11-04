@@ -171,6 +171,33 @@ class JobFileTests(unittest.TestCase):
         self.assertIn("job a", msg)
         self.assertIn("job b", msg)
 
+    def test_env_may_not_pick_profile_program_or_endpoint(self):
+        for key in ("HOME", "PATH", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "anthropic_auth_token", "DYLD_INSERT_LIBRARIES",
+                    "VIGIL_STATE_DIR"):
+            p = self.write(f"""
+                [job.a]
+                kind = "script"
+                run = "x"
+                every = "1m"
+                host = "any"
+                owner = "me"
+                why = "w"
+                env = {{ {key} = "/elsewhere" }}
+            """)
+            with self.assertRaisesRegex(JobFileError, "env may not set", msg=key):
+                load(p)
+        p = self.write("""
+            [job.a]
+            kind = "script"
+            run = "x"
+            every = "1m"
+            host = "any"
+            owner = "me"
+            why = "w"
+            env = { GREETING = "hello", RUST_LOG = "info" }
+        """)
+        self.assertEqual(load(p).jobs[0].env, {"GREETING": "hello", "RUST_LOG": "info"})
+
     def test_unknown_field(self):
         p = self.write("""
             [job.a]

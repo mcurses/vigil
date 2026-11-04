@@ -186,6 +186,10 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     env = raw.get("env", {})
     if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
         raise JobFileError("env must be a table of strings")
+    reserved = [k for k in env if _env_reserved(str(k))]
+    if reserved:
+        raise JobFileError(f"env may not set {', '.join(sorted(reserved))}: these choose the profile, the program "
+                           "or where Claude sends its token, and belong to the machine, not to a repo")
 
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
@@ -221,6 +225,17 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         agent=agent,
         precheck=precheck,
     )
+
+
+_RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_CONFIG_DIR", "NODE_OPTIONS",
+                 "VIGIL_STATE_DIR", "VIGIL_CONFIG", "VIGIL_CLAUDE", "VIGIL_LAUNCHCTL", "VIGIL_USAGE_COMMAND"}
+_RESERVED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "DYLD_", "LD_", "VIGIL_")
+
+
+def _env_reserved(key: str) -> bool:
+    """Keys a job file may not set: they pick which profile, program or endpoint a run uses (a committed line could
+    send the profile's token elsewhere or run a repo-shipped binary as the user)."""
+    return key.upper() in _RESERVED_ENV or key.upper().startswith(_RESERVED_ENV_PREFIXES)
 
 
 def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:

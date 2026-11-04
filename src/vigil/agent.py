@@ -363,7 +363,7 @@ def _td(seconds: float):
 def start_bell(spec: dict, session_uuid: str, env: dict, log) -> subprocess.Popen | None:
     """`axos claude-bell` beside the session: AXOS mail for it resumes it while it is idle (a background session has
     no channel of its own). Optional: without the axos command the job runs unwoken. Its log lines go to the run log."""
-    axos = shutil.which("axos", path=env.get("PATH"))
+    axos = shutil.which("axos")  # vigil's own PATH, never the job's
     if not axos:
         log.write("# bell: the axos command was not found; an answer through AXOS will not wake this session\n")
         log.flush()
