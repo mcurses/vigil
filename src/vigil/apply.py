@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass, field
 
 from vigil import launchd, state
-from vigil.jobfile import Project, host_matches
+from vigil.jobfile import Project, host_matches, this_host
 
 
 @dataclass
@@ -45,15 +45,20 @@ def plan(project: Project, force: bool = False) -> Plan:
     loaded = launchd.loaded_labels()
     for job in project.jobs:
         if not host_matches(job.host):
-            p.changes.append(Change("skip", job.project, job.name, job.label, f"host {', '.join(job.host)} is not this machine"))
+            p.changes.append(Change("skip", job.project, job.name, job.label,
+                                    f"host {', '.join(job.host)} is not this machine ({this_host()}; 'mac' and 'any' match it too)"))
             continue
+        warnings = list(job.warnings)
         if job.kind == "agent":
-            from vigil.agent import check_profile
+            from vigil.agent import check_profile, folder_trusted
 
             problem = check_profile(job.agent["account"])
             if problem:
                 p.changes.append(Change("conflict", job.project, job.name, job.label, problem))
                 continue
+            if folder_trusted(job.agent["account"], job.cwd or job.root) is False:
+                warnings.append(f"profile {job.agent['account']} has not trusted {job.cwd or job.root}: run claude there "
+                                "once under that profile, or the run fails")
         wanted.add(job.name)
         spec = job.to_spec()
         new = launchd.render(spec)
@@ -101,6 +106,8 @@ def plan(project: Project, force: bool = False) -> Plan:
         else:
             c = Change("unchanged", job.project, job.name, job.label)
         c.spec, c.new_plist = spec, new
+        if warnings and c.action != "unchanged":
+            c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
         p.changes.append(c)
 
     for spec in state.installed_specs(project.name):

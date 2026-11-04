@@ -171,6 +171,62 @@ class JobFileTests(unittest.TestCase):
         self.assertIn("job a", msg)
         self.assertIn("job b", msg)
 
+    def test_errors_name_the_choices(self):
+        with self.assertRaisesRegex(JobFileError, r"jobs go in \[job.<name>\] tables"):
+            load(self.write("[[jobs]]\nkind = 'script'\n"))
+        with self.assertRaisesRegex(JobFileError, "the fields are .*calendar.*precheck"):
+            load(self.write('[job.a]\nkind = "script"\nrun = "x"\ncron = "* * *"\nhost = "any"\nowner = "me"\nwhy = "w"\n'))
+        with self.assertRaisesRegex(JobFileError, "vigil init"):
+            from vigil.jobfile import find_job_file
+            find_job_file(Path(tempfile.mkdtemp()))
+
+    def test_missing_run_path_is_a_warning(self):
+        j = load(self.write('[job.a]\nkind = "script"\nrun = "bin/nope.sh"\nevery = "1m"\nhost = "any"\nowner = "me"\nwhy = "w"\n')).jobs[0]
+        self.assertEqual(len(j.warnings), 1)
+        self.assertIn("does not exist", j.warnings[0])
+        (self.tmp / "bin" / "yes.sh").write_text("")
+        j = load(self.write('[job.a]\nkind = "script"\nrun = "bin/yes.sh"\nevery = "1m"\nhost = "any"\nowner = "me"\nwhy = "w"\n')).jobs[0]
+        self.assertEqual(j.warnings, [])
+
+    def test_init_writes_a_file_that_loads(self):
+        from vigil import init as initmod
+        from vigil.cli import main
+        root = self.tmp / "fresh"
+        root.mkdir()
+        old = os.getcwd()
+        os.chdir(root)
+        try:
+            self.assertEqual(main(["init"]), 0)
+            proj = load(root / "vigil" / "jobs.toml")
+            self.assertEqual(proj.jobs, [])  # everything is commented out
+            self.assertEqual(main(["init"]), 2)  # exists
+            text = initmod.render("x")
+            self.assertIn("[job.feed]", text)
+            self.assertIn("AXOS is optional", text)
+            # the two example jobs load once uncommented (the precheck line stays a comment: it needs git)
+            lines = []
+            for l in text.splitlines():
+                if l.startswith("# [") or (l.startswith("# ") and "=" in l and not l.startswith(("# -", "# project", "# precheck"))
+                                            and not l[2:].lstrip().startswith("#")):
+                    lines.append(l[2:])
+            (root / "docs").mkdir()
+            (root / "docs" / "ROUND.md").write_text("round")
+            (root / "bin").mkdir()
+            (root / "bin" / "feed.py").write_text("")
+            (root / "vigil" / "jobs.toml").write_text("\n".join(lines) + "\n")
+            proj = load(root / "vigil" / "jobs.toml")
+            self.assertEqual([j.name for j in proj.jobs], ["feed", "daily-round"])
+            self.assertEqual(proj.jobs[1].agent["account"], "default")
+        finally:
+            os.chdir(old)
+
+    def test_profile_is_the_field_account_still_works(self):
+        base = '[job.a]\nkind = "agent"\nprompt = "x"\nat = "07:30"\nhost = "any"\nowner = "me"\nwhy = "w"\n'
+        self.assertEqual(load(self.write(base + 'profile = "p"\n')).jobs[0].agent["account"], "p")
+        self.assertEqual(load(self.write(base + 'account = "p"\n')).jobs[0].agent["account"], "p")
+        with self.assertRaisesRegex(JobFileError, "same field"):
+            load(self.write(base + 'profile = "p"\naccount = "q"\n'))
+
     def test_env_may_not_pick_profile_program_or_endpoint(self):
         for key in ("HOME", "PATH", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "anthropic_auth_token", "DYLD_INSERT_LIBRARIES",
                     "VIGIL_STATE_DIR"):
@@ -407,7 +463,36 @@ class ApplyTests(unittest.TestCase):
             owner = "me"
             why = "w"
         """)
-        self.assertEqual([c.action for c in applymod.plan(p).changes], ["skip"])
+        plan = applymod.plan(p)
+        self.assertEqual([c.action for c in plan.changes], ["skip"])
+        from vigil.jobfile import this_host
+        self.assertIn(f"({this_host()}; 'mac' and 'any' match it too)", plan.changes[0].detail)
+
+    def test_untrusted_folder_is_a_warning_in_the_plan(self):
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        try:
+            (self.tmp / ".claude-t").mkdir()
+            marker = self.tmp / ".claude-t" / ".claude.json"
+            marker.write_text(json.dumps({"projects": {"/somewhere/else": {"hasTrustDialogAccepted": True}}}))
+            body = """
+                [job.daily]
+                kind = "agent"
+                prompt = "say hi"
+                profile = "t"
+                at = "07:30"
+                host = "any"
+                owner = "role:maintainer"
+                why = "daily round"
+            """
+            plan = applymod.plan(self.jobs(body))
+            self.assertEqual([c.action for c in plan.changes], ["add"])
+            self.assertIn("WARNING profile t has not trusted", plan.changes[0].detail)
+            marker.write_text(json.dumps({"projects": {str(self.proj.resolve()): {"hasTrustDialogAccepted": True}}}))
+            self.assertNotIn("WARNING", applymod.plan(self.jobs(body)).changes[0].detail)
+            marker.write_text("{}")  # nothing known: no warning on a guess
+            self.assertNotIn("WARNING", applymod.plan(self.jobs(body)).changes[0].detail)
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
     ONCE = """
         project = "demo"
@@ -1101,7 +1186,7 @@ f.write_text(json.dumps({{"rate_limits": {{
         out = subprocess.run([sys.executable, "-m", "vigil", "cost"], capture_output=True, text=True,
                              env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")))
         self.assertIn("demo/daily", out.stdout)
-        self.assertIn("alpha: five_hour +2%", out.stdout)
+        self.assertIn("alpha: 5-hour +2%", out.stdout)
 
     def test_skipped_run_is_recorded_but_not_counted(self):
         os.environ["VIGIL_USAGE_COMMAND"] = ""

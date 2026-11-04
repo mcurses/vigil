@@ -19,9 +19,10 @@ _KNOWN_FIELDS = {
     "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay", "precheck",
     # agent jobs
-    "brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage", "linger", "bell",
+    "brief", "prompt", "profile", "account", "model", "permission", "role", "channel", "when_done", "max_usage", "linger", "bell",
 }
-_AGENT_FIELDS = ("brief", "prompt", "account", "model", "permission", "role", "channel", "when_done", "max_usage", "linger", "bell")
+_AGENT_FIELDS = ("brief", "prompt", "profile", "account", "model", "permission", "role", "channel", "when_done", "max_usage",
+                 "linger", "bell")
 _PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
 
 
@@ -50,6 +51,7 @@ class Job:
     restart_delay: int = 10
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def label(self) -> str:
@@ -102,7 +104,7 @@ def find_job_file(start: Path | None = None) -> Path:
         cand = d / JOB_FILE
         if cand.is_file():
             return cand
-    raise JobFileError(f"no {JOB_FILE} found in {here} or any parent directory")
+    raise JobFileError(f"no {JOB_FILE} found in {here} or any parent directory (`vigil init` writes one to start from)")
 
 
 def _sanitize(name: str) -> str:
@@ -138,7 +140,8 @@ def load(path: Path) -> Project:
     project_name = _sanitize(project or root.name)
     unknown_top = set(data) - {"project", "job"}
     if unknown_top:
-        raise JobFileError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}")
+        raise JobFileError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}; jobs go in [job.<name>] "
+                           "tables, and the top level takes only project (`vigil init --print` shows an example)")
     jobs_raw = data.get("job", {})
     if not isinstance(jobs_raw, dict):
         raise JobFileError(f"{path}: jobs go in [job.<name>] tables")
@@ -161,7 +164,8 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         raise JobFileError("must be a table")
     unknown = set(raw) - _KNOWN_FIELDS
     if unknown:
-        raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}")
+        raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
+                           + ", ".join(sorted(_KNOWN_FIELDS - {"account"})) + " (a cron-like schedule is `calendar`)")
     missing = [k for k in ("kind", "host", "owner", "why") if not raw.get(k)]
     if missing:
         raise JobFileError(f"missing required fields: {', '.join(missing)}")
@@ -174,11 +178,14 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         raise JobFileError("host must be a string or a list of strings")
 
     run = None
+    warnings: list[str] = []
     shell = bool(raw.get("shell", False))
     if kind == "script":
         if "run" not in raw:
             raise JobFileError("script jobs need 'run'")
         run = _parse_run(raw["run"], shell, root, raw.get("cwd"))
+        if not shell and os.path.isabs(run[0]) and not os.path.exists(run[0]):
+            warnings.append(f"{run[0]} does not exist (yet?)")
     cwd = raw.get("cwd")
     if cwd is not None:
         cwd = str((root / os.path.expanduser(cwd)).resolve())
@@ -224,6 +231,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
         precheck=precheck,
+        warnings=warnings,
     )
 
 
@@ -274,11 +282,13 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
         raise JobFileError("agent jobs need a brief (a file in the repo) or a prompt")
     if schedule.keepalive:
         raise JobFileError("agent jobs cannot be keepalive yet")
-    account = raw.get("account", "default")
+    if "profile" in raw and "account" in raw:
+        raise JobFileError("profile and account are the same field; keep one")
+    account = raw.get("profile", raw.get("account", "default"))  # `account` is the older name
     if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", account) or account in (".", ".."):
-        raise JobFileError(f"account must be a profile name, got {account!r}")
+        raise JobFileError(f"profile must be a profile name ('default' or the name in ~/.claude-<name>), got {account!r}")
     if account == "most-headroom":
-        raise JobFileError("account = 'most-headroom' is not supported yet; name a fixed profile")
+        raise JobFileError("profile = 'most-headroom' is not supported yet; name a fixed profile")
     agent: dict = {"account": account}
     if raw.get("brief"):
         brief = str(raw["brief"])

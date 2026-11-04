@@ -71,6 +71,21 @@ def check_profile(account: str) -> str | None:
     return None
 
 
+def folder_trusted(account: str, cwd: str) -> bool | None:
+    """Whether the profile has accepted the trust prompt for this folder (Claude keeps that in the profile's
+    .claude.json under projects); None when that cannot be read, so nobody is refused on a guess."""
+    d = profile_dir(account)
+    marker = d.parent / ".claude.json" if account == "default" else d / ".claude.json"
+    try:
+        projects = json.loads(marker.read_text()).get("projects")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        return None
+    if not isinstance(projects, dict):
+        return None
+    entry = projects.get(os.path.realpath(cwd)) or projects.get(cwd)
+    return bool(entry and entry.get("hasTrustDialogAccepted"))
+
+
 def wants_channel(account: str, spec_agent: dict) -> bool:
     """The AXOS channel, unless the job switches it off or the local config excludes the profile (no_channel_profiles,
     e.g. a team account whose admin hasn't allowed channels)."""

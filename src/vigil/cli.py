@@ -22,17 +22,39 @@ def _resolve_spec(ref: str, file: str | None) -> dict:
     if "/" in ref:
         project, job = ref.split("/", 1)
     else:
-        project, job = load(Path(file) if file else find_job_file()).name, ref
+        try:
+            project, job = load(Path(file) if file else find_job_file()).name, ref
+        except JobFileError:
+            installed = [f"{s['project']}/{s['job']}" for s in state.installed_specs()]
+            raise SystemExit(f"vigil: {ref}: outside a project, name a job as project/job"
+                             + (f"; installed: {', '.join(installed)}" if installed else "")) from None
     spec = state.read_spec(project, job)
     if not spec:
-        raise SystemExit(f"vigil: {project}/{job} is not installed on this machine (run `vigil apply` first)")
+        others = [s["job"] for s in state.installed_specs(project)]
+        hint = f"; installed in {project}: {', '.join(others)}" if others else f"; nothing of {project} is installed (run `vigil apply` first)"
+        raise SystemExit(f"vigil: {project}/{job} is not installed on this machine{hint}")
     return spec
 
 
 def cmd_diff(args) -> int:
     plan = applymod.plan(_project(args), force=args.force)
     _print_plan(plan, verbose=True)
+    if plan.conflicts:
+        print("\nconflicts: vigil apply would stop; resolve them or pass --force")
+    elif any(c.action in ("add", "update", "settings", "remove") for c in plan.changes):
+        print("\nrun `vigil apply` to make it so")
     return 1 if plan.conflicts else 0
+
+
+def cmd_init(args) -> int:
+    from vigil import init as initmod
+
+    if args.print:
+        sys.stdout.write(initmod.render(Path.cwd().name))
+        return 0
+    path = initmod.write(Path.cwd(), force=args.force)
+    print(f"wrote {path.relative_to(Path.cwd())}: every field is commented; uncomment a job, then `vigil diff` and `vigil apply`")
+    return 0
 
 
 def cmd_apply(args) -> int:
@@ -63,6 +85,31 @@ def _print_plan(plan, verbose: bool) -> None:
             print("  " + c.plist_diff.replace("\n", "\n  ").rstrip())
 
 
+STATE_LEGEND = {
+    "running": "a run is going now",
+    "ok": "the last run succeeded and the next one isn't overdue",
+    "failing": "the last run failed or timed out, or its wrapper died mid-run",
+    "late": "no run finished within the interval (or since the calendar time) plus the grace",
+    "stopped": "the last run was stopped with vigil stop",
+    "skipped": "the last run was skipped by its precheck or the usage gate",
+    "waiting": "installed, hasn't run yet, not overdue",
+    "done": "a one-off that has had its run",
+    "down": "a keepalive job that isn't running",
+    "unloaded": "installed, but launchd doesn't have it: vigil apply",
+}
+
+
+def window_name(w: str) -> str:
+    """Claude's rate-limit windows in words (5-hour, 7-day, 7-day <model>); other names only lose their underscores."""
+    if w == "five_hour":
+        return "5-hour"
+    if w == "seven_day":
+        return "7-day"
+    if w.startswith("seven_day_"):
+        return "7-day " + w[len("seven_day_"):].replace("_", " ")
+    return w.replace("_", " ")
+
+
 def _ago(iso: str | None, now) -> str:
     t = state.parse_iso(iso)
     if not t:
@@ -78,21 +125,32 @@ def cmd_status(args) -> int:
         print()
         return 0
     now = state.parse_iso(data["generated_at"])
-    rows = [("JOB", "STATE", "SCHEDULE", "LAST RUN", "RESULT", "TOOK", "NEXT", "OWNER")]
+    rows = [("JOB", "KIND", "STATE", "SCHEDULE", "LAST RUN", "RESULT", "TOOK", "NEXT", "OWNER")]
     for j in data["jobs"]:
         result = j["last_result"] or "-"
         if j["last_result"] and j["last_exit"] not in (None, 0):
             result += f" ({j['last_exit']})"
-        last = _ago(j["current_start"], now) + " (now)" if j["state"] == "running" else _ago(j["last_end"], now)
+        running = j["state"] == "running"
+        if running and j["schedule"].get("keepalive"):
+            result = "-"  # the previous run's end says nothing about the one going now
+        last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        rows.append((f"{j['project']}/{j['job']}", j["state"], j["schedule_text"], last, result,
+        rows.append((f"{j['project']}/{j['job']}", j["kind"], j["state"], j["schedule_text"], last, result,
                      format_duration(j["last_duration_s"]), nxt, j["owner"]))
     if len(rows) == 1:
-        print("no jobs installed on this machine")
+        if args.project:
+            projects = sorted({s["project"] for s in state.installed_specs()})
+            print(f"no jobs of project {args.project} on this machine"
+                  + (f"; installed: {', '.join(projects)}" if projects else "; nothing is installed"))
+        else:
+            print("no jobs installed on this machine: in a project, `vigil init` writes an annotated vigil/jobs.toml "
+                  "and `vigil apply` installs its jobs")
         return 0
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
+    seen = sorted({j["state"] for j in data["jobs"]}, key=list(STATE_LEGEND).index)
+    print("\n" + "; ".join(f"{st}: {STATE_LEGEND[st]}" for st in seen))
     if args.verbose:
         for j in data["jobs"]:
             print(f"\n{j['project']}/{j['job']}: {j['why']}")
@@ -128,7 +186,7 @@ def cmd_cost(args) -> int:
     rows = [("JOB", "RUNS", "SKIPPED", "FAILED", "TIME", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE", "USAGE Δ")]
     for j in [*data["jobs"], {**data["total"], "project": "", "job": "TOTAL", "usage_delta": {}}]:
         t = j["tokens"]
-        delta = "; ".join(f"{prof}: " + ", ".join(f"{w} {v:+g}%" for w, v in sorted(ws.items()))
+        delta = "; ".join(f"{prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items()))
                           for prof, ws in sorted(j["usage_delta"].items())) or "-"
         name = f"{j['project']}/{j['job']}" if j["project"] else j["job"]
         rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), format_duration(j["duration_s"]),
@@ -140,7 +198,7 @@ def cmd_cost(args) -> int:
     if data["usage_delta_by_profile"]:
         print("\nShare of each profile's windows used by these runs (upper bound):")
         for prof, ws in sorted(data["usage_delta_by_profile"].items()):
-            print(f"  {prof}: " + ", ".join(f"{w} {v:+g}%" for w, v in sorted(ws.items())))
+            print(f"  {prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items())))
     print(f"\n{data['note']}")
     return 0
 
@@ -185,7 +243,7 @@ def cmd_once(args) -> int:
         fields.append(("run", args.run))
         if args.shell:
             fields.append(("shell", True))
-    for key in ("brief", "prompt", "account", "model", "permission", "role"):
+    for key in ("brief", "prompt", "profile", "model", "permission", "role"):
         if getattr(args, key):
             fields.append((key, getattr(args, key)))
     if args.bell:
@@ -242,6 +300,7 @@ def cmd_board(args) -> int:
     print(f"board {spec['board']}, fed by {board.PROJECT}/{board.JOB} every "
           f"{format_duration(spec['schedule']['every_s'])}; last feed {hb.get('last_result') or 'none yet'}"
           + (f" at {hb['last_end']}" if hb.get("last_end") else ""))
+    print(f"open it: vinea open {spec['board']}  (vinea://board/{spec['board']})")
     return 0
 
 
@@ -278,25 +337,39 @@ def cmd_stop(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="vigil", description="Per-project background jobs on launchd, with heartbeats.")
+    ap = argparse.ArgumentParser(
+        prog="vigil",
+        description="Per-project background jobs on launchd, with heartbeats: a project lists its jobs in "
+                    "vigil/jobs.toml, apply installs them on this Mac, status says whether each is ok, failing or late.",
+        epilog="Start here: `vigil init` writes an annotated vigil/jobs.toml in this project. "
+               "Jobs run while the Mac is awake: launchd fires a missed time on wake, nothing runs while the Mac is off. "
+               "AXOS (role, bell, channel) is optional: agent jobs run without it.",
+    )
     ap.add_argument("--version", action="version", version=f"vigil {__version__}")
-    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub = ap.add_subparsers(dest="cmd", metavar="<command>")
 
     def with_file(p):
         p.add_argument("--file", "-f", help="job file (default: vigil/jobs.toml in this or a parent directory)")
         return p
 
-    p = with_file(sub.add_parser("apply", help="install, update and remove this project's launchd agents"))
+    p = sub.add_parser("init", help="write an annotated vigil/jobs.toml to start from (every field commented)")
+    p.add_argument("--print", action="store_true", help="print it instead")
+    p.add_argument("--force", action="store_true", help="overwrite an existing file")
+    p.set_defaults(fn=cmd_init)
+    p = with_file(sub.add_parser("apply", help="install, update and load this project's jobs as launchd agents; "
+                                               "a job that leaves the file is uninstalled on the next apply"))
     p.add_argument("--force", action="store_true", help="overwrite agents edited by hand")
     p.set_defaults(fn=cmd_apply)
     p = with_file(sub.add_parser("diff", help="show what apply would change"))
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_diff)
     for name in ("status", "list"):
-        p = sub.add_parser(name, help="every job installed on this machine and its state")
+        p = sub.add_parser(name, help="every job installed on this machine and its state" if name == "status"
+                           else argparse.SUPPRESS)
         p.add_argument("--json", action="store_true", help="machine-readable output (the one source for feeders)")
         p.add_argument("--project", help="only this project")
-        p.add_argument("-v", "--verbose", action="store_true")
+        p.add_argument("-v", "--verbose", action="store_true",
+                       help="per job: why it exists, the session and profile, the attach command, the last log")
         p.set_defaults(fn=cmd_status)
     p = sub.add_parser("cost", help="what the runs cost: runs, tokens and usage deltas per job")
     p.add_argument("--week", action="store_true", help="the last 7 days (the default)")
@@ -309,12 +382,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_run)
     p = with_file(sub.add_parser("logs", help="show a job's latest run log"))
-    p.add_argument("job")
+    p.add_argument("job", help="job name, or project/job")
     p.add_argument("-n", type=int, default=1, help="show the last N runs")
     p.add_argument("--list", action="store_true", help="list log files")
     p.set_defaults(fn=cmd_logs)
     p = with_file(sub.add_parser("stop", help="stop a job's current run"))
-    p.add_argument("job")
+    p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_stop)
     p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it",
                                  description="Adds a [job.<name>] entry to the project's job file, a tracked file: "
@@ -326,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--agent", action="store_true", help="an agent job: a Claude session with a brief or a prompt")
     p.add_argument("--brief", help="the brief file, inside the repository")
     p.add_argument("--prompt", help="the prompt text")
-    p.add_argument("--account", help="the Claude profile")
+    p.add_argument("--profile", "--account", dest="profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
     p.add_argument("--model")
     p.add_argument("--permission", help="permission mode")
     p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
@@ -353,6 +426,9 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_internal_run)
 
     args = ap.parse_args(argv)
+    if not args.cmd:
+        ap.print_help()
+        return 0
     try:
         return args.fn(args)
     except (JobFileError, ScheduleError) as e:

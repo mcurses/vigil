@@ -25,6 +25,9 @@ Python 3.11 or newer; no dependencies outside the standard library.
 
 ## The job file
 
+`vigil init` writes an annotated `vigil/jobs.toml` to start from: every field on a commented line, nothing active
+(`vigil init --print` prints it). The shape:
+
 ```toml
 # vigil/jobs.toml
 project = "shop"                 # optional; defaults to the repo directory's name
@@ -50,7 +53,7 @@ why     = "a copy of the data off the working tree"
 [job.daily-round]
 kind       = "agent"                # a run is a Claude Code background session
 brief      = "docs/OWNER.md"        # a file in the repo the session reads; or prompt = "..."
-account    = "default"              # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>)
+profile    = "default"              # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>)
 model      = "sonnet"
 permission = "acceptEdits"
 role       = "maintainer"           # the AXOS role the session claims
@@ -147,7 +150,7 @@ log ends with the session's last reply.
 | Field | |
 |---|---|
 | `brief` or `prompt` | One is required. `brief` is a path inside the repo. |
-| `account` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. |
+| `profile` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. (`account` is the older name of this field and still works.) |
 | `model`, `permission` | Passed through (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`, `bypassPermissions`) |
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. |
 | `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
@@ -187,7 +190,7 @@ to any repo, so its id names the machine: `<owner>/<machine>/vigil`.
 
 ```sh
 vigil board connect --board max/mac/vigil     # default id: <user>/<host>/vigil; --every 5m
-vigil board                                   # connected? which board, last feed
+vigil board                                   # connected? which board, last feed, and how to open it
 vigil board feed                              # push once, by hand
 vigil board disconnect                        # remove the feed job; the board stays in vinea
 ```
@@ -203,10 +206,11 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 
 | Command | |
 |---|---|
-| `vigil diff` | what `apply` would change, with the plist diff |
+| `vigil init [--print]` | writes an annotated `vigil/jobs.toml` to start from, or prints it |
+| `vigil diff` | what `apply` would change, with the plist diff. A line gets a WARNING when a relative `run` names a file that doesn't exist, or when an agent job's profile hasn't trusted the folder (run `claude` there once under it). |
 | `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. Each line says what will run: the command (marked when it goes through a shell), env keys, and for agent jobs the profile and permission mode. It refuses, unless you pass `--force`: a plist that was edited by hand or that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
 | `vigil once "YYYY-MM-DD HH:MM" …` | adds a one-off job to the job file and applies it (see One-off jobs) |
-| `vigil status [--json] [--project P] [-v]` | every job installed on this machine. `list` is the same. |
+| `vigil status [--json] [--project P] [-v]` | every job installed on this machine, with a legend of the states shown; `-v` adds why, session, profile, attach command and last log. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
 | `vigil cost [--days N \| --since DATE] [--project P] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas |
