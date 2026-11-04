@@ -536,6 +536,8 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(st["next_run"], state.iso(state.parse_iso(state.read_spec("demo", "later")["schedule"]["once_at"])))
 
         # its time has come (within the minute: the wrapper counts a time less than 60 s away as due)
+        if state.now().second > 50:
+            time.sleep(10)  # or the truncated minute would already have passed by the time the plan is made
         at = (state.now() + dt.timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M")
         p = self.jobs(self.ONCE.format(marker=marker, at=at))
         plan = applymod.plan(p)
@@ -1374,9 +1376,38 @@ class RunnerTests(unittest.TestCase):
         import threading
         threading.Thread(target=proc.wait, daemon=True).start()
         self.assertEqual(runner.stop_job(state.read_spec("demo", "j")), "stopped")
-        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "stopped")
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual((hb["last_result"], hb["consecutive_failures"]), ("stopped", 0))  # a stop is not a failure
         time.sleep(0.2)
         self.assertFalse(runner._alive(child))
+        from vigil import cost
+        since = state.now() - dt.timedelta(hours=1)
+        summary = cost.summarize(cost.read_runs(since), since, state.now())
+        self.assertEqual((summary["schema"], summary["total"]["failed"], summary["total"]["stopped"]), (1, 0, 1))
+
+    def test_stop_takes_a_keepalive_job_out_of_launchd(self):
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        spec = self.spec(["/bin/sleep", "30"])
+        spec["schedule"] = {"keepalive": True}
+        state.write_spec(spec)
+        proc = subprocess.Popen([sys.executable, "-m", "vigil", "_run", "demo", "j"], env=env)
+        for _ in range(50):
+            if state.read_heartbeat("demo", "j").get("state") == "running":
+                break
+            time.sleep(0.1)
+        import threading
+        threading.Thread(target=proc.wait, daemon=True).start()
+        fake = _fake_launchctl(self.tmp)
+        (self.tmp / "loaded.json").write_text(json.dumps(["vigil.demo.j"]))
+        os.environ["VIGIL_LAUNCHCTL"] = str(fake)
+        try:
+            msg = runner.stop_job(state.read_spec("demo", "j"))
+        finally:
+            os.environ.pop("VIGIL_LAUNCHCTL", None)
+        self.assertIn("taken out of launchd", msg)
+        self.assertIn("bootout gui/", (self.tmp / "calls.log").read_text())
+        self.assertEqual(json.loads((self.tmp / "loaded.json").read_text()), [])
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "stopped")
 
     def test_orphan_of_killed_wrapper_is_stopped(self):
         import signal as sig

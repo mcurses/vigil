@@ -363,8 +363,8 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     hb = state.read_heartbeat(project, job)
     if result == "ok":
         failures = 0
-    elif result == "skipped":
-        failures = int(hb.get("consecutive_failures", 0))
+    elif result in ("skipped", "stopped"):
+        failures = int(hb.get("consecutive_failures", 0))  # a stop is a decision, not a failure
     else:
         failures = int(hb.get("consecutive_failures", 0)) + 1
     fields = dict(
@@ -405,7 +405,18 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
 
 
 def stop_job(spec: dict) -> str:
-    """Stop a running job: signal the wrapper, which stops the process group and records 'stopped'."""
+    """Stop a running job: signal the wrapper, which stops the process group and records 'stopped'. A keepalive
+    job is also taken out of launchd first, which would otherwise start it again within its restart delay; `vigil
+    apply` loads it again."""
+    if spec["schedule"].get("keepalive"):
+        from vigil import launchd
+
+        launchd.unload(spec["label"])
+        return _stop_wrapper(spec) + "; taken out of launchd, which would restart it: `vigil apply` brings it back"
+    return _stop_wrapper(spec)
+
+
+def _stop_wrapper(spec: dict) -> str:
     hb = state.read_heartbeat(spec["project"], spec["job"])
     wpid, pid = hb.get("wrapper_pid"), hb.get("pid")
     if hb.get("state") != "running" or not wpid:

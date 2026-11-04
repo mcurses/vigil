@@ -13,6 +13,8 @@ from pathlib import Path
 
 from vigil import state
 
+SCHEMA = 1  # of `vigil cost --json`; the window keys are Claude's own (five_hour, seven_day, seven_day_<model>, ...)
+
 TOKEN_KEYS = {
     "input": "input_tokens",
     "output": "output_tokens",
@@ -113,19 +115,22 @@ def read_runs(since: dt.datetime, project: str | None = None) -> list[dict]:
 
 def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
     jobs: dict[str, dict] = {}
-    total = {"runs": 0, "skipped": 0, "failed": 0, "duration_s": 0.0, "tokens": empty_tokens(), "tokens_unknown": 0}
+    total = {"runs": 0, "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0, "tokens": empty_tokens(),
+             "tokens_unknown": 0}
     profiles: dict[str, dict[str, float]] = {}
     for r in runs:
         key = f"{r['project']}/{r['job']}"
         j = jobs.setdefault(key, {"project": r["project"], "job": r["job"], "kind": r.get("kind"), "runs": 0,
-                                  "skipped": 0, "failed": 0, "duration_s": 0.0, "tokens": empty_tokens(),
-                                  "tokens_unknown": 0, "by_model": {}, "usage_delta": {}})
+                                  "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0,
+                                  "tokens": empty_tokens(), "tokens_unknown": 0, "by_model": {}, "usage_delta": {}})
         for agg in (j, total):
             if r.get("result") == "skipped":
                 agg["skipped"] += 1
                 continue
             agg["runs"] += 1
-            if r.get("result") not in ("ok", None):
+            if r.get("result") == "stopped":
+                agg["stopped"] += 1  # vigil stop, or a reload: a decision, not a failure
+            elif r.get("result") not in ("ok", None):
                 agg["failed"] += 1
             agg["duration_s"] += float(r.get("duration_s") or 0)
             if r.get("tokens_error"):
@@ -148,6 +153,7 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
     for agg in (*jobs.values(), total):
         agg["duration_s"] = round(agg["duration_s"], 1)
     return {
+        "schema": SCHEMA,
         "since": state.iso(since),
         "until": state.iso(until),
         "jobs": sorted(jobs.values(), key=lambda j: -sum(j["tokens"].values())),

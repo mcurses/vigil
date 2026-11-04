@@ -189,14 +189,16 @@ def cmd_cost(args) -> int:
     if not data["jobs"]:
         print("no runs in this period")
         return 0
-    rows = [("JOB", "RUNS", "SKIPPED", "FAILED", "TIME", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE", "USAGE Δ")]
+    rows = [("JOB", "RUNS", "SKIPPED", "FAILED", "STOPPED", "TIME", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE",
+             "USAGE Δ")]
     for j in [*data["jobs"], {**data["total"], "project": "", "job": "TOTAL", "usage_delta": {}}]:
         t = j["tokens"]
         delta = "; ".join(f"{prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items()))
                           for prof, ws in sorted(j["usage_delta"].items())) or "-"
         name = f"{j['project']}/{j['job']}" if j["project"] else j["job"]
         q = "?" if j.get("tokens_unknown") else ""  # a floor: some runs gave no count
-        rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), format_duration(j["duration_s"]),
+        rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), str(j.get("stopped", 0)),
+                     format_duration(j["duration_s"]),
                      cost.fmt_tokens(t["input"]) + q, cost.fmt_tokens(t["output"]) + q,
                      cost.fmt_tokens(t["cache_read"]) + q, cost.fmt_tokens(t["cache_write"]) + q, delta))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
@@ -397,7 +399,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=1, help="show the last N runs")
     p.add_argument("--list", action="store_true", help="list log files")
     p.set_defaults(fn=cmd_logs)
-    p = with_file(sub.add_parser("stop", help="stop a job's current run"))
+    p = with_file(sub.add_parser("stop", help="stop a job's current run (a keepalive job is also unloaded, "
+                                              "or launchd would restart it; vigil apply brings it back)"))
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_stop)
     p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it",
