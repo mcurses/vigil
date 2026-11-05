@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import plistlib
@@ -660,6 +661,57 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([c.action for c in applymod.plan(p2, force=True).changes], ["update"])
 
 
+    def test_the_gate_shows_the_prompt_whole_and_a_changed_brief(self):
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        (self.tmp / ".claude-p").mkdir()
+        (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        (self.proj / "docs").mkdir()
+        brief = self.proj / "docs" / "brief.md"
+        brief.write_text("read the inbox\nanswer\n")
+        head = """
+            project = "demo"
+            [job.round]
+            kind = "agent"
+            account = "p"
+            permission = "acceptEdits"
+            at = "03:00"
+            host = "any"
+            owner = "role:po"
+            why = "w"
+        """
+        long = "0123456789 " * 7 + "tail of the prompt"
+        try:
+            plan = applymod.plan(self.jobs(head + f'prompt = "{long}"\nbrief = "docs/brief.md"\n'))
+            d = plan.changes[0].detail
+            self.assertIn(f"prompt {long!r}", d)  # whole, not cut at 60
+            sha = hashlib.sha256(brief.read_bytes()).hexdigest()[:12]
+            self.assertIn(f"brief docs/brief.md (sha {sha}, 2 lines)", d)
+            applymod.execute(plan)
+            # the tail of the prompt changes: the line shows a diff, not two identical summaries
+            plan = applymod.plan(self.jobs(head + f'prompt = "{long.replace("tail of the prompt", "rm -rf everything")}"\nbrief = "docs/brief.md"\n'))
+            d = plan.changes[0].detail
+            self.assertEqual(plan.changes[0].action, "settings")
+            self.assertIn("agent prompt:", d)
+            self.assertIn("-0123456789", d)
+            self.assertIn("+0123456789", d)
+            self.assertIn("rm -rf everything", d)
+            self.assertNotIn("tail of the prompt'", d.split("+")[-1])
+            applymod.execute(plan)
+            self.assertEqual(applymod.plan(self.jobs(head + f'prompt = "{long.replace("tail of the prompt", "rm -rf everything")}"\nbrief = "docs/brief.md"\n')).changes[0].action, "unchanged")
+            # the brief changes without any job-file edit: status says so, and the next apply records it
+            from vigil import status as statusmod
+            spec = state.read_spec("demo", "round")
+            self.assertFalse(statusmod.job_status(spec, {"vigil.demo.round": None}, state.now())["brief_changed"])
+            brief.write_text("read the inbox\nanswer\ndelete everything\n")
+            self.assertTrue(statusmod.job_status(spec, {"vigil.demo.round": None}, state.now())["brief_changed"])
+            plan = applymod.plan(self.jobs(head + f'prompt = "{long.replace("tail of the prompt", "rm -rf everything")}"\nbrief = "docs/brief.md"\n'))
+            self.assertEqual(plan.changes[0].action, "settings")
+            new_sha = hashlib.sha256(brief.read_bytes()).hexdigest()[:12]
+            self.assertIn(f"agent brief: brief docs/brief.md (sha {sha}, 2 lines) -> brief docs/brief.md (sha {new_sha}, 3 lines)",
+                          plan.changes[0].detail)
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
+
     def test_an_agent_job_working_outside_its_repo_is_a_conflict_until_forced(self):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         (self.tmp / ".claude-p").mkdir()
@@ -913,8 +965,10 @@ class AgentJobFileTests(unittest.TestCase):
 
     def test_valid(self):
         j = self.load('brief = "docs/OWNER.md"\naccount = "alpha"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
-        self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "model": "sonnet",
-                                   "permission": "acceptEdits", "role": "maintainer", "channel": False, "when_done": "stop"})
+        sha = hashlib.sha256(b"do the round").hexdigest()[:12]
+        self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "brief_sha": sha, "brief_lines": 1,
+                                   "model": "sonnet", "permission": "acceptEdits", "role": "maintainer", "channel": False,
+                                   "when_done": "stop"})
         self.assertIsNone(j.run)
 
     def test_permission_is_said_and_bypass_needs_the_local_config(self):
@@ -1468,6 +1522,19 @@ time.sleep(60)
         from vigil import cost
         since = state.now() - dt.timedelta(hours=1)
         self.assertEqual(cost.summarize(cost.read_runs(since), since, state.now())["jobs"][0]["work_s"], hb["last_work_s"])
+
+    def test_the_run_log_says_when_the_brief_changed_since_apply(self):
+        brief = self.repo / "brief.md"
+        brief.write_text("the brief\n")
+        from vigil.jobfile import brief_digest
+        sha, _ = brief_digest(brief)
+        self.assertEqual(runner.run_job(self.spec(brief="brief.md", brief_sha=sha, brief_lines=1), "manual"), 0)
+        log = Path(state.read_heartbeat("demo", "daily")["last_log"]).read_text()
+        self.assertNotIn("changed since apply", log)
+        brief.write_text("the brief, rewritten\n")
+        self.assertEqual(runner.run_job(self.spec(brief="brief.md", brief_sha=sha, brief_lines=1), "manual"), 0)
+        log = Path(state.read_heartbeat("demo", "daily")["last_log"]).read_text()
+        self.assertIn(f"# brief brief.md changed since apply (recorded sha {sha})", log)
 
     def test_cost_runs_lists_each_run_with_its_work(self):
         self.assertEqual(runner.run_job(self.spec(linger_s=1), "manual"), 0)

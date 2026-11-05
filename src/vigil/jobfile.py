@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import socket
@@ -306,6 +307,12 @@ def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     return argv
 
 
+def brief_digest(path: Path) -> tuple[str, int]:
+    """A short sha256 of the brief file and its line count, as the apply line shows them."""
+    data = path.read_bytes()
+    return hashlib.sha256(data).hexdigest()[:12], data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
 def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = None) -> dict:
     if "run" in raw:
         raise JobFileError("agent jobs take a brief or a prompt, not run")
@@ -328,6 +335,9 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         if not (root / brief).is_file():
             raise JobFileError(f"brief {brief} does not exist in {root}")
         agent["brief"] = brief
+        # recorded at apply, so a commit that changes the brief shows at the next diff and apply, and a run or
+        # status can say "brief changed since apply"
+        agent["brief_sha"], agent["brief_lines"] = brief_digest(root / brief)
     if raw.get("prompt"):
         agent["prompt"] = str(raw["prompt"])
     for k in ("model", "role"):

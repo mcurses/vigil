@@ -194,6 +194,8 @@ def cmd_status(args) -> int:
                 print(f"  installed by a vigil command, not from a job file (state in {j['root']})")
             if j.get("error"):
                 print(f"  {j['error']}")
+            if j.get("brief_changed"):
+                print(f"  brief changed since apply: the next run reads it as it is now; `vigil apply` records it")
             if j["session_id"]:
                 print(f"  session {j['session_id']} on profile {j['profile']} ({j['agent_state']}): "
                       f"claude attach {j['session_id']}")

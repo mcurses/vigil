@@ -48,9 +48,41 @@ def changed_keys(old_spec: dict | None, spec: dict) -> list[str]:
 
 def changed_fields(old_spec: dict | None, spec: dict) -> str:
     """The spec fields a commit changes, old -> new, for every action that writes a spec: a schedule change must not
-    hide a new command, shell, permission, cwd, env or precheck behind "launchd agent changes"."""
+    hide a new command, shell, permission, cwd, env or precheck behind "launchd agent changes". The agent table is
+    shown field by field, and a changed prompt as a diff, so no change hides behind a cut or an identical summary."""
     old = _comparable(old_spec) or {}
-    return "; ".join(f"{k}: {describe(old, k)} -> {describe(spec, k)}" for k in changed_keys(old_spec, spec))
+    parts = []
+    for k in changed_keys(old_spec, spec):
+        if k != "agent":
+            parts.append(f"{k}: {describe(old, k)} -> {describe(spec, k)}")
+            continue
+        oa, na = old.get("agent") or {}, spec.get("agent") or {}
+        for sub in sorted(set(oa) | set(na)):
+            if oa.get(sub) == na.get(sub) or sub in ("brief_sha", "brief_lines"):
+                continue  # the brief's sha and length show with the brief itself
+            if sub == "prompt" and oa.get(sub) and na.get(sub):
+                diff = difflib.unified_diff(oa[sub].splitlines(), na[sub].splitlines(), "prompt before", "prompt now",
+                                            lineterm="", n=1)
+                parts.append("agent prompt:\n    " + "\n    ".join(diff))
+            else:
+                parts.append(f"agent {sub}: {_agent_field(oa, sub)} -> {_agent_field(na, sub)}")
+        if (oa.get("brief") == na.get("brief") and oa.get("brief") and oa.get("brief_sha") != na.get("brief_sha")):
+            parts.append(f"agent brief: {_agent_field(oa, 'brief')} -> {_agent_field(na, 'brief')}")
+    return "; ".join(parts)
+
+
+def _agent_field(a: dict, sub: str) -> str:
+    """One field of the agent table in words: the prompt whole, the brief with the sha and length recorded."""
+    v = a.get(sub)
+    if v in (None, "", False):
+        return "-"
+    if sub == "brief":
+        if a.get("brief_sha"):
+            return f"brief {v} (sha {a['brief_sha']}, {a.get('brief_lines')} lines)"
+        return f"brief {v} (content not recorded; apply records it)"
+    if sub == "prompt":
+        return f"prompt {v!r}"
+    return str(v)
 
 
 def plan(project: Project, force: bool = False) -> Plan:
@@ -312,9 +344,9 @@ def describe(spec: dict, key: str) -> str:
         tag = {"bypassPermissions": " (BYPASSES PERMISSIONS)", "auto": " (AUTO-APPROVES)"}.get(perm, "")
         out.append(f"permission {perm}{tag}" if perm else "permission from the profile's default")
         if a.get("brief"):
-            out.append(f"brief {a['brief']}")
+            out.append(_agent_field(a, "brief"))
         if a.get("prompt"):
-            out.append(f"prompt {a['prompt'][:60]!r}" + ("…" if len(a["prompt"]) > 60 else ""))
+            out.append(_agent_field(a, "prompt"))
         for k in ("model", "role"):
             if a.get(k):
                 out.append(f"{k} {a[k]}")

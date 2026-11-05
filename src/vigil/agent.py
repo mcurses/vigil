@@ -107,6 +107,20 @@ def wants_channel(account: str, spec_agent: dict) -> bool:
     return axos_installed(account)
 
 
+def brief_changed(spec: dict) -> bool | None:
+    """Whether the brief file differs from the one recorded at apply. None: no brief, or a spec from before the sha
+    was recorded, or the file is unreadable now."""
+    a = spec.get("agent") or {}
+    if not a.get("brief") or not a.get("brief_sha") or not spec.get("root"):
+        return None
+    from vigil.jobfile import brief_digest
+
+    try:
+        return brief_digest(Path(spec["root"]) / a["brief"])[0] != a["brief_sha"]
+    except OSError:
+        return None
+
+
 def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
     """The session's instructions. The AXOS lines (claim a role, questions through AXOS, an inbox) are written only
     when the profile has the plugin; without it they would send the session to tools it does not have."""

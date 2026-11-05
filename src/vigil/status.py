@@ -94,6 +94,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "last_duration_s": hb.get("last_duration_s"),
         "last_work_s": hb.get("last_work_s"),  # agent runs: start to the first done; the linger is not work
         "last_turns": hb.get("last_turns"),
+        "brief_changed": _brief_changed(spec),  # the brief on disk differs from the one apply recorded
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
@@ -118,7 +119,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
-    "last_work_s", "last_turns",
+    "last_work_s", "last_turns", "brief_changed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error",
@@ -135,3 +136,11 @@ def collect(project: str | None = None, owner: str | None = None) -> dict:
         jobs = [j for j in jobs if owner.lower() in (j.get("owner") or "").lower()]
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
             "launchctl": "ok" if loaded is not None else "unavailable", "jobs": jobs}
+
+
+def _brief_changed(spec: dict) -> bool | None:
+    if spec.get("kind") != "agent":
+        return None
+    from vigil.agent import brief_changed
+
+    return brief_changed(spec)

@@ -325,6 +325,9 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     result, code, error = "failed", 1, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
+        if agent.brief_changed(spec):
+            log.write(f"# brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha']}); "
+                      f"the session reads the file as it is now; run `vigil apply` in {spec['root']} to record it\n")
         try:
             reading = agent.read_usage(account, env)
             extra["usage_before"] = reading[0]
