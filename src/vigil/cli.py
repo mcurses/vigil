@@ -149,8 +149,9 @@ def cmd_status(args) -> int:
             result = "-"  # the previous run's end says nothing about the one going now
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
+        took = j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"]
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", j["state"], j["schedule_text"] or "-", last,
-                     result, format_duration(j["last_duration_s"]), nxt, j["owner"] or "-"))
+                     result, format_duration(took), nxt, j["owner"] or "-"))
     if len(rows) == 1:
         if args.owner:
             owners = sorted({s.get("owner") or "-" for s in state.installed_specs(args.project)})
@@ -218,7 +219,7 @@ def cmd_cost(args) -> int:
         name = f"{j['project']}/{j['job']}" if j["project"] else j["job"]
         q = "?" if j.get("tokens_unknown") else ""  # a floor: some runs gave no count
         rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), str(j.get("stopped", 0)),
-                     format_duration(j["duration_s"]),
+                     format_duration(j["work_s"]),
                      cost.fmt_tokens(t["input"]) + q, cost.fmt_tokens(t["output"]) + q,
                      cost.fmt_tokens(t["cache_read"]) + q, cost.fmt_tokens(t["cache_write"]) + q, delta))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]

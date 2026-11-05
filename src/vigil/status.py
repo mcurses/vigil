@@ -92,6 +92,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "last_result": hb.get("last_result"),
         "last_exit": hb.get("last_exit"),
         "last_duration_s": hb.get("last_duration_s"),
+        "last_work_s": hb.get("last_work_s"),  # agent runs: start to the first done; the linger is not work
+        "last_turns": hb.get("last_turns"),
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
@@ -116,6 +118,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
+    "last_work_s", "last_turns",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error",

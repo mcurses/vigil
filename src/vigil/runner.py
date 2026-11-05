@@ -60,8 +60,23 @@ def _terminate(proc: subprocess.Popen) -> None:
 ONCE_EARLY_S = 60
 
 
+# every key the wrapper reads from a spec; an older vigil's spec that lacks one fails the run loudly instead of
+# running without a timeout or a grace (spec.json carries no version: the keys are the contract)
+SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "why", "root", "run", "shell", "cwd",
+             "timeout_s", "grace_s", "env", "overlap", "run_at_load", "restart_delay_s", "agent", "precheck")
+
+
 def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
+    missing = [k for k in SPEC_KEYS if k not in spec]
+    if missing:
+        jdir = state.ensure_dir(state.job_dir(project, job))
+        start = state.now()
+        log_path = _new_log(jdir, start, trigger)
+        error = (f"spec from an older vigil (no {', '.join(missing)}); run `vigil apply` in {spec.get('root') or 'the project'}")
+        with private_open(log_path, "w") as log:
+            log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n")
+        return _finish(project, job, start, log_path, "failed", 2, trigger, error=error)
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
@@ -326,13 +341,15 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
                 current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
                 session_id=info["claude_id"], session_uuid=None, transcript=None,
-                profile=info["profile"], channel=info["channel"], role=info.get("role"), agent_state="starting",
+                profile=info["profile"], channel_requested=info["channel"], role=info.get("role"), agent_state="starting",
             )
             extra["role"] = info.get("role")  # the role the session was asked to claim; AXOS says who claimed what
             try:
                 result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
             finally:
                 agent.stop_bell(info.get("bell"), log)
+            extra["work_s"] = info.get("work_s")  # start to the first done; None when the session never got there
+            extra["turns"] = info.get("turns", 0)
             if result == "timeout":
                 log.write(f"# vigil: timeout after {timeout}s, stopping the session\n")
             elif result == "stopped":
@@ -419,6 +436,9 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     if "tokens" in extra:
         fields["last_tokens"] = extra["tokens"]["total"] if extra["tokens"] else None
         fields["last_tokens_error"] = extra.get("tokens_error")
+    if "work_s" in extra:
+        fields["last_work_s"] = extra["work_s"]
+        fields["last_turns"] = extra["turns"]
     if extra.get("usage_delta") is not None and "usage_after" in extra:
         fields["last_usage_delta"] = extra["usage_delta"]
     state.update_heartbeat(project, job, **fields)

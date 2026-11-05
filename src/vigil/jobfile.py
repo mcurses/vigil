@@ -54,6 +54,8 @@ class Job:
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
     warnings: list[str] = field(default_factory=list)
+    builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
+    board: str | None = None  # the board a builtin feed job feeds
 
     @property
     def label(self) -> str:
@@ -89,6 +91,7 @@ class Job:
             "restart_delay_s": self.restart_delay,
             "agent": self.agent,
             "precheck": self.precheck,
+            **({"builtin": True, "board": self.board} if self.builtin else {}),
         }
 
 
@@ -325,10 +328,11 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
     else:
         raise JobFileError("agent jobs say permission explicitly: one of "
                            f"{', '.join(sorted(_PERMISSION_MODES))} (acceptEdits is the usual one)")
-    if "channel" in raw:
-        if not isinstance(raw["channel"], bool):
-            raise JobFileError("channel must be true or false")
-        agent["channel"] = raw["channel"]
+    if "channel" in raw and not isinstance(raw["channel"], bool):
+        raise JobFileError("channel must be true or false")
+    # off unless asked: the AXOS plugin as a channel does not wake a background session (docs), bell does; stored
+    # either way so that a change of the default shows on the apply line
+    agent["channel"] = bool(raw.get("channel", False))
     when_done = raw.get("when_done", "stop")
     if when_done not in ("stop", "keep"):
         raise JobFileError("when_done must be 'stop' or 'keep'")

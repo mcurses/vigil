@@ -115,13 +115,13 @@ def read_runs(since: dt.datetime, project: str | None = None) -> list[dict]:
 
 def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
     jobs: dict[str, dict] = {}
-    total = {"runs": 0, "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0, "tokens": empty_tokens(),
+    total = {"runs": 0, "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0, "work_s": 0.0, "tokens": empty_tokens(),
              "tokens_unknown": 0}
     profiles: dict[str, dict[str, float]] = {}
     for r in runs:
         key = f"{r['project']}/{r['job']}"
         j = jobs.setdefault(key, {"project": r["project"], "job": r["job"], "kind": r.get("kind"), "runs": 0,
-                                  "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0,
+                                  "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0, "work_s": 0.0,
                                   "tokens": empty_tokens(), "tokens_unknown": 0, "by_model": {}, "usage_delta": {}})
         for agg in (j, total):
             if r.get("result") == "skipped":
@@ -133,6 +133,9 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
             elif r.get("result") not in ("ok", None):
                 agg["failed"] += 1
             agg["duration_s"] += float(r.get("duration_s") or 0)
+            # the work: an agent run's time to its first done (the linger after it is waiting, not work); a run
+            # without one (a script, a timeout, an older record) counts its whole duration
+            agg["work_s"] += float(r["work_s"] if r.get("work_s") is not None else r.get("duration_s") or 0)
             if r.get("tokens_error"):
                 agg["tokens_unknown"] += 1  # a session ran, but its transcript gave no count: the sums are a floor
             for k, v in ((r.get("tokens") or {}).get("total") or {}).items():
@@ -152,6 +155,7 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
                 profiles[prof][window] = round(profiles[prof].get(window, 0) + d, 2)
     for agg in (*jobs.values(), total):
         agg["duration_s"] = round(agg["duration_s"], 1)
+        agg["work_s"] = round(agg["work_s"], 1)
     return {
         "schema": SCHEMA,
         "since": state.iso(since),

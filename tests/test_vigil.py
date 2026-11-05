@@ -758,7 +758,7 @@ class AgentJobFileTests(unittest.TestCase):
     def test_valid(self):
         j = self.load('brief = "docs/OWNER.md"\naccount = "alpha"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
         self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "model": "sonnet",
-                                   "permission": "acceptEdits", "role": "maintainer", "when_done": "stop"})
+                                   "permission": "acceptEdits", "role": "maintainer", "channel": False, "when_done": "stop"})
         self.assertIsNone(j.run)
 
     def test_permission_is_said_and_bypass_needs_the_local_config(self):
@@ -905,7 +905,7 @@ class BoardTests(unittest.TestCase):
             "project": "demo", "job": "j", "label": "vigil.demo.j", "kind": "script", "schedule": {"every_s": 60},
             "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/sh", "-c", "exit 1"],
             "shell": False, "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
-            "run_at_load": False, "restart_delay_s": 10, "agent": {}, "applied_at": state.iso(state.now()),
+            "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "applied_at": state.iso(state.now()),
         }
         state.write_spec(spec)
         runner.run_job(spec, "manual")
@@ -925,6 +925,25 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(fs["builtin"])
         self.assertEqual(fs["board"], "ann/mac/vigil")
         self.assertEqual(fs["schedule"], {"every_s": 120})
+        # apply in the project named vigil sees the feed as builtin: checked like any job, never removed
+        (self.tmp / "vigilproj" / "vigil").mkdir(parents=True)
+        (self.tmp / "vigilproj" / "vigil" / "jobs.toml").write_text('project = "vigil"\n')
+        vp = load(self.tmp / "vigilproj" / "vigil" / "jobs.toml")
+        plan = applymod.plan(vp)
+        self.assertEqual([(c.action, c.detail) for c in plan.changes], [("unchanged", "builtin")])
+        spec = state.read_spec("vigil", "board-feed")
+        spec.pop("launcher_sha")  # connected by an older vigil: apply records the sha
+        state.write_spec(spec)
+        applymod.execute(applymod.plan(vp))
+        self.assertIsNotNone(state.read_spec("vigil", "board-feed")["launcher_sha"])
+        launcher = launchd.launcher_path("vigil", "board-feed")
+        launcher.write_text(launcher.read_text() + "# edited\n")
+        plan = applymod.plan(vp)
+        self.assertEqual(plan.changes[0].action, "conflict")
+        self.assertTrue(plan.changes[0].detail.startswith("builtin, "), plan.changes[0].detail)
+        applymod.execute(applymod.plan(vp, force=True))
+        self.assertEqual([c.action for c in applymod.plan(vp).changes], ["unchanged"])
+        self.assertTrue(launchd.plist_path("vigil.vigil.board-feed").exists())
         plist = plistlib.loads(launchd.plist_path("vigil.vigil.board-feed").read_bytes())
         self.assertEqual(plist["StartInterval"], 120)
         self.assertTrue(plist["RunAtLoad"])
@@ -951,7 +970,8 @@ class BoardTests(unittest.TestCase):
         from vigil.jobfile import load as load_jobs
         (self.tmp / "vigil").mkdir()
         (self.tmp / "vigil" / "jobs.toml").write_text('project = "vigil"\n')
-        self.assertEqual([c.action for c in applymod.plan(load_jobs(self.tmp / "vigil" / "jobs.toml")).changes], [])
+        self.assertEqual([(c.action, c.detail) for c in applymod.plan(load_jobs(self.tmp / "vigil" / "jobs.toml")).changes],
+                         [("unchanged", "builtin")])
 
         self.assertEqual(main(["board", "disconnect"]), 0)
         self.assertIsNone(state.read_spec("vigil", "board-feed"))
@@ -1035,7 +1055,7 @@ elif args[:1] == ["agents"]:
         if mode == "wake":  # done, then an answer wakes it for a second turn, then done again
             done = s["stopped"] or not (s["polls"] <= 2 or 5 <= s["polls"] <= 7)
         else:
-            after = int(mode.rsplit("_", 1)[1]) if mode.startswith("done_after_") else 2 if mode == "no_transcript" else 10**9
+            after = int(mode.rsplit("_", 1)[1]) if mode.startswith("done_after_") else 2 if mode in ("no_transcript", "notice") else 10**9
             done = s["stopped"] or s["polls"] > after
         item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"],
                  "status": "idle" if done else "busy", "state": "done" if done else "working"}}
@@ -1043,6 +1063,11 @@ elif args[:1] == ["agents"]:
             item["pid"] = 4242
         out.append(item)
     save()
+    if mode == "broken":  # no usable listing: the daemon is away
+        print("Error: daemon unreachable")
+        sys.exit(1)
+    if mode == "notice":  # a notice line before the array
+        print("Claude Code 2.2.0 is available; run claude update")
     print(json.dumps(out))
 elif args[:1] == ["stop"]:
     sessions[args[1]]["stopped"] = True
@@ -1095,7 +1120,7 @@ class AgentRunTests(unittest.TestCase):
             "schedule": {"calendar": [{"Hour": 7, "Minute": 30}]}, "host": ["any"], "owner": "role:maintainer",
             "why": "daily round", "root": str(self.repo), "run": None, "shell": False, "cwd": str(self.repo),
             "timeout_s": timeout, "grace_s": 300, "env": {}, "overlap": False, "run_at_load": False,
-            "restart_delay_s": 10, "agent": a, "applied_at": state.iso(state.now()),
+            "restart_delay_s": 10, "precheck": None, "agent": a, "applied_at": state.iso(state.now()),
         }
 
     def calls(self):
@@ -1113,7 +1138,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIsNone(start["VIGIL_JOB"])  # nothing of the job goes to claude --bg: the daemon would keep it
         self.assertEqual(Path(start["cwd"]).resolve(), self.repo.resolve())
         argv = start["argv"]
-        self.assertEqual(argv[:2], ["--dangerously-load-development-channels", "plugin:axos@axos"])
+        self.assertNotIn("--dangerously-load-development-channels", argv)  # off unless the job asks (it never wakes a background session)
         self.assertIn("--bg", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
@@ -1217,8 +1242,16 @@ time.sleep(60)
         a, b = load(tmp / "vigil" / "jobs.toml").jobs
         self.assertEqual((a.agent["linger_s"], b.agent["linger_s"]), (1200, 0))
 
+    def test_channel_only_when_the_job_asks(self):
+        runner.run_job(self.spec(channel=True), "manual")
+        argv = self.calls()[0]["argv"]
+        self.assertEqual(argv[:2], ["--dangerously-load-development-channels", "plugin:axos@axos"])
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertTrue(hb["channel_requested"])  # what vigil asked for, not a capability it checked
+        self.assertNotIn("channel", hb)
+
     def test_configured_profile_gets_no_channel(self):
-        runner.run_job(self.spec(account="team"), "manual")
+        runner.run_job(self.spec(account="team", channel=True), "manual")
         self.assertNotIn("--dangerously-load-development-channels", self.calls()[0]["argv"])
 
     def test_channel_off(self):
@@ -1242,6 +1275,39 @@ time.sleep(60)
         self.assertEqual(hb["last_result"], "failed")
         self.assertIn("Workspace not trusted", hb["last_error"])
 
+    def test_a_notice_line_before_the_listing_is_not_a_missing_session(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "notice"
+        self.assertEqual(runner.run_job(self.spec(), "manual"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "ok")
+        self.assertNotIn("claude agents:", Path(hb["last_log"]).read_text())
+
+    def test_no_usable_listing_keeps_waiting_and_names_the_cause_at_the_deadline(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "broken"
+        self.assertEqual(runner.run_job(self.spec(timeout=1), "manual"), 1)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn("no usable listing", hb["last_error"])
+        self.assertIn("daemon unreachable", hb["last_error"])
+        self.assertNotIn("disappeared", hb["last_error"])
+        log = Path(hb["last_log"]).read_text()
+        self.assertEqual(log.count("claude agents:"), 1)  # said once, not every poll
+        self.assertGreater(len([c for c in self.calls() if c["argv"][:1] == ["agents"]]), 3)  # it kept polling
+
+    def test_the_work_is_recorded_apart_from_the_linger(self):
+        self.assertEqual(runner.run_job(self.spec(linger_s=1), "manual"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertIsNotNone(hb["last_work_s"])
+        self.assertLess(hb["last_work_s"], hb["last_duration_s"])  # the linger is not work
+        self.assertEqual(hb["last_turns"], 1)
+        rec = json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((rec["work_s"], rec["turns"]), (hb["last_work_s"], 1))
+        st = statusmod.job_status(self.spec(), {"vigil.demo.daily": None}, state.now())
+        self.assertEqual(st["last_work_s"], hb["last_work_s"])
+        from vigil import cost
+        since = state.now() - dt.timedelta(hours=1)
+        self.assertEqual(cost.summarize(cost.read_runs(since), since, state.now())["jobs"][0]["work_s"], hb["last_work_s"])
+
     def test_vanished_session_fails(self):
         os.environ["FAKE_CLAUDE_MODE"] = "vanish"
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
@@ -1255,6 +1321,8 @@ time.sleep(60)
             "five_hour": {"used_percentage": pct, "resets_at": int(time.time()) + 3600},
             "seven_day": {"used_percentage": 10, "resets_at": int(time.time()) + 86400},
             "old_window": {"used_percentage": 99, "resets_at": int(time.time()) - 60},
+            "extra_usage": {"used_percentage": 99, "resets_at": None},  # never gates
+            "iguana_necktie": {"used_percentage": 99, "resets_at": int(time.time()) + 3600},  # a name vigil does not know
         }}))
         if age_s:
             os.utime(f, (time.time() - age_s, time.time() - age_s))
@@ -1272,9 +1340,11 @@ time.sleep(60)
             self.assertEqual(st["state"], "skipped")
             self.assertEqual(hb["consecutive_failures"], 0)
 
-            self._usage(50)  # an expired window at 99% does not count
+            self._usage(50)  # an expired window at 99% does not count, nor do extra_usage and an unknown window
             self.assertEqual(runner.run_job(self.spec(max_usage=90), "launchd"), 0)
-            self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "ok")
+            self.assertIn("not gated on: extra_usage, iguana_necktie", Path(hb["last_log"]).read_text())
         finally:
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
 
@@ -1429,7 +1499,7 @@ class RunnerTests(unittest.TestCase):
             "schedule": {"every_s": every}, "host": ["any"], "owner": "me", "why": "w",
             "root": str(self.tmp), "run": run, "shell": False, "cwd": str(self.tmp),
             "timeout_s": timeout, "grace_s": 60, "env": {"GREETING": "hello"}, "overlap": overlap,
-            "run_at_load": False, "restart_delay_s": 10, "agent": {},
+            "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
             "applied_at": state.iso(state.now()),
         }
 
@@ -1441,6 +1511,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(hb["runs"], 1)
         self.assertIsNone(hb["pid"])
         self.assertIn("hello j", Path(hb["last_log"]).read_text())
+
+    def test_a_spec_from_an_older_vigil_fails_the_run_loudly(self):
+        s = self.spec(["/usr/bin/true"])
+        del s["timeout_s"]  # a renamed key must not mean "no timeout", silently
+        self.assertEqual(runner.run_job(s, "launchd"), 2)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn("older vigil (no timeout_s); run `vigil apply`", hb["last_error"])
+        self.assertEqual(statusmod.job_status(s, {"vigil.demo.j": None}, state.now())["state"], "failing")
 
     def test_precheck_gates_scheduled_runs(self):
         marker = self.tmp / "ran"

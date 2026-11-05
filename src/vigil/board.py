@@ -18,8 +18,8 @@ import sys
 from pathlib import Path
 
 from vigil import cost, launchd, state, status as statusmod
-from vigil.jobfile import this_host
-from vigil.schedule import format_duration
+from vigil.jobfile import Job, this_host
+from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = "vigil", "board-feed"
 DEFINITION = Path(__file__).with_name("board.json")
@@ -85,18 +85,21 @@ def definition_path() -> Path:
     return state.job_dir(PROJECT, JOB) / "board.json"
 
 
-def feed_spec(board_id: str, every_s: int) -> dict:
+def feed_job(board_id: str, every_s: int) -> Job:
+    """The feed as a Job, so its spec comes from the one builder every job uses and apply can check it like any
+    other (launcher, plist, settings); builtin says it has no job file and is not removed when none lists it."""
     root = str(state.state_root())
-    return {
-        "project": PROJECT, "job": JOB, "label": f"vigil.{PROJECT}.{JOB}", "kind": "script",
-        "schedule": {"every_s": every_s}, "host": [this_host()], "owner": "vigil",
-        "why": f"feeds this Mac's vigil board {board_id} in vinea",
-        "root": root, "run": [sys.executable, "-m", "vigil", "board", "feed", "--board", board_id],
-        "shell": False, "cwd": root, "timeout_s": 120, "grace_s": 120 + max(60, every_s // 10), "env": {},
-        "overlap": False, "run_at_load": True, "restart_delay_s": 10, "agent": {}, "precheck": None,
-        "builtin": True,  # installed by `vigil board connect`, not from a job file: apply leaves it alone
-        "board": board_id,
-    }
+    return Job(
+        project=PROJECT, name=JOB, kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
+        host=[this_host()], owner="vigil", why=f"feeds this Mac's vigil board {board_id} in vinea", root=root,
+        run=[sys.executable, "-m", "vigil", "board", "feed", "--board", board_id], shell=False, cwd=root,
+        timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
+        builtin=True, board=board_id,
+    )
+
+
+def feed_spec(board_id: str, every_s: int) -> dict:
+    return feed_job(board_id, every_s).to_spec()
 
 
 def connect(board_id: str, every_s: int = DEFAULT_EVERY_S, ask_to: str | None = None) -> list[str]:
@@ -188,7 +191,8 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
             "schedule": j["schedule_text"],
             "last": j["current_start"] if j["state"] == "running" else j["last_end"],
             "result": (j["last_result"] or "-") + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else ""),
-            "took": format_duration(j["last_duration_s"]) if j["last_duration_s"] is not None else "-",
+            "took": format_duration(j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"])
+                    if (j.get("last_work_s") is not None or j["last_duration_s"] is not None) else "-",
             "next": j["next_run"], "owner": j["owner"],
         }
         if j["state"] in _TONE:

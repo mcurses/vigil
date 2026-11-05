@@ -156,11 +156,11 @@ log ends with the session's last reply.
 | `profile` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. (`account` is the older name of this field and still works.) |
 | `model`, `permission` | Passed through. `permission` is required (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`); `bypassPermissions` is refused unless the local config lists the repo's folder in `bypass_roots`, because a job file is a repo commit and a commit must not act as you without a prompt; consent goes by the folder the machine knows, not by the name a repo gives itself. `model` may not start with a dash. |
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. It is a request to the session, not an identity vigil enforces: AXOS records who claimed what. The run record and heartbeat hold the role the session was asked for. Without the AXOS plugin in the profile the session is told nothing about roles, questions or an inbox (the run log says so). |
-| `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
+| `channel` | `true`: start the session with the AXOS plugin loaded as a channel. Default: off. In a background session the channel does not wake the session (see `docs/claude-background-sessions.md`); `bell` is what wakes it. The flag it uses is no longer in `claude --help` (2.1.318) but still accepted. Profiles that `no_channel_profiles` in the local config excludes never get it. The run record says `channel_requested`, which is what vigil asked for, not a capability it checked. |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
 | `bell` | `true`: while the session lingers, run `axos claude-bell` beside it, so an AXOS message to the session resumes it (an AXOS tool; without the `axos` command the job runs unwoken). Stopped when the linger time ends. |
-| `linger` | How long the session stays open after its turn is done, in case it is waiting for an answer: default until the job's timeout; `0s` closes it at once. If it starts working again, vigil waits for that turn too. Answer it with `claude attach <id>`, or through AXOS when the job has `bell = true`. |
-| `max_usage` | A percentage. The run is skipped (state `skipped`, the reason in the log) when any rate-limit window of the profile is above it. See below. |
+| `linger` | How long the session stays open after its turn is done, in case it is waiting for an answer: default until the job's timeout; `0s` closes it at once. The timeout and the linger are wall-clock times, the same the session is told ("stays open until about HH:MM"): a sleep of the Mac eats into them. If it starts working again, vigil waits for that turn too. Answer it with `claude attach <id>`, or through AXOS when the job has `bell = true`. |
+| `max_usage` | A percentage. The run is skipped (state `skipped`, the reason in the log) when the profile's `five_hour` or a `seven_day*` rate-limit window is above it. Other windows (`extra_usage`, a name vigil does not know) are named in the log and passed through, but never gate: their number may mean something else. Without a fresh reading the run goes ahead and says so. |
 
 **The usage gate** reads `<profile dir>/usage/last-usage.json`
 (`{"rate_limits": {"<window>": {"used_percentage", "resets_at"}}}`). Before reading, it runs a command that
@@ -184,9 +184,9 @@ same profile spend from the same windows at the same time. `vigil cost` adds the
 
 `vigil cost --json` is the contract for anything that shows cost elsewhere. Its shape is `{"schema": 1, "since",
 "until", "jobs": [...], "total", "usage_delta_by_profile", "note"}`; a job has `runs`, `skipped`, `failed`,
-`stopped`, `duration_s`, `tokens` (input, output, cache_read, cache_write), `tokens_unknown`, `by_model` and
+`stopped`, `duration_s`, `work_s`, `tokens` (input, output, cache_read, cache_write), `tokens_unknown`, `by_model` and
 `usage_delta` (per profile, per window). Window keys are Claude's own names as the usage command reports them:
-`five_hour`, `seven_day`, and per-model ones such as `seven_day_<model>`; vigil passes them through and only its
+`five_hour`, `seven_day`, and per-model ones such as `seven_day_<model>`; vigil passes them through (only `five_hour` and `seven_day*` gate a run) and only its
 table turns them into words. Run results are `ok`, `failed`, `timeout`, `stopped` and `skipped`.
 
 The job's folder must be trusted by that profile: run `claude` there once and accept the prompt. Otherwise the run
@@ -207,6 +207,10 @@ vigil board feed                              # push once, by hand
 vigil board disconnect                        # remove the feed job; the board stays in vinea
 ```
 
+After a vigil upgrade, run `vigil board connect` again (same board): the feed job then runs the new version. `vigil apply`
+in the project named `vigil` lists the feed as `builtin` and checks its plist, launcher and settings like any job's; it
+is never removed by apply, only by `vigil board disconnect`.
+
 `connect` applies the definition shipped with vigil (`src/vigil/board.json`) through the `vinea` command and installs
 one job, `vigil/board-feed`, that pushes the data every five minutes, also through the `vinea` command. vinea's
 address and token stay in vinea's own configuration: vigil never reads or holds them. Without the `vinea` command
@@ -222,7 +226,7 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 | `vigil diff` | what `apply` would change, with the plist diff. A line gets a WARNING when a relative `run` names a file that doesn't exist, or when an agent job's profile hasn't trusted the folder (run `claude` there once under it). |
 | `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. Each line says what will run: the command (marked when it goes through a shell), env keys, and for agent jobs the profile, permission mode, whether the session takes the AXOS channel, and the `why` (it goes into the prompt). An update lists every field that changes, so a new command cannot ride unseen on a schedule change. It refuses, unless you pass `--force`: a plist or a launcher that was edited by hand, or a plist that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
 | `vigil once "YYYY-MM-DD HH:MM" …` | adds a one-off job to the job file and applies it (see One-off jobs) |
-| `vigil status [--json] [--project P] [--owner O] [-v]` | every job installed on this machine, with a legend of the states shown; `--owner` keeps the jobs whose owner contains the text (`human:max`, `maintainer`), so "which jobs are mine, and where are they defined" is one command; `-v` adds why, the job file it comes from, session, profile, attach command and last log. `list` is the same. |
+| `vigil status [--json] [--project P] [--owner O] [-v]` | every job installed on this machine, with a legend of the states shown; `--owner` keeps the jobs whose owner contains the text (`human:max`, `maintainer`), so "which jobs are mine, and where are they defined" is one command; `-v` adds why, the job file it comes from, session, profile, attach command and last log. TOOK is the work: for an agent job the time to its first done (the linger after it is waiting, not work), for a script the run. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
 | `vigil cost [--days N \| --since DATE] [--project P] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |

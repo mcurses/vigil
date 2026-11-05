@@ -76,69 +76,30 @@ def plan(project: Project, force: bool = False) -> Plan:
                 warnings.append(f"profile {job.agent['account']} has not trusted {job.cwd or job.root}: run claude there "
                                 "once under that profile, or the run fails")
         wanted.add(job.name)
-        spec = job.to_spec()
-        new = launchd.render(spec)
-        path = launchd.plist_path(job.label)
         old_spec = state.read_spec(job.project, job.name)
-        recorded = (old_spec or {}).get("installed_sha")
-        existing = path.read_bytes() if path.exists() else None
-
-        if old_spec and old_spec.get("done_at") and _comparable(old_spec) == _comparable(spec):
+        if old_spec and old_spec.get("done_at") and _comparable(old_spec) == _comparable(job.to_spec()):
             # a one-off that has had its run: the entry may stay in the file; a changed entry is a new one-off
             p.changes.append(Change("done", job.project, job.name, job.label, f"ran once, {old_spec['done_at']}"))
             continue
-        if old_spec and old_spec.get("root") != spec["root"] and not force:
-            # the same project name from another folder (a second clone, or a repo that borrows the name) must not
-            # silently take a job over
-            p.changes.append(Change("conflict", job.project, job.name, job.label,
-                                    f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over"))
-            continue
-        once_at = state.parse_iso(spec["schedule"].get("once_at"))
-        if once_at and once_at <= state.now() and not force:
-            p.changes.append(Change("conflict", job.project, job.name, job.label,
-                                    f"its time {spec['schedule']['once_at']} has passed; it would run right now (pass --force for that)"))
-            continue
-
-        if existing is not None and launchd.sha(existing) != recorded and existing != new:
-            why = "edited by hand since vigil installed it" if recorded else "exists and was not installed by vigil"
-            c = Change("conflict" if not force else "update", job.project, job.name, job.label, f"{path} {why}")
-            c.plist_diff = _diff(existing, new, path)
-            c.spec, c.new_plist = spec, new
-            p.changes.append(c)
-            continue
-        launcher = launchd.launcher_path(job.project, job.name)
-        launcher_recorded = (old_spec or {}).get("launcher_sha")
-        launcher_edited = (launcher_recorded and launcher.exists()
-                           and launchd.sha(launcher.read_bytes()) != launcher_recorded)
-        if launcher_edited and not force:
-            # the plist only names the launcher; whoever rewrites the launcher changes what every fire runs
-            p.changes.append(Change("conflict", job.project, job.name, job.label,
-                                    f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it"))
-            continue
-        changed = changed_fields(old_spec, spec) if old_spec else ""
-        also = f"; changed {changed}" if changed else ""
-        if existing is None:
-            c = Change("add", job.project, job.name, job.label, spec_summary(spec))
-        elif existing != new:
-            c = Change("update", job.project, job.name, job.label, "launchd agent changes" + also)
-            c.plist_diff = _diff(existing, new, path)
-        elif launcher_edited:
-            c = Change("update", job.project, job.name, job.label, "its launcher was edited by hand; rewriting it" + also)
-        elif not launcher.exists():
-            c = Change("update", job.project, job.name, job.label, "its launcher is missing; will write it and reload" + also)
-        elif job.label not in loaded:
-            c = Change("update", job.project, job.name, job.label, "installed but not loaded; will load" + also)
-        elif changed:
-            c = Change("settings", job.project, job.name, job.label, "changed " + changed)
-        else:
-            c = Change("unchanged", job.project, job.name, job.label)
-        c.spec, c.new_plist = spec, new
-        if warnings and c.action != "unchanged":
-            c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
-        p.changes.append(c)
+        p.changes.append(_plan_job(job, old_spec, loaded, force, warnings))
 
     for spec in state.installed_specs(project.name):
-        if spec["job"] in wanted or spec.get("builtin"):
+        if spec["job"] in wanted:
+            continue
+        if spec.get("builtin"):
+            # the board feed: no job file lists it, so it is never removed here, but it gets the same checks (plist,
+            # launcher, settings) as any job, built from the same builder it was installed with
+            from vigil.board import feed_job
+
+            try:
+                job = feed_job(spec["board"], spec["schedule"]["every_s"])
+            except (KeyError, TypeError):
+                p.changes.append(Change("conflict", spec["project"], spec["job"], spec.get("label", "-"),
+                                        "builtin feed job with an unreadable spec; `vigil board connect` rewrites it"))
+                continue
+            c = _plan_job(job, spec, loaded, force, [])
+            c.detail = ("builtin" + (f", {c.detail}" if c.detail else "")) if c.action != "unchanged" else "builtin"
+            p.changes.append(c)
             continue
         path = launchd.plist_path(spec["label"])
         if path.exists() and launchd.sha(path.read_bytes()) != spec.get("installed_sha") and not force:
@@ -151,6 +112,60 @@ def plan(project: Project, force: bool = False) -> Plan:
             continue
         p.changes.append(Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file"))
     return p
+
+
+def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str]) -> Change:
+    """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
+    spec = job.to_spec()
+    new = launchd.render(spec)
+    path = launchd.plist_path(job.label)
+    recorded = (old_spec or {}).get("installed_sha")
+    existing = path.read_bytes() if path.exists() else None
+
+    if old_spec and old_spec.get("root") != spec["root"] and not force:
+        # the same project name from another folder (a second clone, or a repo that borrows the name) must not
+        # silently take a job over
+        return Change("conflict", job.project, job.name, job.label,
+                      f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
+    once_at = state.parse_iso(spec["schedule"].get("once_at"))
+    if once_at and once_at <= state.now() and not force:
+        return Change("conflict", job.project, job.name, job.label,
+                      f"its time {spec['schedule']['once_at']} has passed; it would run right now (pass --force for that)")
+    if existing is not None and launchd.sha(existing) != recorded and existing != new:
+        why = "edited by hand since vigil installed it" if recorded else "exists and was not installed by vigil"
+        c = Change("conflict" if not force else "update", job.project, job.name, job.label, f"{path} {why}")
+        c.plist_diff = _diff(existing, new, path)
+        c.spec, c.new_plist = spec, new
+        return c
+    launcher = launchd.launcher_path(job.project, job.name)
+    launcher_recorded = (old_spec or {}).get("launcher_sha")
+    launcher_edited = (launcher_recorded and launcher.exists()
+                       and launchd.sha(launcher.read_bytes()) != launcher_recorded)
+    if launcher_edited and not force:
+        # the plist only names the launcher; whoever rewrites the launcher changes what every fire runs
+        return Change("conflict", job.project, job.name, job.label,
+                      f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it")
+    changed = changed_fields(old_spec, spec) if old_spec else ""
+    also = f"; changed {changed}" if changed else ""
+    if existing is None:
+        c = Change("add", job.project, job.name, job.label, spec_summary(spec))
+    elif existing != new:
+        c = Change("update", job.project, job.name, job.label, "launchd agent changes" + also)
+        c.plist_diff = _diff(existing, new, path)
+    elif launcher_edited:
+        c = Change("update", job.project, job.name, job.label, "its launcher was edited by hand; rewriting it" + also)
+    elif not launcher.exists():
+        c = Change("update", job.project, job.name, job.label, "its launcher is missing; will write it and reload" + also)
+    elif job.label not in loaded:
+        c = Change("update", job.project, job.name, job.label, "installed but not loaded; will load" + also)
+    elif changed:
+        c = Change("settings", job.project, job.name, job.label, "changed " + changed)
+    else:
+        c = Change("unchanged", job.project, job.name, job.label)
+    c.spec, c.new_plist = spec, new
+    if warnings and c.action != "unchanged":
+        c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
+    return c
 
 
 def _launcher_sha(spec: dict) -> str:

@@ -97,10 +97,11 @@ def axos_installed(account: str) -> bool:
 
 
 def wants_channel(account: str, spec_agent: dict) -> bool:
-    """The AXOS channel, unless the job switches it off or the local config excludes the profile (no_channel_profiles,
-    e.g. a team account whose admin hasn't allowed channels)."""
-    if spec_agent.get("channel") is False:
-        return False
+    """Whether to start the session with the AXOS plugin loaded as a channel: only when the job says channel = true,
+    the local config does not exclude the profile (no_channel_profiles, e.g. a team account whose admin hasn't
+    allowed channels) and the plugin is there."""
+    if not spec_agent.get("channel"):
+        return False  # off unless the job asks: a background session's channel never comes up (the doc), bell wakes it
     if not config.channel_allowed(account):
         return False
     return axos_installed(account)
@@ -197,17 +198,45 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     return {"claude_id": m.group(1), "profile": account, "channel": channel, "role": role if axos else None}
 
 
-def find_session(claude_id: str, cwd: str, env: dict) -> dict | None:
+def _parse_listing(text: str) -> list | None:
+    """The JSON array in `claude agents --json` output, or None. A notice line before the array (an update hint,
+    say) must not turn a good listing into none: the last line that starts with '[' is tried too."""
+    try:
+        items = json.loads(text or "[]")
+        if isinstance(items, list):
+            return items
+    except json.JSONDecodeError:
+        pass
+    for line in reversed((text or "").splitlines()):
+        if line.lstrip().startswith("["):
+            try:
+                items = json.loads(line)
+            except json.JSONDecodeError:
+                return None
+            return items if isinstance(items, list) else None
+    return None
+
+
+def find_session(claude_id: str, cwd: str, env: dict) -> tuple[dict | None, str | None]:
+    """(item, problem). The session's entry when the listing has it. (None, None) when a listing parsed and does
+    not have it: the session is gone. (None, why) when there was no usable listing (a hang, a non-zero exit, no JSON):
+    that says nothing about the session, and a caller must not read it as the session gone."""
     try:
         res = subprocess.run([claude_bin(), "agents", "--json", "--all", "--cwd", cwd], env=env,
                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
-        items = json.loads(res.stdout or "[]")
-    except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError):
-        return None
+    except subprocess.TimeoutExpired:
+        return None, "`claude agents --json` did not answer within 60 s"
+    except OSError as e:
+        return None, f"`claude agents` could not start: {e}"
+    items = _parse_listing(res.stdout) if res.returncode == 0 else None
+    if items is None:
+        out = ((res.stdout or "") + (res.stderr or "")).strip()
+        first = out.splitlines()[0][:160] if out else "no output"
+        return None, f"`claude agents --json` gave no listing (exit {res.returncode}): {first}"
     for item in items:
         if item.get("id") == claude_id:
-            return item
-    return None
+            return item, None
+    return None, None
 
 
 def stop_session(claude_id: str, env: dict) -> None:
@@ -290,16 +319,25 @@ def describe_usage(live: dict) -> str:
     return ", ".join(f"{k} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
 
 
+def gating_window(name: str) -> bool:
+    """The windows whose percentage vigil understands as "of the allowance": five_hour and seven_day*. Anything
+    else (extra_usage, a window with a new name whose number may mean something else) is passed through, never
+    gates."""
+    return name == "five_hour" or name.startswith("seven_day")
+
+
 def usage_gate(account: str, limit: float, env: dict, reading: tuple[dict | None, str] | None = None) -> tuple[bool, str]:
-    """(run?, reason). Skips when any live rate-limit window of the profile is above `limit` percent.
-    Without a fresh reading the run goes ahead, and says so."""
+    """(run?, reason). Skips when a live five_hour or seven_day* window of the profile is above `limit` percent.
+    Without a fresh reading the run goes ahead, and says so; a window vigil does not know is named, not gated on."""
     live, why = reading if reading is not None else read_usage(account, env)
     if live is None:
         return True, f"{why}; ran anyway"
-    over = [k for k, w in live.items() if w["used_percentage"] > limit]
+    unknown = sorted(k for k in live if not gating_window(k))
+    note = f" (not gated on: {', '.join(unknown)})" if unknown else ""
+    over = [k for k, w in live.items() if gating_window(k) and w["used_percentage"] > limit]
     if over:
-        return False, f"profile {account} is above {limit:g}% ({describe_usage(live)}); run skipped"
-    return True, f"profile {account} usage {describe_usage(live)}; limit {limit:g}%"
+        return False, f"profile {account} is above {limit:g}% ({describe_usage(live)}); run skipped{note}"
+    return True, f"profile {account} usage {describe_usage(live)}; limit {limit:g}%{note}"
 
 
 def poll_interval() -> float:
@@ -322,25 +360,35 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
     while it is still working.
     """
     project, job = spec["project"], spec["job"]
-    start = time.monotonic()
+    # the wall clock, not a monotonic one: the session was told a close time of day, and a sleep of the Mac eats
+    # into the deadline and the linger like it does into that promise
+    start = time.time()
     deadline = start + timeout
     linger = linger_seconds(spec, timeout)
     last_state, misses, seen = None, 0, False
     done_since: float | None = None
+    problem: str | None = None  # the last poll gave no usable listing
     turns = 0
     while True:
         if should_stop():
             return "stopped", 143, None
-        item = find_session(info["claude_id"], spec["cwd"], env)
-        now = time.monotonic()
-        if item is None:
+        item, problem_now = find_session(info["claude_id"], spec["cwd"], env)
+        now = time.time()
+        if problem_now:
+            # no listing says nothing about the session: log it once per cause and keep waiting
+            if problem_now != problem:
+                log.write(f"# {state.iso(state.now())} claude agents: {problem_now}; waiting on\n")
+                log.flush()
+            problem = problem_now
+        elif item is None:
+            problem = None
             misses += 1
             if misses >= 3:
                 if done_since is not None:
                     return "ok", 0, None  # gone after its work was done (stopped or removed by hand)
                 return "failed", 1, "the background session disappeared from `claude agents`"
         else:
-            misses = 0
+            misses, problem = 0, None
             if "state" not in item and "status" not in item:
                 return "failed", 1, (f"`claude agents --json` lists the session without state or status (keys: "
                                      f"{', '.join(sorted(item))}); vigil cannot follow it")
@@ -366,6 +414,8 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 if done_since is None:
                     done_since = now
                     turns += 1
+                    info.setdefault("work_s", round(now - start, 1))  # start to the first done: the work itself
+                    info["turns"] = turns
                     if linger > 0:
                         until = state.now() + _td(min(linger, max(0, deadline - now)))
                         log.write(f"# turn {turns} done; the session stays open until {state.iso(until)} "
@@ -383,9 +433,13 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 if "pid" not in item and item.get("state") not in (None, "working"):
                     return "failed", 1, f"the background session ended in state {item.get('state')!r}"
         if now >= deadline:
-            return ("ok", 0, None) if done_since is not None else ("timeout", 124, None)
+            if done_since is not None:
+                return "ok", 0, None
+            if problem:
+                return "failed", 1, f"no usable listing from `claude agents` until the deadline: {problem}"
+            return "timeout", 124, None
         nxt = deadline if done_since is None else min(deadline, done_since + linger)
-        _sleep_until(min(nxt, time.monotonic() + poll_interval()), should_stop)
+        _sleep_until(min(nxt, time.time() + poll_interval()), should_stop)
 
 
 def _td(seconds: float):
@@ -435,5 +489,5 @@ def stop_bell(proc: subprocess.Popen | None, log) -> None:
 
 
 def _sleep_until(t: float, should_stop) -> None:
-    while time.monotonic() < t and not should_stop():
-        time.sleep(min(0.5, max(0.0, t - time.monotonic())))
+    while time.time() < t and not should_stop():
+        time.sleep(min(0.5, max(0.0, t - time.time())))

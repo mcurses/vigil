@@ -56,7 +56,8 @@ TEMPLATE = '''\
 # when_done  = "stop"             # or "keep": leave the session running after its turn
 # role       = "maintainer"       # AXOS only: the role the session claims. AXOS is optional: without it agent jobs
 # bell       = true               # run as well; bell lets an AXOS message wake the lingering session
-# channel    = true               # the AXOS channel, so the session wakes on mail (default on where installed)
+# channel    = true               # load the AXOS plugin as a channel (default off: it does not wake a background
+#                                 # session; bell does)
 '''
 
 
