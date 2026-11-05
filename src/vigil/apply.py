@@ -282,8 +282,8 @@ def describe(spec: dict, key: str) -> str:
         a = v
         out = [f"profile {a.get('account', 'default')}"]
         perm = a.get("permission")
-        out.append(f"permission {perm}" + (" (BYPASSES PERMISSIONS)" if perm == "bypassPermissions" else "")
-                   if perm else "permission from the profile's default")
+        tag = {"bypassPermissions": " (BYPASSES PERMISSIONS)", "auto": " (AUTO-APPROVES)"}.get(perm, "")
+        out.append(f"permission {perm}{tag}" if perm else "permission from the profile's default")
         if a.get("brief"):
             out.append(f"brief {a['brief']}")
         if a.get("prompt"):
