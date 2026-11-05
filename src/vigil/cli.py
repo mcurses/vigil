@@ -118,7 +118,7 @@ STATE_LEGEND = {
     "running": "a run is going now",
     "ok": "the last run succeeded and the next one isn't overdue",
     "failing": "the last run failed or timed out, or its wrapper died mid-run",
-    "late": "no run finished within the interval (or since the calendar time) plus the grace",
+    "late": "no run finished within the interval (or since the calendar time) plus the run's timeout",
     "stopped": "the last run was stopped with vigil stop",
     "skipped": "the last run was skipped by its precheck or the usage gate",
     "waiting": "installed, hasn't run yet, not overdue",
@@ -151,13 +151,18 @@ def cmd_status(args) -> int:
         if j["last_result"] and j["last_exit"] not in (None, 0):
             result += f" ({j['last_exit']})"
         running = j["state"] == "running"
-        if running and j["schedule"].get("keepalive"):
-            result = "-"  # the previous run's end says nothing about the one going now
+        if running:
+            result = "-"  # the previous run's result says nothing about the one going now
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        took = j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"]
+        if running:
+            started = state.parse_iso(j["current_start"])
+            took = (format_duration((now - started).total_seconds()) + " so far") if started else "-"
+        else:
+            took = j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"]
+            took = format_duration(took)
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", j["state"], j["schedule_text"] or "-", last,
-                     result, format_duration(took), nxt, j["owner"] or "-"))
+                     result, took, nxt, j["owner"] or "-"))
     if len(rows) == 1:
         if args.owner:
             owners = sorted({s.get("owner") or "-" for s in state.installed_specs(args.project)})
@@ -186,12 +191,19 @@ def cmd_status(args) -> int:
             if j.get("error"):
                 print(f"  {j['error']}")
             if j.get("last_error") and j.get("last_result") != "ok":
-                print(f"  last run {j['last_result']}: {j['last_error']}")
+                which = "previous run" if j["state"] == "running" else "last run"
+                print(f"  {which} {j['last_result']}: {j['last_error']}")
             if j.get("brief_changed"):
                 print(f"  brief changed since apply: the next run reads it as it is now; `vigil apply` records it")
             if j["session_id"]:
-                print(f"  session {j['session_id']} on profile {j['profile']} ({j['agent_state']}): "
-                      f"claude attach {j['session_id']}")
+                words = j.get("session_text") or j["agent_state"] or "state unknown"
+                if j["state"] == "running":
+                    print(f"  session {j['session_id']} on profile {j['profile']}: {words}; claude attach {j['session_id']}")
+                else:
+                    ended = state.parse_iso(j["last_end"])
+                    when = ended.strftime("%H:%M") if ended else "?"
+                    print(f"  session {j['session_id']} on profile {j['profile']} ended {when} (it was {words}); "
+                          f"its conversation: claude attach {j['session_id']}")
             if j.get("last_tokens_error"):
                 print(f"  last run's tokens unknown: {j['last_tokens_error']}")
             if j["late_since"]:
@@ -224,8 +236,8 @@ def cmd_cost(args) -> int:
              "USAGE Δ")]
     for j in [*data["jobs"], {**data["total"], "project": "", "job": "TOTAL", "usage_delta": {}}]:
         t = j["tokens"]
-        delta = "; ".join(f"{prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items()))
-                          for prof, ws in sorted(j["usage_delta"].items())) or "-"
+        delta = "; ".join(f"{prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items()) if v)
+                          for prof, ws in sorted(j["usage_delta"].items()) if any(ws.values())) or "-"
         name = f"{j['project']}/{j['job']}" if j["project"] else j["job"]
         q = "?" if j.get("tokens_unknown") else ""  # a floor: some runs gave no count
         rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), str(j.get("stopped", 0)),
@@ -244,7 +256,7 @@ def cmd_cost(args) -> int:
         rows = [("START", "JOB", "TRIGGER", "RESULT", "WORK", "TOTAL", "OUTPUT", "USAGE Δ")]
         for r in data["runs"]:
             t = r["tokens"] or {}
-            delta = ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(r["usage_delta"].items())) or "-"
+            delta = ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(r["usage_delta"].items()) if v) or "-"
             rows.append(((r["start"] or "?")[:16].replace("T", " "), f"{r['project']}/{r['job']}", r["trigger"] or "?",
                          r["result"] or "?", format_duration(r["work_s"]), format_duration(r["duration_s"] or 0),
                          (cost.fmt_tokens(t["output"]) if t else "?" if r["tokens_unknown"] else "-"), delta))
@@ -516,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--agent", action="store_true", help="an agent job: a Claude session with a brief or a prompt")
     p.add_argument("--brief", help="the brief file, inside the repository")
     p.add_argument("--prompt", help="the prompt text")
-    p.add_argument("--profile", "--account", dest="profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
+    p.add_argument("--profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
     p.add_argument("--model")
     p.add_argument("--permission", default="acceptEdits",
                    help="permission mode (default acceptEdits; bypassPermissions needs this repo's folder in the local "

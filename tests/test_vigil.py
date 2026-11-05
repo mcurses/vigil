@@ -1418,7 +1418,11 @@ if "--bg" in args:
         return json.dumps({{"type": "assistant", "isSidechain": sidechain, "message": {{"id": mid, "model": model, "content": c,
             "usage": {{"input_tokens": 3, "output_tokens": out, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}}}}}}) + "\n"
     # m1 streams twice (the last entry counts), m2 is the final reply
-    if mode != "no_transcript":
+    if mode == "zero_usage":  # messages, but every usage figure is zero (a reshaped transcript)
+        t.write_text(msg("m1", "claude-opus-5-5", 0, "round finished").replace('"input_tokens": 3', '"input_tokens": 0')
+                     .replace('"cache_read_input_tokens": 1000', '"cache_read_input_tokens": 0')
+                     .replace('"cache_creation_input_tokens": 200', '"cache_creation_input_tokens": 0'))
+    elif mode != "no_transcript":
         t.write_text(msg("m1", "claude-opus-5-5", 5) + msg("m1", "claude-opus-5-5", 40) + msg("m2", "claude-opus-5-5", 7, "round finished"))
         sub = t.with_suffix("") / "subagents"
         sub.mkdir(parents=True, exist_ok=True)
@@ -1456,7 +1460,7 @@ elif args[:1] == ["agents"]:
         if mode == "wake":  # done, then an answer wakes it for a second turn, then done again
             done = s["stopped"] or not (s["polls"] <= 2 or 5 <= s["polls"] <= 7)
         else:
-            after = int(mode.rsplit("_", 1)[1]) if mode.startswith("done_after_") else 2 if mode in ("no_transcript", "notice") else 10**9
+            after = int(mode.rsplit("_", 1)[1]) if mode.startswith("done_after_") else 2 if mode in ("no_transcript", "notice", "zero_usage") else 10**9
             done = s["stopped"] or s["polls"] > after
         item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"],
                  "status": "idle" if done else "busy", "state": "done" if done else "working"}}
@@ -1823,6 +1827,41 @@ time.sleep(60)
         }}))
         if age_s:
             os.utime(f, (time.time() - age_s, time.time() - age_s))
+
+    def test_linger_defaults_to_none_unless_a_bell_can_wake_the_session(self):
+        from vigil import agent
+        spec = self.spec()
+        del spec["agent"]["linger_s"]
+        self.assertEqual(agent.linger_seconds(spec, 3600), 0)
+        self.assertIn("vigil then closes this session", agent.build_prompt(spec, "launchd"))
+        spec["agent"]["bell"] = True
+        self.assertEqual(agent.linger_seconds(spec, 3600), 3600)
+        spec["agent"]["linger_s"] = 60
+        self.assertEqual(agent.linger_seconds(spec, 3600), 60)
+
+    def test_the_skip_sentence_names_the_window_that_tripped(self):
+        from vigil import agent
+        live = {"seven_day": {"used_percentage": 40}, "seven_day_fable": {"used_percentage": 91},
+                "five_hour": {"used_percentage": 10}}
+        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model="fable")
+        self.assertFalse(go)
+        self.assertTrue(why.startswith("profile alpha: the 7-day fable window is at 91%, the job's limit is 90%; run skipped"), why)
+
+    def test_status_says_what_the_session_does_in_words(self):
+        from vigil import status as statusmod
+        for pair, words in (("busy/working", "working"), ("idle/done", "idle, its turn done"),
+                            ("waiting/blocked", "blocked on a prompt"), ("-/stopped", "stopped")):
+            self.assertEqual(statusmod._session_words(pair), words)
+        self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        st = statusmod.job_status(self.spec(), {"vigil.demo.daily": None}, state.now())
+        self.assertEqual(st["session_text"], "idle, its turn done")
+
+    def test_a_transcript_without_usage_figures_is_unknown_not_free(self):
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "zero_usage"
+        self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertIsNone(hb["last_tokens"])
+        self.assertIn("no usage figures in", hb["last_tokens_error"])
 
     def test_another_models_weekly_window_does_not_gate_this_job(self):
         from vigil import agent

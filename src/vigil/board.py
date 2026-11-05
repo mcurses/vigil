@@ -243,12 +243,16 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     tokens = {"label": "tokens, 7 days", "value": cost.fmt_tokens(total) + ("+?" if unknown else ""),
               "sub": (f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
                       f"{summ['total']['runs']} runs" + (f", {unknown} uncounted" if unknown else ""))[:120]}
+    from vigil.agent import window_name
+
     by_prof = summ["usage_delta_by_profile"]
-    weekly = {p: w.get("seven_day") for p, w in by_prof.items() if w.get("seven_day") is not None}
+    # every 7-day window, general and per model: the one that binds the runs is whichever is highest
+    weekly = sorted(((v, p, w) for p, ws in by_prof.items() for w, v in ws.items()
+                     if w.startswith("seven_day") and v is not None), reverse=True)
     if weekly:
-        worst = max(weekly.values())
-        usage = {"label": "weekly allowance used by jobs", "value": f"{worst:g}", "unit": "%",
-                 "sub": ", ".join(f"{p} {v:g}%" for p, v in sorted(weekly.items()))[:120],
+        worst, prof, window = weekly[0]
+        usage = {"label": f"{window_name(window)} window used by jobs", "value": f"{worst:g}", "unit": "%",
+                 "sub": ", ".join(f"{window_name(w)} on {p} {v:g}%" for v, p, w in weekly[:3])[:120],
                  "meter": {"value": min(worst, 100), "max": 100, "tone": "bad" if worst > 50 else "warn" if worst > 25 else "ok"}}
     else:
         usage = {"label": "weekly allowance used by jobs", "value": "-", "sub": "no usage readings from agent runs yet",
@@ -263,7 +267,8 @@ def attention_items(jobs: list[dict]) -> list[dict]:
     for j in jobs:
         if j["state"] in ("late", "failing", "down", "unloaded", "unreadable"):
             detail = {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
-                      "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else ""),
+                      "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else "")
+                                 + (f": {j['last_error']}" if j.get("last_error") else ""),
                       "down": "keepalive job is not running",
                       "unloaded": "spec installed, launchd does not have it: run vigil apply",
                       "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]

@@ -391,7 +391,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 if reply:
                     log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
                 counted = cost.transcript_tokens(tpath)
-                if counted["messages"]:
+                if counted["messages"] and sum(counted["total"].values()) > 0:
                     extra["tokens"] = counted
                     t = counted["total"]
                     log.write(f"# tokens: input {t['input']}, output {t['output']}, cache read {t['cache_read']}, "
@@ -401,7 +401,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                     # reshaped transcript, and is recorded as unknown, never as free
                     extra["tokens"] = None
                     extra["tokens_error"] = (f"transcript not found: {tpath}" if not tpath.is_file()
-                                             else f"no token counts in {tpath}")
+                                             else f"no usage figures in {counted['messages']} messages of {tpath}"
+                                             if counted["messages"] else f"no token counts in {tpath}")
                     log.write(f"# tokens: unknown ({extra['tokens_error']})\n")
             after, why_after = agent.read_usage(account, env)
             extra["usage_after"] = after

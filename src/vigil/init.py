@@ -48,8 +48,9 @@ TEMPLATE = '''\
 # host       = "mac"
 # owner      = "role:maintainer"
 # why        = "daily round: health, inbox, open questions"
-# max_usage  = 90                 # skip the run when any rate-limit window of the profile is above this percent
-# linger     = "30m"              # keep the session open after its turn for an answer (default: until the timeout)
+# max_usage  = 90                 # skip the run when the profile's 5-hour, 7-day or this model's 7-day window is above this percent
+# linger     = "30m"              # keep the session open after its turn (default: closed at once; until the
+#                                 # timeout when bell = true, the one case where an answer can wake it)
 # role       = "maintainer"       # AXOS only: the role the session claims. AXOS is optional: without it agent jobs
 # bell       = true               # run as well; bell lets an AXOS message wake the lingering session
 '''

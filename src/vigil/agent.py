@@ -361,9 +361,12 @@ def usage_gate(account: str, limit: float, env: dict, reading: tuple[dict | None
     unknown = sorted(window_name(k) + (" (another model's)" if k.startswith("seven_day_") else "")
                      for k in live if not gating_window(k, model))
     note = f" (not gated on: {', '.join(unknown)})" if unknown else ""
-    over = [k for k, w in live.items() if gating_window(k, model) and w["used_percentage"] > limit]
+    over = sorted((k for k, w in live.items() if gating_window(k, model) and w["used_percentage"] > limit),
+                  key=lambda k: -live[k]["used_percentage"])
     if over:
-        return False, f"profile {account} is above {limit:g}% ({describe_usage(live)}); run skipped{note}"
+        tripped = ", ".join(f"the {window_name(k)} window is at {live[k]['used_percentage']:g}%" for k in over)
+        return False, (f"profile {account}: {tripped}, the job's limit is {limit:g}%; run skipped "
+                       f"(all windows: {describe_usage(live)}){note}")
     return True, f"profile {account} usage {describe_usage(live)}; limit {limit:g}%{note}"
 
 
@@ -378,9 +381,12 @@ def blocked_grace() -> float:
 
 
 def linger_seconds(spec: dict, timeout: int) -> int:
-    """How long a session stays open after its turn is done: the job's linger, else until the job's timeout."""
+    """How long a session stays open after its turn is done: the job's linger; else until the job's timeout when the
+    job has a bell (an answer can wake it), else not at all (nobody attaches to an unattended session)."""
     v = spec["agent"].get("linger_s")
-    return timeout if v is None else int(v)
+    if v is not None:
+        return int(v)
+    return timeout if spec["agent"].get("bell") else 0
 
 
 def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> tuple[str, int, str | None]:

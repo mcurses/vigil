@@ -108,6 +108,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "session_id": hb.get("session_id"),
         "session_uuid": hb.get("session_uuid"),
         "agent_state": hb.get("agent_state"),
+        "session_text": _session_words(hb.get("agent_state")),  # what the session does (or did), in words
         "profile": hb.get("profile"),
         "transcript": hb.get("transcript"),
         "last_tokens_error": hb.get("last_tokens_error"),
@@ -122,7 +123,7 @@ _FIELDS = (
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "last_work_s", "last_turns", "brief_changed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
-    "session_id", "session_uuid", "agent_state", "profile", "transcript", "last_tokens_error", "applied_at",
+    "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error",
 )
 
@@ -145,3 +146,19 @@ def _brief_changed(spec: dict) -> bool | None:
     from vigil.agent import brief_changed
 
     return brief_changed(spec)
+
+
+def _session_words(agent_state: str | None) -> str | None:
+    """Claude's status/state pair in words: working, idle after its turn, blocked on a prompt."""
+    if not agent_state:
+        return None
+    status, _, st = agent_state.partition("/")
+    if status == "waiting" or st == "blocked":
+        return "blocked on a prompt"
+    if status == "busy" or st == "working":
+        return "working"
+    if st == "done" or status == "idle":
+        return "idle, its turn done"
+    if st == "stopped":
+        return "stopped"
+    return agent_state
