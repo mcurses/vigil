@@ -127,7 +127,7 @@ _FIELDS = (
 
 def collect(project: str | None = None, owner: str | None = None) -> dict:
     """Every installed job's status. owner keeps the jobs whose owner contains the text (case-insensitive), so
-    `--owner human:max` or `--owner max` answers "which jobs are mine"."""
+    `--owner human:ann` or `--owner ann` answers "which jobs are mine"."""
     now = state.now()
     loaded = launchd.loaded_labels()
     jobs = [job_status(s, loaded, now) for s in state.installed_specs(project, include_unreadable=True)]

@@ -449,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
                            else argparse.SUPPRESS)
         p.add_argument("--json", action="store_true", help="machine-readable output (the one source for feeders)")
         p.add_argument("--project", help="only this project")
-        p.add_argument("--owner", help="only jobs whose owner contains this text (human:max, role:maintainer, max)")
+        p.add_argument("--owner", help="only jobs whose owner contains this text (human:ann, role:maintainer, ann)")
         p.add_argument("-v", "--verbose", action="store_true",
                        help="per job: why it exists, the job file it comes from, the session and profile, the "
                             "attach command, the last log")
