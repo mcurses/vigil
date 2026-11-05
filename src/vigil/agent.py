@@ -338,22 +338,30 @@ def describe_usage(live: dict) -> str:
     return ", ".join(f"{window_name(k)} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
 
 
-def gating_window(name: str) -> bool:
-    """The windows whose percentage vigil understands as "of the allowance": five_hour and seven_day*. Anything
-    else (extra_usage, a window with a new name whose number may mean something else) is passed through, never
-    gates."""
-    return name == "five_hour" or name.startswith("seven_day")
+def gating_window(name: str, model: str | None = None) -> bool:
+    """The windows whose percentage vigil understands as "of the allowance": five_hour, seven_day, and a per-model
+    seven_day_<model> window when it is this job's model (a job whose model is not named is gated on every one, the
+    safe side). Anything else (extra_usage, a window with a new name whose number may mean something else) is passed
+    through, never gates."""
+    if name == "five_hour" or name == "seven_day":
+        return True
+    if name.startswith("seven_day_"):
+        return model is None or name[len("seven_day_"):].lower() in model.lower()
+    return False
 
 
-def usage_gate(account: str, limit: float, env: dict, reading: tuple[dict | None, str] | None = None) -> tuple[bool, str]:
-    """(run?, reason). Skips when a live five_hour or seven_day* window of the profile is above `limit` percent.
-    Without a fresh reading the run goes ahead, and says so; a window vigil does not know is named, not gated on."""
+def usage_gate(account: str, limit: float, env: dict, reading: tuple[dict | None, str] | None = None,
+               model: str | None = None) -> tuple[bool, str]:
+    """(run?, reason). Skips when a live five_hour or seven_day window of the profile, or the weekly window of this
+    job's model, is above `limit` percent. Without a fresh reading the run goes ahead, and says so; a window vigil
+    does not know, or another model's, is named, not gated on."""
     live, why = reading if reading is not None else read_usage(account, env)
     if live is None:
         return True, f"{why}; ran anyway"
-    unknown = sorted(k for k in live if not gating_window(k))
+    unknown = sorted(window_name(k) + (" (another model's)" if k.startswith("seven_day_") else "")
+                     for k in live if not gating_window(k, model))
     note = f" (not gated on: {', '.join(unknown)})" if unknown else ""
-    over = [k for k, w in live.items() if gating_window(k) and w["used_percentage"] > limit]
+    over = [k for k, w in live.items() if gating_window(k, model) and w["used_percentage"] > limit]
     if over:
         return False, f"profile {account} is above {limit:g}% ({describe_usage(live)}); run skipped{note}"
     return True, f"profile {account} usage {describe_usage(live)}; limit {limit:g}%{note}"

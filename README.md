@@ -185,7 +185,7 @@ same profile spend from the same windows at the same time. `vigil cost` adds the
 `usage_delta` (per profile, per window). Window keys are Claude's own names as the usage command reports them:
 `five_hour`, `seven_day`, and per-model ones such as `seven_day_<model>`; vigil passes them through (only `five_hour` and `seven_day*` gate a run) and only its
 table turns them into words. Run results are `ok`, `failed`, `timeout`, `stopped` and `skipped`. With `--runs`
-the JSON also carries `runs`: one row per run in the period (oldest first) with `start`, `end`, `trigger`, `result`,
+the JSON also carries `runs`: one row per run in the period (oldest first; a skipped run, which ran nothing, is left out) with `start`, `end`, `trigger`, `result`,
 `duration_s`, `work_s`, `turns`, `profile`, `model`, `session_id`, `tokens`, `tokens_unknown` and `usage_delta`.
 `work_s` is the work: an agent run's time to its first done (the linger after it is waiting, not work); a run without
 one (a script, a timeout, a record from before 0.5.0) counts its whole duration, and the rows add up to the job's

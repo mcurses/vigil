@@ -1761,7 +1761,8 @@ time.sleep(60)
             self.assertEqual(runner.run_job(self.spec(permission="bypassPermissions"), "launchd"), 1)
             hb = state.read_heartbeat("demo", "daily")
             self.assertEqual(hb["last_result"], "failed")
-            self.assertIn("consent for bypassPermissions withdrawn", hb["last_error"])
+            self.assertIn("no consent for bypassPermissions", hb["last_error"])
+            self.assertIn("not in trusted_roots", hb["last_error"])
             self.assertFalse((self.tmp / "calls.log").exists())  # no claude call, no session started
             cfg.write_text(f'trusted_roots = ["{self.repo}"]\n')
             self.assertEqual(runner.run_job(self.spec(permission="bypassPermissions"), "launchd"), 0)
@@ -1823,6 +1824,46 @@ time.sleep(60)
         if age_s:
             os.utime(f, (time.time() - age_s, time.time() - age_s))
 
+    def test_another_models_weekly_window_does_not_gate_this_job(self):
+        from vigil import agent
+        live = {"seven_day": {"used_percentage": 40}, "seven_day_fable": {"used_percentage": 95},
+                "five_hour": {"used_percentage": 10}}
+        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model="sonnet")
+        self.assertTrue(go)
+        self.assertIn("not gated on: 7-day fable (another model's)", why)
+        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model="fable")
+        self.assertFalse(go)
+        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model="claude-fable-5-1")
+        self.assertFalse(go)
+        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model=None)  # no model named: the safe side
+        self.assertFalse(go)
+
+    def test_a_bad_local_config_is_a_failed_run_with_a_record_not_a_crash(self):
+        cfg = self.tmp / "config.toml"
+        cfg.write_text("trusted_roots = [\n")  # a TOML typo
+        old = os.environ.get("VIGIL_CONFIG")
+        os.environ["VIGIL_CONFIG"] = str(cfg)
+        try:
+            self.assertEqual(runner.run_job(self.spec(permission="auto"), "launchd"), 1)
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "failed")
+            self.assertIn("config.toml", hb["last_error"])
+            rec = json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(rec["result"], "failed")
+            from vigil.cli import main
+            import contextlib
+            import io
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(main(["diff", "-f", str(self.tmp / "none" / "jobs.toml")]), 2)
+            self.assertIn("vigil: the local config is not readable", err.getvalue())
+            self.assertNotIn("Traceback", err.getvalue())
+        finally:
+            if old is None:
+                os.environ.pop("VIGIL_CONFIG", None)
+            else:
+                os.environ["VIGIL_CONFIG"] = old
+
     def test_usage_gate_skips_above_limit(self):
         os.environ["VIGIL_USAGE_COMMAND"] = ""
         try:
@@ -1840,7 +1881,7 @@ time.sleep(60)
             self.assertEqual(runner.run_job(self.spec(max_usage=90), "launchd"), 0)
             hb = state.read_heartbeat("demo", "daily")
             self.assertEqual(hb["last_result"], "ok")
-            self.assertIn("not gated on: extra_usage, iguana_necktie", Path(hb["last_log"]).read_text())
+            self.assertIn("not gated on: extra usage, iguana necktie", Path(hb["last_log"]).read_text())
         finally:
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
 

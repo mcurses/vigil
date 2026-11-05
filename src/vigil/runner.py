@@ -346,7 +346,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write(f"# usage before: {reading[1]}\n")
             limit = spec["agent"].get("max_usage")
             if limit is not None:
-                go, why = agent.usage_gate(account, float(limit), env, reading)
+                go, why = agent.usage_gate(account, float(limit), env, reading, spec["agent"].get("model"))
                 log.write(f"# usage: {why}\n")
                 if not go:
                     result, code = "skipped", 0
@@ -354,9 +354,9 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             mode = spec["agent"].get("permission")
             if mode in config.UNATTENDED_MODES:
                 folders = [f for f in dict.fromkeys((spec["root"], spec["cwd"])) if not config.consented(f)]
-                if folders:  # consent was given at apply and withdrawn since: the run does not start
-                    raise agent.AgentError(f"consent for {mode} withdrawn: {', '.join(folders)} no longer in "
-                                           f"trusted_roots of {config.path()}; run `vigil apply` in {spec['root']}")
+                if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
+                    raise agent.AgentError(f"no consent for {mode}: {', '.join(folders)} not in trusted_roots of "
+                                           f"{config.path()}; list it there, then `vigil apply` in {spec['root']}")
             info = agent.start(spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
             log.flush()
@@ -412,7 +412,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                     f"{agent.window_name(k)} {v:+g}%" for k, v in sorted(extra["usage_delta"].items())) + "\n")
         except _Skip as e:
             error = str(e)
-        except agent.AgentError as e:
+        except (agent.AgentError, config.ConfigError) as e:
             error = str(e)
             log.write(f"# vigil: {error}\n")
             result, code = "failed", 1

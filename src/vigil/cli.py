@@ -9,6 +9,7 @@ from pathlib import Path
 
 from vigil import __version__, apply as applymod, launchd, runner, state, status as statusmod
 from vigil.agent import window_name
+from vigil.config import ConfigError
 from vigil.jobfile import JobFileError, find_job_file, load
 from vigil.schedule import ScheduleError, format_duration
 
@@ -563,6 +564,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.fn(args)
     except (JobFileError, ScheduleError) as e:
         print(f"vigil: {e}", file=sys.stderr)
+        return 2
+    except ConfigError as e:
+        print(f"vigil: the local config is not readable, {e}", file=sys.stderr)
         return 2
     except RuntimeError as e:
         print(f"vigil: {e}", file=sys.stderr)
