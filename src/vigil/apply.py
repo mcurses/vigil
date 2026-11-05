@@ -22,6 +22,7 @@ class Change:
     plist_diff: str = ""
     spec: dict | None = None
     new_plist: bytes | None = None
+    runs_new_code: bool = False  # an add, or an update that changes what runs: the gate asks about these
 
 
 @dataclass
@@ -39,13 +40,17 @@ def _comparable(spec: dict | None) -> dict | None:
     return {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at")}
 
 
+def changed_keys(old_spec: dict | None, spec: dict) -> list[str]:
+    old = _comparable(old_spec) or {}
+    new = _comparable(spec) or {}
+    return sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+
+
 def changed_fields(old_spec: dict | None, spec: dict) -> str:
     """The spec fields a commit changes, old -> new, for every action that writes a spec: a schedule change must not
     hide a new command, shell, permission, cwd, env or precheck behind "launchd agent changes"."""
     old = _comparable(old_spec) or {}
-    new = _comparable(spec) or {}
-    changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
-    return "; ".join(f"{k}: {describe(old, k)} -> {describe(spec, k)}" for k in changed)
+    return "; ".join(f"{k}: {describe(old, k)} -> {describe(spec, k)}" for k in changed_keys(old_spec, spec))
 
 
 def plan(project: Project, force: bool = False) -> Plan:
@@ -148,6 +153,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
                       f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it")
     changed = changed_fields(old_spec, spec) if old_spec else ""
     also = f"; changed {changed}" if changed else ""
+    runs_new = old_spec is None or bool(_WHAT_RUNS & set(changed_keys(old_spec, spec)))
     if existing is None:
         c = Change("add", job.project, job.name, job.label, spec_summary(spec))
     elif existing != new:
@@ -164,9 +170,13 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     else:
         c = Change("unchanged", job.project, job.name, job.label)
     c.spec, c.new_plist = spec, new
+    c.runs_new_code = c.action in ("add", "update") and runs_new
     if warnings and c.action != "unchanged":
         c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
     return c
+
+
+_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why"}  # the fields that change what a fire runs
 
 
 def _launcher_sha(spec: dict) -> str:
@@ -249,6 +259,8 @@ def execute(p: Plan) -> list[str]:
 def spec_summary(spec: dict) -> str:
     """What apply is about to install, so the one human gate between a commit and launchd shows what will run."""
     parts = [describe(spec, "schedule"), f"owner {spec['owner']}"]
+    if spec.get("run_at_load") or spec["schedule"].get("keepalive"):
+        parts.append("RUNS AT LOAD")  # the first fire comes with the apply, not at the next scheduled time
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
     else:

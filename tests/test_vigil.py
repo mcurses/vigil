@@ -509,6 +509,67 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([c.action for c in plan.changes], ["conflict"])
         self.assertIn("not installed by vigil", plan.changes[0].detail)
 
+    def test_apply_prints_the_plan_before_loading_and_asks_on_a_terminal(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil.cli import main
+
+        self.jobs("""
+            project = "demo"
+            [job.tick]
+            kind = "script"
+            run = ["/bin/echo", "tick"]
+            every = "1h"
+            run_at_load = true
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+        """)
+        f = str(self.proj / "vigil" / "jobs.toml")
+        calls = self.tmp / "calls.log"
+        # a terminal, answer no: the plan is shown, nothing is loaded
+        out = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="n"), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(main(["apply", "-f", f]), 1)
+        self.assertIn("add       demo/tick  every 1h, owner role:dev, RUNS AT LOAD, runs /bin/echo tick", out.getvalue())
+        self.assertNotIn("bootstrap", calls.read_text())  # plan listed launchd's jobs, loaded none
+        self.assertIsNone(state.read_spec("demo", "tick"))
+        # not a terminal (a session's apply): no question, the plan line comes before the load
+        out = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=False), \
+                mock.patch("builtins.input", side_effect=AssertionError("asked")), contextlib.redirect_stdout(out):
+            self.assertEqual(main(["apply", "-f", f]), 0)
+        text = out.getvalue()
+        self.assertLess(text.index("add       demo/tick"), text.index("applied: 1 change loaded"))
+        self.assertIn("bootstrap", calls.read_text())
+        self.assertIsNotNone(state.read_spec("demo", "tick"))
+        # a terminal with --yes: no question either; an unchanged plan asks nothing
+        with mock.patch("sys.stdin.isatty", return_value=True), \
+                mock.patch("builtins.input", side_effect=AssertionError("asked")), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["apply", "-f", f, "--yes"]), 0)
+            self.assertEqual(main(["apply", "-f", f]), 0)
+        # a terminal, the command changes, answer yes: loaded
+        self.jobs("""
+            project = "demo"
+            [job.tick]
+            kind = "script"
+            run = ["/bin/echo", "tock"]
+            every = "1h"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+        """)
+        out = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="y") as ask, \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(main(["apply", "-f", f]), 0)
+        self.assertEqual(ask.call_count, 1)
+        self.assertIn("1 job that would run new code", ask.call_args[0][0])
+        self.assertEqual(state.read_spec("demo", "tick")["run"], ["/bin/echo", "tock"])
+
     def test_plan_says_what_will_run(self):
         plan = applymod.plan(self.jobs(self.JOB.format(every="1m")))
         self.assertEqual(plan.changes[0].detail, "every 1m, owner role:dev, runs /bin/echo tick")

@@ -74,13 +74,28 @@ def cmd_apply(args) -> int:
         sys.stdout.flush()
         print("\nvigil: nothing applied; resolve the conflicts above or pass --force", file=sys.stderr)
         return 1
+    # the plan is printed before anything is written or loaded: a job with run_at_load, keepalive or a near one-off
+    # time fires as soon as launchd has it, so the line must be read first
+    _print_plan(plan, verbose=False)
+    sys.stdout.flush()
+    asked = [c for c in plan.changes if c.runs_new_code]
+    if asked and not getattr(args, "yes", False) and sys.stdin.isatty():
+        n = len(asked)
+        try:
+            answer = input(f"\nload {n} job{'s' if n != 1 else ''} that would run new code? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("vigil: nothing applied", file=sys.stderr)
+            return 1
     done = applymod.execute(plan)
-    for c in plan.changes:
-        if c.action in ("skip", "unchanged", "done"):
-            print(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
     for line in done:
-        print(line)
-    if not done:
+        if line.startswith("launcher"):
+            print(line)
+    loaded = sum(1 for line in done if not line.startswith("launcher"))
+    if loaded:
+        print(f"applied: {loaded} change{'s' if loaded != 1 else ''} loaded")
+    else:
         print(f"{project.name}: up to date")
     tightened = applymod.tighten_plists()
     if tightened:
@@ -314,6 +329,7 @@ def cmd_once(args) -> int:
     if args.no_apply:
         print("not applied (--no-apply); run `vigil apply` to install it")
         return 0
+    args.yes = True  # the entry was typed by the person at this terminal
     return cmd_apply(args)
 
 
@@ -440,6 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     p = with_file(sub.add_parser("apply", help="install, update and load this project's jobs as launchd agents; "
                                                "a job that leaves the file is uninstalled on the next apply"))
     p.add_argument("--force", action="store_true", help="overwrite agents edited by hand")
+    p.add_argument("--yes", action="store_true", help="on a terminal, load jobs that would run new code without asking")
     p.set_defaults(fn=cmd_apply)
     p = with_file(sub.add_parser("diff", help="show what apply would change"))
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
