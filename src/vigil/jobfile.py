@@ -307,6 +307,34 @@ def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     return argv
 
 
+def folder_settings(folder: Path) -> dict | None:
+    """What the folder's own committed Claude Code settings add to a session there: `.claude/settings.json` applies
+    once the folder is trusted, and its allow rules and hooks widen what the job's permission mode lets through.
+    vigil only reads and reports it (never enforces): the count of allow rules and hooks, and the file's sha, so the
+    apply line shows them and a change to the file shows as a settings change. None when there is no such file."""
+    import hashlib
+    import json
+
+    path = folder / ".claude" / "settings.json"
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    out: dict = {"sha": hashlib.sha256(data).hexdigest()[:12]}
+    try:
+        cfg = json.loads(data)
+        perms = cfg.get("permissions") or {}
+        out["allow"] = len(perms.get("allow") or [])
+        hooks = cfg.get("hooks") or {}
+        out["hooks"] = sum(len(m.get("hooks") or []) if isinstance(m, dict) else 1
+                           for event in hooks.values() if isinstance(event, list) for m in event)
+        if perms.get("defaultMode"):
+            out["default_mode"] = str(perms["defaultMode"])
+    except (ValueError, AttributeError, TypeError):
+        out["unreadable"] = True
+    return out
+
+
 def brief_digest(path: Path) -> tuple[str, int]:
     """A short sha256 of the brief file and its line count, as the apply line shows them."""
     data = path.read_bytes()
@@ -340,6 +368,9 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         agent["brief_sha"], agent["brief_lines"] = brief_digest(root / brief)
     if raw.get("prompt"):
         agent["prompt"] = str(raw["prompt"])
+    folder = folder_settings(Path(cwd) if cwd else root)
+    if folder:
+        agent["folder_settings"] = folder  # shown on the apply line; a change to the file is a settings change
     for k in ("model", "role"):
         if raw.get(k):
             agent[k] = str(raw[k])

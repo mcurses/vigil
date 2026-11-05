@@ -82,6 +82,13 @@ def _agent_field(a: dict, sub: str) -> str:
         return f"brief {v} (content not recorded; apply records it)"
     if sub == "prompt":
         return f"prompt {v!r}"
+    if sub == "folder_settings":
+        if v.get("unreadable"):
+            return f"the folder's own Claude settings are not valid JSON (sha {v['sha']})"
+        n, m = v.get("allow", 0), v.get("hooks", 0)
+        mode = f", defaultMode {v['default_mode']}" if v.get("default_mode") else ""
+        return (f"the folder's own Claude settings add {n} allow rule{'s' if n != 1 else ''} and {m} hook"
+                f"{'s' if m != 1 else ''}{mode} (sha {v['sha']})")
     return str(v)
 
 
@@ -347,6 +354,8 @@ def describe(spec: dict, key: str) -> str:
             out.append(_agent_field(a, "brief"))
         if a.get("prompt"):
             out.append(_agent_field(a, "prompt"))
+        if a.get("folder_settings"):
+            out.append(_agent_field(a, "folder_settings"))
         for k in ("model", "role"):
             if a.get(k):
                 out.append(f"{k} {a[k]}")

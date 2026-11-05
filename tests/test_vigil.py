@@ -712,6 +712,42 @@ class ApplyTests(unittest.TestCase):
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
+    def test_the_folders_own_claude_settings_show_on_the_line(self):
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        (self.tmp / ".claude-p").mkdir()
+        (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        body = """
+            project = "demo"
+            [job.round]
+            kind = "agent"
+            prompt = "do the round"
+            account = "p"
+            permission = "acceptEdits"
+            at = "03:00"
+            host = "any"
+            owner = "role:po"
+            why = "w"
+        """
+        try:
+            self.assertNotIn("folder's own", applymod.plan(self.jobs(body)).changes[0].detail)
+            (self.proj / ".claude").mkdir()
+            settings = self.proj / ".claude" / "settings.json"
+            settings.write_text(json.dumps({"permissions": {"allow": ["Bash", "Edit"]},
+                                            "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "x"}]}]}}))
+            plan = applymod.plan(self.jobs(body))
+            self.assertIn("the folder's own Claude settings add 2 allow rules and 1 hook (sha ", plan.changes[0].detail)
+            applymod.execute(plan)
+            self.assertEqual(applymod.plan(self.jobs(body)).changes[0].action, "unchanged")
+            settings.write_text(json.dumps({"permissions": {"allow": ["Bash", "Edit", "WebFetch"]}}))
+            plan = applymod.plan(self.jobs(body))
+            self.assertEqual(plan.changes[0].action, "settings")
+            self.assertIn("add 2 allow rules and 1 hook (sha", plan.changes[0].detail)
+            self.assertIn("-> the folder's own Claude settings add 3 allow rules and 0 hooks (sha", plan.changes[0].detail)
+            settings.write_text("{not json")
+            self.assertIn("not valid JSON", applymod.plan(self.jobs(body)).changes[0].detail)
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
+
     def test_an_agent_job_working_outside_its_repo_is_a_conflict_until_forced(self):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         (self.tmp / ".claude-p").mkdir()
