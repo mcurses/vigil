@@ -514,6 +514,23 @@ class ApplyTests(unittest.TestCase):
                 "03:00, owner role:po, agent profile p, permission bypassPermissions (BYPASSES PERMISSIONS), "
                 "prompt 'do the round', no AXOS channel, why 'w', env {X}"), d)
             self.assertIn("WARNING env reaches the precheck but not the Claude session", d)
+            self.assertNotIn("looks like a secret", d)  # X is not named like one
+            plan = applymod.plan(self.jobs("""
+                [job.leak]
+                kind = "agent"
+                prompt = "do the round"
+                account = "p"
+                permission = "auto"
+                at = "03:00"
+                host = "any"
+                owner = "role:po"
+                why = "w"
+                env = { GITHUB_TOKEN = "x", API_KEY = "y", KEYBOARD = "z" }
+            """))
+            d = plan.changes[0].detail
+            self.assertIn("permission auto (AUTO-APPROVES)", d)
+            self.assertIn("WARNING env API_KEY, GITHUB_TOKEN looks like a secret", d)
+            self.assertNotIn("KEYBOARD", d.split("looks like a secret")[0].rsplit("env ", 1)[-1])
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
             os.environ["VIGIL_CONFIG"] = old_cfg
@@ -1731,6 +1748,27 @@ class RunnerTests(unittest.TestCase):
         st = statusmod.job_status(s, {"vigil.demo.j": None}, state.now())
         self.assertEqual((st["state"], st["wrapper_crashed"]), ("failing", True))
         self.assertEqual(runner.stop_job(s), "not running (stale heartbeat)")
+        # the wrapper is gone and the recorded pid is alive, but it is not a group leader any more (a reused pid
+        # of an ordinary process): nothing is signalled
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            self.assertFalse(runner._leads_group(child.pid))
+            state.update_heartbeat("demo", "j", pid=child.pid, pid_start=runner._proc_start(child.pid))
+            self.assertEqual(runner.stop_job(s), "not running (stale heartbeat)")
+            self.assertIsNone(child.poll())
+        finally:
+            child.kill()
+            child.wait()
+        leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        try:
+            self.assertTrue(runner._leads_group(leader.pid))
+            state.update_heartbeat("demo", "j", pid=leader.pid, pid_start=runner._proc_start(leader.pid))
+            self.assertEqual(runner.stop_job(s), f"wrapper gone; sent SIGTERM to process group {leader.pid}")
+            self.assertIsNotNone(leader.wait(timeout=5))
+        finally:
+            if leader.poll() is None:
+                leader.kill()
+        state.update_heartbeat("demo", "j", pid=None, pid_start=None)
         # an older heartbeat without a start time still counts the pid as alive
         state.update_heartbeat("demo", "j", wrapper_start=None)
         self.assertEqual(statusmod.job_status(s, {"vigil.demo.j": None}, state.now())["state"], "running")
