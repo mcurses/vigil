@@ -173,6 +173,9 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if unknown:
         raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
                            + ", ".join(sorted(_KNOWN_FIELDS - {"account"})) + " (a cron-like schedule is `calendar`)")
+    for k in ("owner", "why", "model", "role", "brief", "profile", "account"):
+        if isinstance(raw.get(k), str) and _CONTROL.search(raw[k]):
+            raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
     missing = [k for k in ("kind", "host", "owner", "why") if not raw.get(k)]
     if missing:
         raise JobFileError(f"missing required fields: {', '.join(missing)}")
@@ -255,6 +258,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
 _RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_CONFIG_DIR", "NODE_OPTIONS",
                  "VIGIL_STATE_DIR", "VIGIL_CONFIG", "VIGIL_CLAUDE", "VIGIL_LAUNCHCTL", "VIGIL_USAGE_COMMAND"}
 _RESERVED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "DYLD_", "LD_", "VIGIL_")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 _SECRET_WORDS = {"TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "APIKEY", "CREDENTIAL", "CREDENTIALS"}
 
 
@@ -330,6 +334,12 @@ def folder_settings(folder: Path) -> dict | None:
                            for event in hooks.values() if isinstance(event, list) for m in event)
         if perms.get("defaultMode"):
             out["default_mode"] = str(perms["defaultMode"])
+        also = [k for k in ("env", "apiKeyHelper", "additionalDirectories", "enableAllProjectMcpServers",
+                            "enabledMcpjsonServers", "forceLoginMethod", "sandbox") if cfg.get(k)]
+        if perms.get("additionalDirectories"):
+            also.append("permissions.additionalDirectories")
+        if also:
+            out["also"] = also
     except (ValueError, AttributeError, TypeError):
         out["unreadable"] = True
     return out

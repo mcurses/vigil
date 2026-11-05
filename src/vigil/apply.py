@@ -87,8 +87,9 @@ def _agent_field(a: dict, sub: str) -> str:
             return f"the folder's own Claude settings are not valid JSON (sha {v['sha']})"
         n, m = v.get("allow", 0), v.get("hooks", 0)
         mode = f", defaultMode {v['default_mode']}" if v.get("default_mode") else ""
+        also = f" and set {', '.join(v['also'])}" if v.get("also") else ""
         return (f"the folder's own Claude settings add {n} allow rule{'s' if n != 1 else ''} and {m} hook"
-                f"{'s' if m != 1 else ''}{mode} (sha {v['sha']})")
+                f"{'s' if m != 1 else ''}{mode}{also} (sha {v['sha']})")
     return str(v)
 
 
@@ -215,7 +216,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     else:
         c = Change("unchanged", job.project, job.name, job.label)
     c.spec, c.new_plist = spec, new
-    c.runs_new_code = c.action in ("add", "update") and runs_new
+    c.runs_new_code = c.action in ("add", "update", "settings") and runs_new
     if warnings and c.action != "unchanged":
         c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
     return c

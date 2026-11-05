@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from vigil.jobfile import JOB_FILE, JobFileError, this_host
+from vigil.jobfile import JOB_FILE, JobFileError
 
 TEMPLATE = '''\
 # vigil/jobs.toml: this project's background jobs. `vigil apply` installs them as launchd agents on this Mac;
@@ -23,7 +23,7 @@ TEMPLATE = '''\
 #                                 # calendar = {{ weekday = 1, hour = 9, minute = 0 }} (weekday 0-7, 0 and 7 are Sunday;
 #                                 # also day, month) | keepalive = true (restarted when it exits) |
 #                                 # once = true with at = "2026-12-24 18:00" (runs one time, then removes itself)
-# host    = "mac"                 # required: mac, any, or a machine name such as "{host}"; or a list
+# host    = "mac"                 # required: mac, any, or a machine name (the job file is a commit: name none lightly); or a list
 # owner   = "role:dev"            # required: a label for who answers for the job (a role:, session: or human: of
 #                                 # AXOS, or any text); today vigil only shows it, failure messages to owners come later
 # why     = "the board stays current"   # required: one line a stranger understands
@@ -62,7 +62,7 @@ TEMPLATE = '''\
 
 
 def render(project: str) -> str:
-    return TEMPLATE.format(project=project, host=this_host())
+    return TEMPLATE.format(project=project)
 
 
 def write(root: Path, force: bool = False) -> Path:
