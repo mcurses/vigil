@@ -15,7 +15,8 @@ from vigil.schedule import Schedule, ScheduleError, parse_duration
 
 JOB_FILE = Path("vigil") / "jobs.toml"
 
-_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+_SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay", "precheck",
@@ -160,7 +161,8 @@ def load(path: Path) -> Project:
 
 def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if not _NAME_RE.match(name):
-        raise JobFileError("name may hold letters, digits, '-' and '_' only")
+        raise JobFileError("name may hold lowercase letters, digits, '-' and '_' only (the file system does not "
+                           "tell Feed from feed, launchd does)")
     if not isinstance(raw, dict):
         raise JobFileError("must be a table")
     unknown = set(raw) - _KNOWN_FIELDS
@@ -206,8 +208,14 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if "precheck" in raw:
         if schedule.keepalive:
             raise JobFileError("a keepalive job takes no precheck")
-        precheck = _parse_run(raw["precheck"], False, root, raw.get("cwd"))
-    agent = _parse_agent(raw, root, schedule, project) if kind == "agent" else {}
+        precheck = _parse_run(raw["precheck"], shell, root, raw.get("cwd"))
+        if not shell and isinstance(raw["precheck"], str) and _SHELLISH.search(raw["precheck"]):
+            raise JobFileError("precheck looks like a shell command ($(...), a pipe, &&, ; or $VAR) but the job has "
+                               "no shell = true: without a shell it would be one literal argument, and "
+                               "`test -n \"$(...)\"` would always pass")
+    if kind == "agent" and shell and precheck is None:
+        raise JobFileError("agent jobs take shell only for a precheck")
+    agent = _parse_agent(raw, root, schedule) if kind == "agent" else {}
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
@@ -276,8 +284,8 @@ def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     return argv
 
 
-def _parse_agent(raw: dict, root: Path, schedule: Schedule, project: str) -> dict:
-    if "run" in raw or "shell" in raw:
+def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
+    if "run" in raw:
         raise JobFileError("agent jobs take a brief or a prompt, not run")
     if not raw.get("brief") and not raw.get("prompt"):
         raise JobFileError("agent jobs need a brief (a file in the repo) or a prompt")
@@ -303,13 +311,15 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, project: str) -> dic
     for k in ("model", "role"):
         if raw.get(k):
             agent[k] = str(raw[k])
+    if agent.get("model", "").startswith("-"):
+        raise JobFileError("model must be a model name; it may not start with a dash")
     if raw.get("permission"):
         if raw["permission"] not in _PERMISSION_MODES:
             raise JobFileError(f"permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
-        if raw["permission"] == "bypassPermissions" and not config.bypass_allowed(project):
+        if raw["permission"] == "bypassPermissions" and not config.bypass_allowed(root):
             raise JobFileError(
                 'permission = "bypassPermissions" is refused: a job file is a repo commit, and it must not act as you '
-                f"without a prompt. To allow it for this project, list {project!r} in bypass_projects in {config.path()}"
+                f"without a prompt. To allow it for this repo, list {str(root)!r} in bypass_roots in {config.path()}"
             )
         agent["permission"] = raw["permission"]
     else:

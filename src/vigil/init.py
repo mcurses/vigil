@@ -31,7 +31,8 @@ TEMPLATE = '''\
 # grace   = "1m"                  # how long after the due time a missing run counts as late (default: see README)
 # cwd     = "."                   # working directory, relative to the repo (default: the repo)
 # env     = {{ RUST_LOG = "info" }}  # extra environment; HOME, PATH, CLAUDE_*, ANTHROPIC_* and such are refused
-# precheck = "test -n \\"$(git log --since=\\"$VIGIL_LAST_RAN\\" -- src)\\""  # the run goes ahead only if this exits 0
+# precheck = "test -n \\"$(git log --since=\\"$VIGIL_LAST_RAN\\" -- src)\\""  # the run goes ahead only if this exits 0;
+#                                 # a precheck like this one needs shell = true (it also applies to run)
 # overlap = false                 # a run that finds the previous one still going is skipped (default)
 # run_at_load = false             # also run when the agent is loaded
 # restart_delay = "10s"           # keepalive jobs: launchd's minimum time between restarts
@@ -44,7 +45,7 @@ TEMPLATE = '''\
 #                                 # folder must be trusted by it: run `claude` there once under that profile
 # model      = "sonnet"
 # permission = "acceptEdits"      # required: acceptEdits, auto, plan, manual, dontAsk; bypassPermissions only
-#                                 # for projects the local config lists in bypass_projects
+#                                 # for repos whose folder the local config lists in bypass_roots
 # at         = "07:30"
 # timeout    = "90m"              # default 2h
 # host       = "mac"

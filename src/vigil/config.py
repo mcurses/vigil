@@ -2,7 +2,7 @@
 
     usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile>/usage/last-usage.json
     no_channel_profiles = ["*team*"]                         # profiles (fnmatch) whose agent jobs get no AXOS channel
-    bypass_projects     = ["sandbox"]                        # projects whose agent jobs may say bypassPermissions
+    bypass_roots        = ["~/code/sandbox"]                 # repos whose agent jobs may say bypassPermissions
 
 Everything here is optional; without the file vigil reads no usage, gives every agent job the channel, and refuses
 bypassPermissions everywhere.
@@ -16,7 +16,8 @@ import shlex
 import tomllib
 from pathlib import Path
 
-_KNOWN = {"usage_command", "no_channel_profiles", "bypass_projects"}
+_KNOWN = {"usage_command", "no_channel_profiles", "bypass_roots", "bypass_projects"}
+_RETIRED = {"bypass_projects": "it is no longer read: consent goes by the repo's folder, list it in bypass_roots"}
 
 
 class ConfigError(ValueError):
@@ -61,7 +62,18 @@ def channel_allowed(profile: str) -> bool:
     return not any(fnmatch.fnmatch(profile, pat) for pat in patterns)
 
 
-def bypass_allowed(project: str) -> bool:
-    """Whether this machine lets the project's agent jobs run with bypassPermissions: a job file is a repo commit,
-    and a commit must not become actions as the user without a prompt unless the user said so here, by name."""
-    return project in [str(p) for p in load().get("bypass_projects") or []]
+def retired_settings() -> list[str]:
+    """Settings in the file that vigil no longer reads, each with what replaces it; apply and diff say so."""
+    return [f"{k}: {why}" for k, why in _RETIRED.items() if k in load()]
+
+
+def _real(p) -> str:
+    return os.path.realpath(os.path.expanduser(str(p)))
+
+
+def bypass_allowed(root) -> bool:
+    """Whether this machine lets the agent jobs of the repo at root run with bypassPermissions: a job file is a
+    repo commit, and a commit must not become actions as the user without a prompt unless the user said so here.
+    Consent goes by the folder, which the machine knows, not by the name a repo gives itself."""
+    want = _real(root)
+    return any(_real(p) == want for p in load().get("bypass_roots") or [])

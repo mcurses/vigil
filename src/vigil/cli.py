@@ -36,7 +36,15 @@ def _resolve_spec(ref: str, file: str | None) -> dict:
     return spec
 
 
+def _retired_settings() -> None:
+    from vigil import config
+
+    for line in config.retired_settings():
+        print(f"vigil: {config.path()}: {line}", file=sys.stderr)
+
+
 def cmd_diff(args) -> int:
+    _retired_settings()
     plan = applymod.plan(_project(args), force=args.force)
     _print_plan(plan, verbose=True)
     if plan.conflicts:
@@ -58,6 +66,7 @@ def cmd_init(args) -> int:
 
 
 def cmd_apply(args) -> int:
+    _retired_settings()
     project = _project(args)
     plan = applymod.plan(project, force=args.force)
     if plan.conflicts:
@@ -73,6 +82,9 @@ def cmd_apply(args) -> int:
         print(line)
     if not done:
         print(f"{project.name}: up to date")
+    tightened = applymod.tighten_plists()
+    if tightened:
+        print(f"made {tightened} installed plist(s) private (0600); vigil before 0.4.0 wrote them readable by everyone")
     return 0
 
 
@@ -451,8 +463,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--profile", "--account", dest="profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
     p.add_argument("--model")
     p.add_argument("--permission", default="acceptEdits",
-                   help="permission mode (default acceptEdits; bypassPermissions needs the project in the local "
-                        "config's bypass_projects)")
+                   help="permission mode (default acceptEdits; bypassPermissions needs this repo's folder in the local "
+                        "config's bypass_roots)")
     p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
     p.add_argument("--bell", action="store_true", help="let an AXOS message wake the lingering session")
     p.add_argument("--timeout", help="e.g. 90m")

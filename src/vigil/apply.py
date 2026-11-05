@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import stat
 import sys
 from dataclasses import dataclass, field
 
@@ -34,7 +35,16 @@ class Plan:
 def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
-    return {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "done_at")}
+    return {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at")}
+
+
+def changed_fields(old_spec: dict | None, spec: dict) -> str:
+    """The spec fields a commit changes, old -> new, for every action that writes a spec: a schedule change must not
+    hide a new command, shell, permission, cwd, env or precheck behind "launchd agent changes"."""
+    old = _comparable(old_spec) or {}
+    new = _comparable(spec) or {}
+    changed = sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+    return "; ".join(f"{k}: {describe(old, k)} -> {describe(spec, k)}" for k in changed)
 
 
 def plan(project: Project, force: bool = False) -> Plan:
@@ -96,19 +106,30 @@ def plan(project: Project, force: bool = False) -> Plan:
             c.spec, c.new_plist = spec, new
             p.changes.append(c)
             continue
+        launcher = launchd.launcher_path(job.project, job.name)
+        launcher_recorded = (old_spec or {}).get("launcher_sha")
+        launcher_edited = (launcher_recorded and launcher.exists()
+                           and launchd.sha(launcher.read_bytes()) != launcher_recorded)
+        if launcher_edited and not force:
+            # the plist only names the launcher; whoever rewrites the launcher changes what every fire runs
+            p.changes.append(Change("conflict", job.project, job.name, job.label,
+                                    f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it"))
+            continue
+        changed = changed_fields(old_spec, spec) if old_spec else ""
+        also = f"; changed {changed}" if changed else ""
         if existing is None:
             c = Change("add", job.project, job.name, job.label, spec_summary(spec))
         elif existing != new:
-            c = Change("update", job.project, job.name, job.label, "launchd agent changes")
+            c = Change("update", job.project, job.name, job.label, "launchd agent changes" + also)
             c.plist_diff = _diff(existing, new, path)
-        elif not launchd.launcher_path(job.project, job.name).exists():
-            c = Change("update", job.project, job.name, job.label, "its launcher is missing; will write it and reload")
+        elif launcher_edited:
+            c = Change("update", job.project, job.name, job.label, "its launcher was edited by hand; rewriting it" + also)
+        elif not launcher.exists():
+            c = Change("update", job.project, job.name, job.label, "its launcher is missing; will write it and reload" + also)
         elif job.label not in loaded:
-            c = Change("update", job.project, job.name, job.label, "installed but not loaded; will load")
-        elif _comparable(old_spec) != _comparable(spec):
-            changed = sorted(k for k in spec if (old_spec or {}).get(k) != spec[k])
-            c = Change("settings", job.project, job.name, job.label,
-                       "changed " + "; ".join(f"{k}: {describe(old_spec or {}, k)} -> {describe(spec, k)}" for k in changed))
+            c = Change("update", job.project, job.name, job.label, "installed but not loaded; will load" + also)
+        elif changed:
+            c = Change("settings", job.project, job.name, job.label, "changed " + changed)
         else:
             c = Change("unchanged", job.project, job.name, job.label)
         c.spec, c.new_plist = spec, new
@@ -132,8 +153,13 @@ def plan(project: Project, force: bool = False) -> Plan:
     return p
 
 
+def _launcher_sha(spec: dict) -> str:
+    return launchd.sha(launchd.launcher_script(spec).encode())
+
+
 def install(spec: dict, plist: bytes | None = None) -> None:
-    """Write a job's launcher, plist and spec, and load the agent."""
+    """Write a job's launcher, plist and spec, and load the agent. The sha of both the plist and the launcher is
+    recorded: a later diff treats a hand edit of either as a conflict."""
     path = launchd.plist_path(spec["label"])
     path.parent.mkdir(parents=True, exist_ok=True)
     jdir = state.ensure_dir(state.job_dir(spec["project"], spec["job"]))
@@ -143,8 +169,27 @@ def install(spec: dict, plist: bytes | None = None) -> None:
     plist = plist if plist is not None else launchd.render(spec)
     path.write_bytes(plist)
     path.chmod(0o600)  # it names the project's folder and command; launchd reads it as this user
-    state.write_spec(dict(spec, installed_sha=launchd.sha(plist), applied_at=state.iso(state.now())))
+    state.write_spec(dict(spec, installed_sha=launchd.sha(plist), launcher_sha=_launcher_sha(spec),
+                          applied_at=state.iso(state.now())))
     launchd.load(spec["label"], path)
+
+
+def tighten_plists() -> int:
+    """Make every installed plist private (0600): vigil before 0.4.0 wrote them world-readable, and they name the
+    project's folder and command. Returns how many were changed."""
+    n = 0
+    for spec in state.installed_specs():
+        if not spec.get("label"):
+            continue
+        path = launchd.plist_path(spec["label"])
+        try:
+            mode = stat.S_IMODE(path.stat().st_mode)
+        except OSError:
+            continue
+        if mode & 0o077:
+            path.chmod(0o600)
+            n += 1
+    return n
 
 
 def execute(p: Plan) -> list[str]:
@@ -156,9 +201,22 @@ def execute(p: Plan) -> list[str]:
         elif c.action == "settings":
             launchd.write_launcher(c.spec)
             old = state.read_spec(c.project, c.job) or {}
-            spec = dict(c.spec, installed_sha=old.get("installed_sha"), applied_at=old.get("applied_at") or state.iso(state.now()))
+            spec = dict(c.spec, installed_sha=old.get("installed_sha"), launcher_sha=_launcher_sha(c.spec),
+                        applied_at=old.get("applied_at") or state.iso(state.now()))
             state.write_spec(spec)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
+        elif c.action == "unchanged":
+            # the launcher is rewritten on every apply (it is deterministic and the write is atomic) and its sha
+            # recorded, so an install from before 0.4.1 gets the hand-edit check too
+            old = state.read_spec(c.project, c.job) or {}
+            launcher = launchd.launcher_path(c.project, c.job)
+            text = launchd.launcher_script(c.spec)
+            differed = launcher.exists() and launcher.read_text() != text
+            if differed or not launcher.exists() or old.get("launcher_sha") != _launcher_sha(c.spec):
+                launchd.write_launcher(c.spec)
+                state.write_spec(dict(old, launcher_sha=_launcher_sha(c.spec)))
+                if differed:
+                    done.append(f"{'launcher':9} {c.project}/{c.job}  rewritten: it differed from what vigil writes")
         elif c.action == "remove":
             launchd.unload(c.label)
             for path in (launchd.plist_path(c.label), launchd.launcher_path(c.project, c.job)):
@@ -175,7 +233,8 @@ def spec_summary(spec: dict) -> str:
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
     else:
-        parts.append("agent " + ", ".join(describe(spec, "agent").split(", ")))
+        parts.append("agent " + describe(spec, "agent"))
+        parts.append(f"why {spec.get('why', '')!r}")  # it goes into the session's prompt verbatim
     if spec.get("cwd") and spec["cwd"] != spec.get("root"):
         parts.append(f"in {spec['cwd']}")
     if spec.get("precheck"):
@@ -197,7 +256,7 @@ def describe(spec: dict, key: str) -> str:
     if key in ("run", "precheck"):
         if not v:
             return "-"
-        if spec.get("shell") and key == "run":
+        if spec.get("shell") and len(v) == 3 and v[:2] == ["/bin/sh", "-c"]:
             return f"SHELL {v[-1]!r}"
         return shlex.join(v)
     if key == "env":
@@ -219,6 +278,9 @@ def describe(spec: dict, key: str) -> str:
                 out.append(f"{k} {a[k]}")
         if a.get("bell"):
             out.append("bell")
+        from vigil.agent import wants_channel
+
+        out.append("AXOS channel" if wants_channel(a.get("account", "default"), a) else "no AXOS channel")
         return ", ".join(out)
     if key == "shell":
         return "SHELL" if v else "no shell"

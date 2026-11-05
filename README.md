@@ -76,6 +76,7 @@ why       = "keeps the bridge to the app running"
 
 | Field | |
 |---|---|
+| `[job.<name>]` | lowercase letters, digits, `-` and `_`: launchd tells `Feed` from `feed`, the file system does not, and a case rename would leave an agent loaded that vigil no longer sees |
 | `kind` | `script` or `agent` (see Agent jobs) |
 | one schedule | `every` (a duration), `at` (`HH:MM`, or a list of them), `calendar` (a table, or a list of tables, with `minute`, `hour`, `day`, `weekday` 0–7 where 0 and 7 are Sunday, and `month`), or `keepalive = true` |
 | `once` | `true` with `at = "YYYY-MM-DD HH:MM"` (local time): a one-off, see below |
@@ -86,7 +87,7 @@ why       = "keeps the bridge to the app running"
 | `grace` | how long after the due time a missing run counts as late. Default for `every` jobs: the timeout plus the larger of 60 s and a tenth of the interval. Default for calendar jobs: the timeout plus 5 min. |
 | `overlap` | `false` (the default): a run that finds the previous run still going is skipped and counted |
 | `env` | a table of extra environment variables. Each run also gets `VIGIL_PROJECT`, `VIGIL_JOB` and `VIGIL_TRIGGER`. For an agent job they reach the precheck only, not the Claude session (Claude Code hands a background session its daemon's environment, see `docs/claude-background-sessions.md`); the session learns its job from the prompt. A job file may not set what picks the profile, the program or Claude's endpoint: `HOME`, `PATH`, `CLAUDE_CONFIG_DIR`, `ANTHROPIC_*`, `CLAUDE_*`, `DYLD_*`, `VIGIL_*` and a few more are refused. |
-| `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (`1970-01-01T00:00:00+00:00` before the first, together with `VIGIL_FIRST_RUN=1`), so "only when something changed" is a one-liner, e.g. `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"`. A manual `vigil run` skips the precheck. Not for keepalive jobs. |
+| `precheck` | A command (string or list, like `run`; with `shell = true` it goes through `/bin/sh -c` as `run` does, and an agent job may say `shell = true` for its precheck alone) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (`1970-01-01T00:00:00+00:00` before the first, together with `VIGIL_FIRST_RUN=1`), so "only when something changed" is a one-liner, e.g. `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"` with `shell = true` (a string with `$(...)`, a pipe, `&&`, `;` or `$VAR` is refused without it: as one literal argument such a test would always pass). A manual `vigil run` skips the precheck. Not for keepalive jobs. |
 | `run_at_load` | also run when the agent is loaded |
 | `restart_delay` | for keepalive jobs: launchd's minimum time between restarts (default 10 s) |
 
@@ -153,7 +154,7 @@ log ends with the session's last reply.
 |---|---|
 | `brief` or `prompt` | One is required. `brief` is a path inside the repo. |
 | `profile` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. (`account` is the older name of this field and still works.) |
-| `model`, `permission` | Passed through. `permission` is required (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`); `bypassPermissions` is refused unless the local config lists the project in `bypass_projects`, because a job file is a repo commit and a commit must not act as you without a prompt. |
+| `model`, `permission` | Passed through. `permission` is required (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`); `bypassPermissions` is refused unless the local config lists the repo's folder in `bypass_roots`, because a job file is a repo commit and a commit must not act as you without a prompt; consent goes by the folder the machine knows, not by the name a repo gives itself. `model` may not start with a dash. |
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. It is a request to the session, not an identity vigil enforces: AXOS records who claimed what. The run record and heartbeat hold the role the session was asked for. Without the AXOS plugin in the profile the session is told nothing about roles, questions or an inbox (the run log says so). |
 | `channel` | The AXOS channel, so the session wakes on mail. Default: on, except on profiles that `no_channel_profiles` in the local config excludes (an account whose admin hasn't allowed channels, say). |
 | `when_done` | `stop` (the default) or `keep`: leave the session running after its turn |
@@ -219,7 +220,7 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 |---|---|
 | `vigil init [--print]` | writes an annotated `vigil/jobs.toml` to start from, or prints it |
 | `vigil diff` | what `apply` would change, with the plist diff. A line gets a WARNING when a relative `run` names a file that doesn't exist, or when an agent job's profile hasn't trusted the folder (run `claude` there once under it). |
-| `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. Each line says what will run: the command (marked when it goes through a shell), env keys, and for agent jobs the profile and permission mode. It refuses, unless you pass `--force`: a plist that was edited by hand or that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
+| `vigil apply [--force]` | installs, updates and loads this project's agents, and removes agents whose job left the file. Each line says what will run: the command (marked when it goes through a shell), env keys, and for agent jobs the profile, permission mode, whether the session takes the AXOS channel, and the `why` (it goes into the prompt). An update lists every field that changes, so a new command cannot ride unseen on a schedule change. It refuses, unless you pass `--force`: a plist or a launcher that was edited by hand, or a plist that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
 | `vigil once "YYYY-MM-DD HH:MM" …` | adds a one-off job to the job file and applies it (see One-off jobs) |
 | `vigil status [--json] [--project P] [-v]` | every job installed on this machine, with a legend of the states shown; `-v` adds why, session, profile, attach command and last log. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
@@ -259,12 +260,12 @@ it is optional:
 ```toml
 usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile dir>/usage/last-usage.json
 no_channel_profiles = ["*team*"]                         # profiles (fnmatch) whose agent jobs get no AXOS channel
-bypass_projects     = ["sandbox"]                        # projects whose agent jobs may say bypassPermissions
+bypass_roots        = ["~/code/sandbox"]                 # repos (by folder) whose agent jobs may say bypassPermissions
 ```
 
 ## Where things live
 
-- `~/Library/LaunchAgents/vigil.<project>.<job>.plist`: the launchd agent, mode 0600 (it names the folder and the command). It starts the job's launcher, `vigil-<project>-<job>` in the state directory, which runs the wrapper; both go when the job is removed.
+- `~/Library/LaunchAgents/vigil.<project>.<job>.plist`: the launchd agent, mode 0600 (it names the folder and the command). It starts the job's launcher, `vigil-<project>-<job>` in the state directory, which runs the wrapper. apply writes both and records their shas, so a hand edit of either is a conflict at the next diff; both go when the job is removed. An apply also makes plists from before 0.4.0 private.
 - `~/.local/state/vigil/<project>/<job>/` holds:
   - `spec.json`: what apply installed;
   - `heartbeat.json`;

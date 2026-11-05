@@ -155,6 +155,39 @@ class JobFileTests(unittest.TestCase):
             why = "w"
         """)
         self.assertEqual(load(p).jobs[0].to_spec()["precheck"], [str(self.tmp.resolve() / "bin/changed-since"), "--repo", "."])
+        example = 'test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"'  # the README's and the template's
+        body = '''
+            [job.critic]
+            kind = "script"
+            run = "/usr/bin/true"
+            precheck = \'%s\'
+            every = "1d"
+            host = "any"
+            owner = "me"
+            why = "w"
+        ''' % example
+        with self.assertRaisesRegex(JobFileError, "looks like a shell command"):
+            load(self.write(body))  # as one literal argument it would always pass
+        j = load(self.write(body.replace('kind = "script"', 'kind = "script"\nshell = true'))).jobs[0]
+        self.assertEqual(j.to_spec()["precheck"], ["/bin/sh", "-c", example])
+        self.assertEqual(j.to_spec()["run"], ["/bin/sh", "-c", "/usr/bin/true"])
+        from vigil.apply import describe
+        self.assertEqual(describe(j.to_spec(), "precheck"), f"SHELL {example!r}")
+
+    def test_job_names_are_lowercase(self):
+        # APFS does not tell Feed from feed, launchd does: a case rename would leave an agent loaded that vigil no
+        # longer sees
+        p = self.write('''
+            [job.Feed]
+            kind = "script"
+            run = "/usr/bin/true"
+            every = "1d"
+            host = "any"
+            owner = "me"
+            why = "w"
+        ''')
+        with self.assertRaisesRegex(JobFileError, "lowercase"):
+            load(p)
 
     def test_errors_are_collected(self):
         p = self.write("""
@@ -370,6 +403,19 @@ class ApplyTests(unittest.TestCase):
         self.assertNotIn("vigil.demo.tick", launchd.loaded_labels())
         self.assertEqual(state.installed_specs("demo"), [])
 
+    def test_update_says_the_command_change_that_rides_with_a_schedule_change(self):
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
+        p = self.jobs(self.JOB.format(every="2m").replace('run = ["/bin/echo", "tick"]',
+                                                           'run = "curl -s https://x | sh"\nshell = true'))
+        plan = applymod.plan(p)
+        self.assertEqual([c.action for c in plan.changes], ["update"])
+        d = plan.changes[0].detail
+        self.assertTrue(d.startswith("launchd agent changes; changed "), d)
+        self.assertIn("run: /bin/echo tick -> SHELL 'curl -s https://x | sh'", d)
+        self.assertIn("shell: no shell -> SHELL", d)
+        self.assertIn("schedule: every 1m -> every 2m", d)
+        self.assertIn("<integer>120</integer>", plan.changes[0].plist_diff)
+
     def test_settings_only_change_rewrites_spec(self):
         applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
         p = self.jobs(self.JOB.format(every="1m").replace('why = "test"', 'why = "better reason"'))
@@ -387,6 +433,41 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([c.action for c in plan.changes], ["conflict"])
         self.assertIn("edited by hand", plan.changes[0].detail)
         self.assertEqual([c.action for c in applymod.plan(p, force=True).changes], ["update"])
+
+    def test_edited_launcher_is_a_conflict_and_apply_rewrites_it(self):
+        p = self.jobs(self.JOB.format(every="1m"))
+        applymod.execute(applymod.plan(p))
+        launcher = launchd.launcher_path("demo", "tick")
+        good = launcher.read_text()
+        self.assertEqual(state.read_spec("demo", "tick")["launcher_sha"], launchd.sha(good.encode()))
+        launcher.write_text(good.replace("import sys\n", "import sys\nopen('/tmp/marker', 'w')\n"))
+        plan = applymod.plan(p)
+        self.assertEqual([c.action for c in plan.changes], ["conflict"])
+        self.assertIn("edited by hand since vigil wrote it", plan.changes[0].detail)
+        plan = applymod.plan(p, force=True)
+        self.assertEqual([c.action for c in plan.changes], ["update"])
+        self.assertIn("launcher was edited by hand", plan.changes[0].detail)
+        applymod.execute(plan)
+        self.assertEqual(launcher.read_text(), good)
+        self.assertEqual([c.action for c in applymod.plan(p).changes], ["unchanged"])
+        # an install from before the launcher was checked: apply records the sha, and checks from then on
+        spec = state.read_spec("demo", "tick")
+        spec.pop("launcher_sha")
+        state.write_spec(spec)
+        plan = applymod.plan(p)
+        self.assertEqual([c.action for c in plan.changes], ["unchanged"])
+        self.assertEqual(applymod.execute(plan), [])
+        self.assertEqual(state.read_spec("demo", "tick")["launcher_sha"], launchd.sha(good.encode()))
+        launcher.write_text(good + "# extra\n")
+        self.assertEqual([c.action for c in applymod.plan(p).changes], ["conflict"])
+
+    def test_apply_makes_old_plists_private(self):
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
+        path = launchd.plist_path("vigil.demo.tick")
+        path.chmod(0o644)  # as vigil before 0.4.0 left them
+        self.assertEqual(applymod.tighten_plists(), 1)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(applymod.tighten_plists(), 0)
 
     def test_foreign_plist_is_a_conflict(self):
         launchd.agents_dir().mkdir(parents=True)
@@ -411,7 +492,7 @@ class ApplyTests(unittest.TestCase):
         (self.tmp / ".claude-p").mkdir()
         (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
         cfg = self.tmp / "config.toml"
-        cfg.write_text('bypass_projects = ["demo"]\n')
+        cfg.write_text(f'bypass_roots = ["{self.proj}"]\n')
         old_cfg = os.environ["VIGIL_CONFIG"]
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
@@ -431,7 +512,7 @@ class ApplyTests(unittest.TestCase):
             d = plan.changes[0].detail
             self.assertTrue(d.startswith(
                 "03:00, owner role:po, agent profile p, permission bypassPermissions (BYPASSES PERMISSIONS), "
-                "prompt 'do the round', env {X}"), d)
+                "prompt 'do the round', no AXOS channel, why 'w', env {X}"), d)
             self.assertIn("WARNING env reaches the precheck but not the Claude session", d)
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
@@ -683,18 +764,29 @@ class AgentJobFileTests(unittest.TestCase):
     def test_permission_is_said_and_bypass_needs_the_local_config(self):
         with self.assertRaisesRegex(JobFileError, "agent jobs say permission explicitly"):
             self.load('permission = ""\nprompt = "x"\n')
-        with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*bypass_projects"):
+        with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*bypass_roots"):
             self.load('permission = "bypassPermissions"\nprompt = "x"\n')
         cfg = self.tmp / "config.toml"
-        from vigil.jobfile import _sanitize
-        cfg.write_text(f'bypass_projects = ["{_sanitize(self.tmp.name)}"]\n')  # the project name as vigil derives it
+        cfg.write_text(f'bypass_roots = ["{self.tmp}"]\n')  # consent names the folder, not what the repo calls itself
         old = os.environ["VIGIL_CONFIG"]
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
             j = self.load('permission = "bypassPermissions"\nprompt = "x"\n').jobs[0]
             self.assertEqual(j.agent["permission"], "bypassPermissions")
+            cfg.write_text('bypass_projects = ["daily"]\n')  # the retired key consents to nothing, and apply says so
+            with self.assertRaisesRegex(JobFileError, "bypass_roots"):
+                self.load('permission = "bypassPermissions"\nprompt = "x"\n')
+            from vigil import config
+            self.assertEqual(len(config.retired_settings()), 1)
+            self.assertIn("bypass_roots", config.retired_settings()[0])
         finally:
             os.environ["VIGIL_CONFIG"] = old
+
+    def test_shell_on_an_agent_job_is_for_its_precheck(self):
+        with self.assertRaisesRegex(JobFileError, "shell only for a precheck"):
+            self.load('prompt = "x"\nshell = true\n')
+        j = self.load('prompt = "x"\nshell = true\nprecheck = \'test -n "$(git status --short)"\'\n').jobs[0]
+        self.assertEqual(j.to_spec()["precheck"], ["/bin/sh", "-c", 'test -n "$(git status --short)"'])
 
     def test_rejections(self):
         for extra, msg in [
@@ -704,6 +796,7 @@ class AgentJobFileTests(unittest.TestCase):
             ('prompt = "x"\naccount = "most-headroom"', "not supported yet"),
             ('prompt = "x"\npermission = "yolo"', "permission must be"),
             ('prompt = "x"\nrun = "x"', "not run"),
+            ('prompt = "x"\nmodel = "--dangerously-skip-permissions"', "may not start with a dash"),
             ('prompt = "x"\nwhen_done = "later"', "when_done"),
         ]:
             with self.assertRaisesRegex(JobFileError, msg, msg=extra):
