@@ -48,6 +48,15 @@ def _kill_group(pgid: int, sig: int) -> None:
         pass
 
 
+def _leads_group(pid: int) -> bool:
+    """Does this pid still lead its own process group? The wrapper starts every script in a new session, so a reused
+    pid of an unrelated process (one that is not a group leader) is left alone."""
+    try:
+        return os.getpgid(pid) == pid
+    except ProcessLookupError:
+        return False
+
+
 def _terminate(proc: subprocess.Popen) -> None:
     _kill_group(proc.pid, signal.SIGTERM)
     try:
@@ -167,13 +176,8 @@ def _reap_orphan(spec: dict) -> None:
         return
     if wpid and wpid != os.getpid() and _same_process(wpid, hb.get("wrapper_start")):
         return  # that wrapper is alive; the lock would have told, but be safe
-    if not _same_process(pid, hb.get("pid_start")):
+    if not _same_process(pid, hb.get("pid_start")) or not _leads_group(pid):
         return  # gone, or the pid belongs to something else by now
-    try:
-        if os.getpgid(pid) != pid:
-            return
-    except ProcessLookupError:
-        return
     _kill_group(pid, signal.SIGTERM)
     for _ in range(int(KILL_GRACE_S / 0.2)):
         if not _alive(pid):
@@ -468,7 +472,7 @@ def _stop_wrapper(spec: dict) -> str:
     if hb.get("state") != "running" or not wpid:
         return "not running"
     if not _same_process(wpid, hb.get("wrapper_start")):
-        if _same_process(pid, hb.get("pid_start")):
+        if _same_process(pid, hb.get("pid_start")) and _leads_group(pid):
             _kill_group(pid, signal.SIGTERM)
             return f"wrapper gone; sent SIGTERM to process group {pid}"
         return "not running (stale heartbeat)"
