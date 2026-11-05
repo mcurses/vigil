@@ -66,13 +66,17 @@ def split_board_id(board_id: str) -> tuple[str, str]:
     return "/".join(parts[:2]), parts[2]
 
 
-def render_definition(board_id: str, every_s: int) -> dict:
+def render_definition(board_id: str, every_s: int, ask_to: str | None = None) -> dict:
     """The shipped definition with this Mac's project and board, and a ttl of twice the feed interval plus a minute:
-    a stale widget then means the feed really stopped."""
+    a stale widget then means the feed really stopped. With an ask_to (an AXOS role or session) the board takes typed
+    questions, which vinea sends to that address, and gets an Answers tab for the replies."""
     d = json.loads(DEFINITION.read_text())
     d["project"], d["board"] = split_board_id(board_id)
     for w in d["widgets"]:
         w["ttl_s"] = 2 * every_s + 60
+    if ask_to:
+        d["ask_to"] = ask_to
+        d["sections"].append({"id": "answers", "title": "Answers"})
     return d
 
 
@@ -95,11 +99,11 @@ def feed_spec(board_id: str, every_s: int) -> dict:
     }
 
 
-def connect(board_id: str, every_s: int = DEFAULT_EVERY_S) -> list[str]:
+def connect(board_id: str, every_s: int = DEFAULT_EVERY_S, ask_to: str | None = None) -> list[str]:
     from vigil import apply as applymod
 
     vinea_bin()
-    d = render_definition(board_id, every_s)
+    d = render_definition(board_id, every_s, ask_to)
     path = definition_path()
     state.ensure_dir(path.parent)
     path.write_text(json.dumps(d, indent=2) + "\n")
@@ -108,6 +112,8 @@ def connect(board_id: str, every_s: int = DEFAULT_EVERY_S) -> list[str]:
     spec = feed_spec(board_id, every_s)
     applymod.install(spec)
     lines.append(f"installed {PROJECT}/{JOB}: every {format_duration(every_s)}, feeds {board_id}")
+    if ask_to:
+        lines.append(f"questions typed on the board go to {ask_to}, which answers on the board's Answers tab")
     return lines
 
 

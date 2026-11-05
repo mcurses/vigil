@@ -291,7 +291,7 @@ def cmd_board(args) -> int:
         board_id = args.board or board.default_board_id()
         from vigil.schedule import parse_duration
 
-        for line in board.connect(board_id, parse_duration(args.every)):
+        for line in board.connect(board_id, parse_duration(args.every), args.ask_to):
             print(line)
         return 0
     if args.board_cmd == "disconnect":
@@ -467,6 +467,8 @@ def main(argv: list[str] | None = None) -> int:
     bp = bsub.add_parser("connect", help="apply the board to vinea and install the feed job (a launch agent)")
     bp.add_argument("--board", help="board id <owner>/<project>/<board>; default <user>/<host>/vigil")
     bp.add_argument("--every", default="5m", help="feed interval (default 5m)")
+    bp.add_argument("--ask-to", help="who answers questions typed on the board: an AXOS address such as "
+                    "role:<owner>/vigil/maintainer (default: the board takes no questions)")
     bsub.add_parser("disconnect", help="remove the feed job; the board stays in vinea")
     bp = bsub.add_parser("feed", help="push this Mac's jobs and costs to the board once")
     bp.add_argument("--board", help="board id (default: the connected one)")

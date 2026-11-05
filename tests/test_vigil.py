@@ -686,7 +686,8 @@ class AgentJobFileTests(unittest.TestCase):
         with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*bypass_projects"):
             self.load('permission = "bypassPermissions"\nprompt = "x"\n')
         cfg = self.tmp / "config.toml"
-        cfg.write_text(f'bypass_projects = ["{self.tmp.name}"]\n')
+        from vigil.jobfile import _sanitize
+        cfg.write_text(f'bypass_projects = ["{_sanitize(self.tmp.name)}"]\n')  # the project name as vigil derives it
         old = os.environ["VIGIL_CONFIG"]
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
@@ -817,12 +818,16 @@ class BoardTests(unittest.TestCase):
         runner.run_job(spec, "manual")
         (self.tmp / "loaded.json").write_text(json.dumps(["vigil.demo.j"]))  # launchd has it
 
-        self.assertEqual(main(["board", "connect", "--board", "max/mac/vigil", "--every", "2m"]), 0)
+        self.assertEqual(main(["board", "connect", "--board", "max/mac/vigil", "--every", "2m",
+                               "--ask-to", "role:max/vigil/maintainer"]), 0)
         apply_call = self.calls()[0]
         self.assertEqual(apply_call["argv"][0], "apply")
         d = json.loads(Path(apply_call["argv"][1]).read_text())
         self.assertEqual((d["project"], d["board"]), ("max/mac", "vigil"))
         self.assertTrue(all(w["ttl_s"] == 300 for w in d["widgets"]))  # twice the interval plus a minute
+        self.assertEqual(d["ask_to"], "role:max/vigil/maintainer")
+        self.assertEqual(d["sections"][-1]["id"], "answers")  # the replies' tab
+        self.assertNotIn("ask_to", board.render_definition("max/mac/vigil", 120))  # no address: no questions, no tab
         fs = state.read_spec("vigil", "board-feed")
         self.assertTrue(fs["builtin"])
         self.assertEqual(fs["board"], "max/mac/vigil")

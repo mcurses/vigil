@@ -200,6 +200,7 @@ to any repo, so its id names the machine: `<owner>/<machine>/vigil`.
 
 ```sh
 vigil board connect --board max/mac/vigil     # default id: <user>/<host>/vigil; --every 5m
+vigil board connect --ask-to role:max/vigil/maintainer   # the board takes typed questions; that AXOS address answers on its Answers tab
 vigil board                                   # connected? which board, last feed, and how to open it
 vigil board feed                              # push once, by hand
 vigil board disconnect                        # remove the feed job; the board stays in vinea
