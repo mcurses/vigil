@@ -168,14 +168,20 @@ def _reap_orphan(spec: dict) -> None:
     Only the pid this job's heartbeat recorded is touched, and only while it still leads its own process group
     (the wrapper starts every script in a new session), so a reused pid of an unrelated process is left alone.
     """
-    if spec["kind"] != "script":
-        return
     hb = state.read_heartbeat(spec["project"], spec["job"])
     pid, wpid = hb.get("pid"), hb.get("wrapper_pid")
-    if hb.get("state") != "running" or not pid:
+    if hb.get("state") != "running":
         return
     if wpid and wpid != os.getpid() and _same_process(wpid, hb.get("wrapper_start")):
         return  # that wrapper is alive; the lock would have told, but be safe
+    if spec["kind"] == "agent":
+        what = _stop_agent_leftovers(spec, hb)
+        if what:
+            state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
+                                   bell_pid=None, last_error=f"wrapper had died; {what}")
+        return
+    if not pid:
+        return
     if not _same_process(pid, hb.get("pid_start")) or not _leads_group(pid):
         return  # gone, or the pid belongs to something else by now
     _kill_group(pid, signal.SIGTERM)
@@ -476,12 +482,41 @@ def stop_job(spec: dict) -> str:
     return _stop_wrapper(spec)
 
 
+def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
+    """A dead agent wrapper leaves its Claude session (and its bell) running until something stops them: stop the
+    session this job's heartbeat recorded, under the job's profile, and the bell while its pid still leads a group.
+    Returns what was done, or None when there was nothing recorded."""
+    from vigil import agent
+
+    done = []
+    session = hb.get("session_id")
+    if session:
+        try:
+            env = agent.profile_env(spec["agent"].get("account", "default"), _session_env())
+            agent.stop_session(session, env)
+            done.append(f"stopped its session {session}")
+        except (agent.AgentError, OSError, subprocess.SubprocessError) as e:
+            done.append(f"could not stop its session {session}: {e}")
+    bell = hb.get("bell_pid")
+    if bell and _same_process(bell, hb.get("bell_start")) and _leads_group(bell):
+        _kill_group(bell, signal.SIGTERM)
+        done.append(f"stopped its bell (pid {bell})")
+    return " and ".join(done) if done else None
+
+
 def _stop_wrapper(spec: dict) -> str:
     hb = state.read_heartbeat(spec["project"], spec["job"])
     wpid, pid = hb.get("wrapper_pid"), hb.get("pid")
     if hb.get("state") != "running" or not wpid:
         return "not running"
     if not _same_process(wpid, hb.get("wrapper_start")):
+        if spec["kind"] == "agent":
+            what = _stop_agent_leftovers(spec, hb)
+            if what:
+                state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
+                                       bell_pid=None, last_error=f"wrapper had died; {what}")
+                return f"wrapper gone; {what}"
+            return "not running (stale heartbeat)"
         if _same_process(pid, hb.get("pid_start")) and _leads_group(pid):
             _kill_group(pid, signal.SIGTERM)
             return f"wrapper gone; sent SIGTERM to process group {pid}"

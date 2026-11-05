@@ -426,6 +426,11 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 state.update_heartbeat(project, job, session_uuid=item["sessionId"], transcript=str(tp))
                 if spec["agent"].get("bell") and linger > 0:
                     info["bell"] = start_bell(spec, item["sessionId"], env, log)
+                    if info["bell"] is not None:
+                        from vigil.runner import _proc_start
+
+                        state.update_heartbeat(project, job, bell_pid=info["bell"].pid,
+                                               bell_start=_proc_start(info["bell"].pid))
             if st != last_state:
                 log.write(f"# {state.iso(state.now())} session {st}\n")
                 log.flush()

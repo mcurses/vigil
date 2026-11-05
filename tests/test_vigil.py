@@ -1646,6 +1646,33 @@ time.sleep(60)
         since = state.now() - dt.timedelta(hours=1)
         self.assertEqual(cost.summarize(cost.read_runs(since), since, state.now())["jobs"][0]["work_s"], hb["last_work_s"])
 
+    def test_a_dead_wrapper_leaves_no_session_or_bell_behind(self):
+        # the heartbeat of a run whose wrapper died: a pid that is not the wrapper any more, a session and a bell
+        bell = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        try:
+            state.write_spec(self.spec())
+            state.update_heartbeat("demo", "daily", state="running", wrapper_pid=os.getpid(),
+                                   wrapper_start="Mon Jan  1 00:00:00 2001", session_id="dead0000",
+                                   bell_pid=bell.pid, bell_start=runner._proc_start(bell.pid))
+            self.assertEqual(runner.stop_job(self.spec()),
+                             f"wrapper gone; stopped its session dead0000 and stopped its bell (pid {bell.pid})")
+            self.assertIsNotNone(bell.wait(timeout=5))
+            self.assertEqual([c["argv"] for c in self.calls()], [["stop", "dead0000"]])
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual((hb["state"], hb["bell_pid"]), ("failed", None))
+            self.assertIn("wrapper had died; stopped its session dead0000", hb["last_error"])
+        finally:
+            if bell.poll() is None:
+                bell.kill()
+        # the next run reaps first: the old session is stopped before a new one starts
+        state.update_heartbeat("demo", "daily", state="running", wrapper_pid=os.getpid(),
+                               wrapper_start="Mon Jan  1 00:00:00 2001", session_id="dead0001")
+        self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        argvs = [c["argv"] for c in self.calls()]
+        self.assertEqual(argvs[1], ["stop", "dead0001"])
+        self.assertEqual(argvs[2][0], "--bg")
+        self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
+
     def test_a_withdrawn_bypass_consent_stops_the_run(self):
         cfg = self.tmp / "config.toml"
         cfg.write_text('bypass_roots = []\n')
