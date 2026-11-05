@@ -133,6 +133,12 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         # silently take a job over
         return Change("conflict", job.project, job.name, job.label,
                       f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
+    if spec["kind"] == "agent" and not _within(spec["cwd"], spec["root"]) and not force \
+            and (old_spec is None or old_spec.get("cwd") != spec["cwd"]):
+        # the session edits and runs under cwd, and acceptEdits auto-accepts edits there: a repo may not point its
+        # session at another folder without the person at this machine saying so once
+        return Change("conflict", job.project, job.name, job.label,
+                      f"its session would work in {spec['cwd']}, outside the repo {spec['root']}; pass --force if that is meant")
     once_at = state.parse_iso(spec["schedule"].get("once_at"))
     if once_at and once_at <= state.now() and not force:
         return Change("conflict", job.project, job.name, job.label,
@@ -174,6 +180,11 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     if warnings and c.action != "unchanged":
         c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
     return c
+
+
+def _within(path: str, root: str) -> bool:
+    real, top = os.path.realpath(path), os.path.realpath(root)
+    return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
 
 
 _WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why"}  # the fields that change what a fire runs
@@ -308,7 +319,7 @@ def describe(spec: dict, key: str) -> str:
             if a.get(k):
                 out.append(f"{k} {a[k]}")
         if a.get("bell"):
-            out.append("bell")
+            out.append("bell (AXOS mail wakes it)")
         from vigil.agent import wants_channel
 
         if "channel" not in a:

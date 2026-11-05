@@ -222,7 +222,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
                                "`test -n \"$(...)\"` would always pass")
     if kind == "agent" and shell and precheck is None:
         raise JobFileError("agent jobs take shell only for a precheck")
-    agent = _parse_agent(raw, root, schedule) if kind == "agent" else {}
+    agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
@@ -306,7 +306,7 @@ def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     return argv
 
 
-def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
+def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = None) -> dict:
     if "run" in raw:
         raise JobFileError("agent jobs take a brief or a prompt, not run")
     if not raw.get("brief") and not raw.get("prompt"):
@@ -338,11 +338,15 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule) -> dict:
     if raw.get("permission"):
         if raw["permission"] not in _PERMISSION_MODES:
             raise JobFileError(f"permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
-        if raw["permission"] == "bypassPermissions" and not config.bypass_allowed(root):
-            raise JobFileError(
-                'permission = "bypassPermissions" is refused: a job file is a repo commit, and it must not act as you '
-                f"without a prompt. To allow it for this repo, list {str(root)!r} in bypass_roots in {config.path()}"
-            )
+        if raw["permission"] == "bypassPermissions":
+            # the session acts in cwd, so consent must name that folder too, not only the repo that asks
+            unconsented = [str(f) for f in dict.fromkeys((root, Path(cwd) if cwd else root)) if not config.bypass_allowed(f)]
+            if unconsented:
+                raise JobFileError(
+                    'permission = "bypassPermissions" is refused: a job file is a repo commit, and it must not act as '
+                    f"you without a prompt. To allow it, list {', '.join(repr(f) for f in unconsented)} in bypass_roots "
+                    f"in {config.path()} (the repo and, when it differs, the folder the session works in)"
+                )
         agent["permission"] = raw["permission"]
     else:
         raise JobFileError("agent jobs say permission explicitly: one of "

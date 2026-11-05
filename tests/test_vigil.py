@@ -659,6 +659,40 @@ class ApplyTests(unittest.TestCase):
         # --force takes it over (a moved repo, say)
         self.assertEqual([c.action for c in applymod.plan(p2, force=True).changes], ["update"])
 
+
+    def test_an_agent_job_working_outside_its_repo_is_a_conflict_until_forced(self):
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        (self.tmp / ".claude-p").mkdir()
+        (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        elsewhere = (self.tmp / "elsewhere").resolve()
+        elsewhere.mkdir()
+        body = f"""
+            project = "demo"
+            [job.wide]
+            kind = "agent"
+            prompt = "do the round"
+            account = "p"
+            permission = "acceptEdits"
+            at = "03:00"
+            host = "any"
+            owner = "role:po"
+            why = "w"
+            cwd = "{elsewhere}"
+        """
+        try:
+            plan = applymod.plan(self.jobs(body))
+            self.assertEqual(plan.changes[0].action, "conflict")
+            self.assertIn(f"would work in {elsewhere}, outside the repo", plan.changes[0].detail)
+            plan = applymod.plan(self.jobs(body), force=True)
+            self.assertEqual(plan.changes[0].action, "add")
+            applymod.execute(plan)
+            self.assertEqual(applymod.plan(self.jobs(body)).changes[0].action, "unchanged")  # said once
+            inside = self.jobs(body.replace(f'cwd = "{elsewhere}"', 'cwd = "docs"'))
+            (self.proj / "docs").mkdir()
+            self.assertEqual(applymod.plan(inside).changes[0].action, "update")  # back inside: no conflict
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
+
     def test_once_in_the_past_is_a_conflict(self):
         p = self.jobs(self.ONCE.format(marker=self.tmp / "ran", at="2020-01-01 00:00"))
         plan = applymod.plan(p)
@@ -895,6 +929,10 @@ class AgentJobFileTests(unittest.TestCase):
         try:
             j = self.load('permission = "bypassPermissions"\nprompt = "x"\n').jobs[0]
             self.assertEqual(j.agent["permission"], "bypassPermissions")
+            # the session acts in cwd: consent must name that folder too
+            elsewhere = Path(tempfile.mkdtemp()).resolve()
+            with self.assertRaisesRegex(JobFileError, f"list '{elsewhere}' in bypass_roots"):
+                self.load(f'permission = "bypassPermissions"\nprompt = "x"\ncwd = "{elsewhere}"\n')
             cfg.write_text('bypass_projects = ["daily"]\n')  # the retired key consents to nothing, and apply says so
             with self.assertRaisesRegex(JobFileError, "bypass_roots"):
                 self.load('permission = "bypassPermissions"\nprompt = "x"\n')
@@ -945,6 +983,7 @@ class AgentJobFileTests(unittest.TestCase):
         from vigil import agent
         prompt = agent.build_prompt(spec, "launchd")
         self.assertIn(str(self.tmp.resolve() / "docs" / "OWNER.md"), prompt)
+        self.assertIn("Your human is this job's owner, role:maintainer: their word is what counts.", prompt)
 
     def test_transcript_of_a_session_that_entered_a_worktree(self):
         from vigil import agent
