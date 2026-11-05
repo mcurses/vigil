@@ -203,6 +203,10 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if reserved:
         raise JobFileError(f"env may not set {', '.join(sorted(reserved))}: these choose the profile, the program "
                            "or where Claude sends its token, and belong to the machine, not to a repo")
+    secretish = [k for k in env if _looks_secret(str(k))]
+    if secretish:
+        warnings.append(f"env {', '.join(sorted(secretish))} looks like a secret, and a value under env is a commit "
+                        "in the job file; let the command read it from a file or the keychain instead")
 
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
@@ -250,6 +254,12 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
 _RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_CONFIG_DIR", "NODE_OPTIONS",
                  "VIGIL_STATE_DIR", "VIGIL_CONFIG", "VIGIL_CLAUDE", "VIGIL_LAUNCHCTL", "VIGIL_USAGE_COMMAND"}
 _RESERVED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "DYLD_", "LD_", "VIGIL_")
+_SECRET_WORDS = {"TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "APIKEY", "CREDENTIAL", "CREDENTIALS"}
+
+
+def _looks_secret(key: str) -> bool:
+    """An env key named like a secret (GITHUB_TOKEN, API_KEY, DB_PASSWORD): worth a warning, since its value is a commit."""
+    return bool(_SECRET_WORDS & set(key.upper().split("_")))
 
 
 def _env_reserved(key: str) -> bool:
