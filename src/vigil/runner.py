@@ -374,7 +374,10 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write(f"# vigil: timeout after {timeout}s, stopping the session\n")
             elif result == "stopped":
                 log.write(f"# vigil: stopped by signal {stop_flag[0]}, stopping the session\n")
-            if result in ("timeout", "stopped") or spec["agent"].get("when_done", "stop") == "stop":
+            if error and error.startswith("blocked on a prompt"):
+                log.write("# vigil: the session sits on a prompt nobody can answer here, stopping it\n")
+            if result in ("timeout", "stopped") or spec["agent"].get("when_done", "stop") == "stop" \
+                    or (error or "").startswith("blocked on a prompt"):
                 agent.stop_session(info["claude_id"], env)
                 log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
             extra["session_id"] = info["claude_id"]

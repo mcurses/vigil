@@ -1390,6 +1390,15 @@ elif args[:1] == ["agents"]:
                 item["state"] = "stopped"
             out.append(item)
             continue
+        if mode == "blocked":  # on a permission prompt from the second poll on
+            item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
+                     "status": "busy" if s["polls"] <= 1 else "waiting", "state": "working" if s["polls"] <= 1 else "blocked"}}
+            if s["polls"] > 1:
+                item["waitingFor"] = "dialog open"
+            if s["stopped"]:
+                item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "done"}}
+            out.append(item)
+            continue
         if mode == "wake":  # done, then an answer wakes it for a second turn, then done again
             done = s["stopped"] or not (s["polls"] <= 2 or 5 <= s["polls"] <= 7)
         else:
@@ -1645,6 +1654,21 @@ time.sleep(60)
         from vigil import cost
         since = state.now() - dt.timedelta(hours=1)
         self.assertEqual(cost.summarize(cost.read_runs(since), since, state.now())["jobs"][0]["work_s"], hb["last_work_s"])
+
+    def test_a_session_blocked_on_a_prompt_is_stopped_after_the_grace(self):
+        os.environ["FAKE_CLAUDE_MODE"] = "blocked"
+        os.environ["VIGIL_BLOCKED_GRACE_S"] = "0.3"
+        try:
+            t0 = time.time()
+            self.assertEqual(runner.run_job(self.spec(timeout=30, when_done="keep"), "launchd"), 1)
+            self.assertLess(time.time() - t0, 10)  # not the timeout
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "failed")
+            self.assertIn("blocked on a prompt (dialog open)", hb["last_error"])
+            self.assertEqual([c["argv"] for c in self.calls() if c["argv"][:1] == ["stop"]], [["stop", "abcd0000"]])
+            self.assertIn("sits on a prompt", Path(hb["last_log"]).read_text())
+        finally:
+            os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
 
     def test_a_dead_wrapper_leaves_no_session_or_bell_behind(self):
         # the heartbeat of a run whose wrapper died: a pid that is not the wrapper any more, a session and a bell

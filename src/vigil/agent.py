@@ -370,6 +370,12 @@ def poll_interval() -> float:
     return float(os.environ.get("VIGIL_AGENT_POLL_S") or 10)
 
 
+def blocked_grace() -> float:
+    """How long a session may sit on a permission prompt before the run ends: nobody answers an unattended session's
+    prompt, so waiting until the timeout only holds the lock and the window."""
+    return float(os.environ.get("VIGIL_BLOCKED_GRACE_S") or 180)
+
+
 def linger_seconds(spec: dict, timeout: int) -> int:
     """How long a session stays open after its turn is done: the job's linger, else until the job's timeout."""
     v = spec["agent"].get("linger_s")
@@ -393,6 +399,7 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
     linger = linger_seconds(spec, timeout)
     last_state, misses, seen = None, 0, False
     done_since: float | None = None
+    blocked_since: float | None = None  # on a permission prompt (status waiting, or blocked with a process)
     problem: str | None = None  # the last poll gave no usable listing
     turns = 0
     while True:
@@ -463,6 +470,18 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                     done_since = None
                 if "pid" not in item and item.get("state") not in (None, "working"):
                     return "failed", 1, f"the background session ended in state {item.get('state')!r}"
+                blocked = item.get("status") == "waiting" or (item.get("state") == "blocked" and "pid" in item)
+                if blocked:
+                    # a permission prompt (or any dialog) in an unattended session: nobody answers it; after the
+                    # grace the run ends and the session is stopped, instead of holding the lock until the timeout
+                    blocked_since = blocked_since or now
+                    if now - blocked_since >= blocked_grace():
+                        what = item.get("waitingFor") or "a prompt"
+                        return "failed", 1, (f"blocked on a prompt ({what}) for {int(now - blocked_since)}s: nobody "
+                                             "answers an unattended session; stopped. Give the job a permission mode "
+                                             "that does not ask, or an allow rule in the folder's Claude settings")
+                else:
+                    blocked_since = None
         if now >= deadline:
             if done_since is not None:
                 return "ok", 0, None
