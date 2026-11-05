@@ -40,11 +40,11 @@ VINEA_TIMEOUT_S = 60
 
 _STATE = {  # vigil state -> vinea state dot and the word on the chip
     "ok": ("ok", "ok"), "running": ("running", "running"), "waiting": ("waiting", "waiting"),
-    "late": ("warn", "late"), "failing": ("bad", "failing"), "down": ("bad", "down"),
+    "late": ("warn", "late"), "held": ("warn", "held"), "failing": ("bad", "failing"), "down": ("bad", "down"),
     "unloaded": ("muted", "unloaded"), "stopped": ("muted", "stopped"), "skipped": ("info", "skipped"),
     "done": ("muted", "done"), "unknown": ("warn", "unknown"), "unreadable": ("warn", "unreadable"),
 }
-_TONE = {"late": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
+_TONE = {"late": "warn", "held": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
 
 
 def default_board_id(kind: str = "board") -> str:
@@ -162,7 +162,8 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         if j["project"] == PROJECT and j["job"] == JOB and j["state"] == "running":
             continue  # the feed itself, running to write this
         by_state[j["state"]] = by_state.get(j["state"], 0) + 1
-    late, failing = by_state.get("late", 0), by_state.get("failing", 0) + by_state.get("down", 0)
+    late = by_state.get("late", 0) + by_state.get("held", 0)  # held: due, but usage was over the limit
+    failing = by_state.get("failing", 0) + by_state.get("down", 0)
     running = by_state.get("running", 0)
 
     if not jobs:
@@ -181,7 +182,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         line += f"; next {nxt['project']}/{nxt['job']} {_in(nxt['next_run'], now)}"
     summary = {"status": status, "state": st, "line": line[:120], "figures": [
         {"label": "jobs", "value": len(jobs)},
-        {"label": "late", "value": late, "tone": "warn" if late else "muted"},
+        {"label": "late or held", "value": late, "tone": "warn" if late else "muted"},
         {"label": "failing", "value": failing, "tone": "bad" if failing else "muted"},
         {"label": "running", "value": running, "tone": "info" if running else "muted"},
     ]}
@@ -265,8 +266,9 @@ def attention_items(jobs: list[dict]) -> list[dict]:
     """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable."""
     items = []
     for j in jobs:
-        if j["state"] in ("late", "failing", "down", "unloaded", "unreadable"):
+        if j["state"] in ("late", "held", "failing", "down", "unloaded", "unreadable"):
             detail = {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
+                      "held": "due, but the profile's usage was over the job's limit: " + (j.get("last_error") or "")[:100],
                       "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else "")
                                  + (f": {j['last_error']}" if j.get("last_error") else ""),
                       "down": "keepalive job is not running",
@@ -282,7 +284,7 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
     if kind == "fleet":
         from vigil import fleet
 
-        made = fleet.widgets(data, fleet.sessions(), now)
+        made = fleet.widgets(data, fleet.sessions(), now, fleet.open_asks())
     else:
         runs = cost.read_runs(now - dt.timedelta(days=7))
         made = widgets(data, runs, now)

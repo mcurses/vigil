@@ -350,6 +350,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write(f"# usage: {why}\n")
                 if not go:
                     result, code = "skipped", 0
+                    extra["held"] = True  # due, but held back by the profile's usage: not "nothing to do"
                     raise _Skip(why)
             mode = spec["agent"].get("permission")
             if mode in config.UNATTENDED_MODES:
@@ -459,6 +460,11 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     if result != "skipped":
         fields["last_ran"] = state.iso(start)
     extra = extra or {}
+    fields["last_held"] = bool(extra.get("held"))
+    if not extra.get("held"):
+        # the end of the last run that ran or had nothing to do: `late` counts from here, so a job held back by
+        # usage day after day turns late instead of looking idle
+        fields["last_done_end"] = state.iso(end)
     if "tokens" in extra:
         fields["last_tokens"] = extra["tokens"]["total"] if extra["tokens"] else None
         fields["last_tokens_error"] = extra.get("tokens_error")

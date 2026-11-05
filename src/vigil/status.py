@@ -46,7 +46,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
     running = hb.get("state") == "running" and _same_process(hb.get("wrapper_pid"), hb.get("wrapper_start"))
     crashed = hb.get("state") == "running" and not running
-    late = None if running else sched.late_since(now, last_end, applied_at, int(spec["grace_s"]))
+    done_end = state.parse_iso(hb.get("last_done_end")) or (None if hb.get("last_held") else last_end)
+    late = None if running else sched.late_since(now, done_end, applied_at, int(spec["grace_s"]))
 
     if running:
         st = "running"
@@ -62,6 +63,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         st = "failing"
     elif late:
         st = "late"
+    elif hb.get("last_result") == "skipped" and hb.get("last_held"):
+        st = "held"  # due, but the profile's usage was over the job's limit
     elif hb.get("last_result") in ("stopped", "skipped"):
         st = hb["last_result"]
     elif not hb.get("last_end"):

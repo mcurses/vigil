@@ -29,6 +29,27 @@ def sessions() -> tuple[list[dict], str | None]:
     return items or [], problem
 
 
+def open_asks() -> tuple[int | None, str | None]:
+    """(count, problem): the open questions put to the person, from `axos asks --json` (AXOS 0.25.5); (None, why)
+    without the axos command or a usable answer. Called by name; vigil holds nothing of AXOS."""
+    import json
+    import shutil
+    import subprocess
+
+    axos = shutil.which("axos")
+    if not axos:
+        return None, "the axos command is not on PATH"
+    try:
+        res = subprocess.run([axos, "asks", "--json"], capture_output=True, text=True, timeout=20,
+                             stdin=subprocess.DEVNULL)
+        data = json.loads(res.stdout) if res.returncode == 0 else None
+    except (subprocess.SubprocessError, OSError, ValueError):
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("asks"), list):
+        return None, "axos asks gave no listing"
+    return sum(1 for a in data["asks"] if isinstance(a, dict) and not a.get("answer")), None
+
+
 def _folder(cwd: str | None) -> str:
     if not cwd:
         return "-"
@@ -79,9 +100,11 @@ def session_rows(items: list[dict]) -> list[dict]:
     return rows
 
 
-def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime) -> dict[str, tuple[str, dict]]:
-    """{key: (component, props)} from `vigil status --json` data and the sessions listing."""
+def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime,
+            asks: tuple[int | None, str | None] = (None, None)) -> dict[str, tuple[str, dict]]:
+    """{key: (component, props)} from `vigil status --json` data, the sessions listing and the open asks."""
     items, problem = listing
+    n_asks, _asks_problem = asks
     rows = session_rows(items)
     waiting = sum(1 for r in rows if r["state"]["text"] == "waiting")
     working = sum(1 for r in rows if r["state"]["text"] == "working")
@@ -89,7 +112,7 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
     jobs = [j for j in data["jobs"] if not (j["project"] == "vigil" and j["job"] in ("board-feed", "fleet-feed"))]
     not_ok = attention_items(jobs)
     failing = sum(1 for i in not_ok if i["state"] == "bad")
-    lit = waiting + len(not_ok)
+    lit = waiting + len(not_ok) + (n_asks or 0)
 
     if problem:
         status, st = "no session listing", "warn"
@@ -100,6 +123,8 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
         parts = []
         if waiting:
             parts.append(f"{waiting} session{'s' if waiting != 1 else ''} wait{'s' if waiting == 1 else ''} for you")
+        if n_asks:
+            parts.append(f"{n_asks} question{'s' if n_asks != 1 else ''} for you in AXOS")
         if not_ok:
             parts.append(f"{len(not_ok)} job{'s' if len(not_ok) != 1 else ''} not ok")
         line = "; ".join(parts) + f". {working} working, {idle} idle on {data['host']}."
@@ -107,9 +132,9 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
         status, st = "all quiet", "muted"
         line = f"{len(rows)} session{'s' if len(rows) != 1 else ''} on {data['host']}: {working} working, {idle} idle; jobs all ok."
     summary = {"status": status[:32], "state": st, "line": line[:120], "figures": [
-        {"label": "lit", "value": lit, "tone": "warn" if lit else "muted"},
-        {"label": "waiting", "value": waiting, "tone": "warn" if waiting else "muted"},
-        {"label": "working", "value": working, "tone": "muted"},
+        {"label": "need you", "value": lit, "tone": "warn" if lit else "muted"},
+        {"label": "sessions waiting", "value": waiting, "tone": "warn" if waiting else "muted"},
+        {"label": "questions in AXOS", "value": n_asks if n_asks is not None else "-", "tone": "warn" if n_asks else "muted"},
         {"label": "jobs not ok", "value": len(not_ok), "tone": ("bad" if failing else "warn") if not_ok else "muted"},
     ]}
     table = {

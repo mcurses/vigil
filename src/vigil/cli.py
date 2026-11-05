@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -120,7 +121,8 @@ STATE_LEGEND = {
     "failing": "the last run failed or timed out, or its wrapper died mid-run",
     "late": "no run finished within the interval (or since the calendar time) plus the run's timeout",
     "stopped": "the last run was stopped with vigil stop",
-    "skipped": "the last run was skipped by its precheck or the usage gate",
+    "skipped": "the last run found nothing to do (its precheck said so)",
+    "held": "due, but the profile's usage was over the job's limit; it turns late when the interval passes",
     "waiting": "installed, hasn't run yet, not overdue",
     "done": "a one-off that has had its run",
     "down": "a keepalive job that isn't running",
@@ -434,12 +436,66 @@ def checkout_version(start: Path | None = None) -> str | None:
 
 
 def version_line() -> str:
-    """What runs is the installed vigil, not the checkout: say so when they differ, so a forgotten reinstall shows."""
+    """What runs is the installed vigil, not the checkout: say so when they differ, so a forgotten reinstall shows.
+    Run from a checkout that is not installed, it also loads every installed job's file with this version and names
+    what the upgrade would refuse, so the reinstall is prepared before anything fails."""
     line = f"vigil {__version__}"
     co = checkout_version()
     if co and co != __version__:
-        line += f" is installed; this checkout is {co} and is not what runs (uv tool install --reinstall .)"
+        return line + f" is installed; this checkout is {co} and is not what runs (uv tool install --reinstall .)"
+    installed = installed_version()
+    if co and installed and installed != __version__:
+        line += f" is this checkout; {installed} is installed and is what runs (uv tool install --reinstall .)"
+        line += upgrade_check()
     return line
+
+
+def installed_version() -> str | None:
+    """The version of the `vigil` on PATH, when it is not this very code."""
+    import shutil
+    import subprocess
+
+    exe = shutil.which("vigil")
+    if not exe or Path(exe).resolve() == Path(sys.argv[0]).resolve():
+        return None
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}  # the installed one, not this checkout again
+    try:
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20, env=env).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    words = out.split()
+    return words[1] if len(words) > 1 and words[0] == "vigil" else None
+
+
+def upgrade_check() -> str:
+    """Every installed job's file loaded with this version: the files the upgrade would refuse, with the reason."""
+    from vigil.jobfile import JOB_FILE
+
+    roots = sorted({s["root"] for s in state.installed_specs() if s.get("root") and not s.get("builtin")})
+    refused = []
+    for root in roots:
+        path = Path(root) / JOB_FILE
+        if not path.is_file():
+            continue
+        try:
+            load(path)
+        except (JobFileError, ScheduleError) as e:
+            refused.append((path, str(e)))
+    if not refused:
+        return f"\nafter the upgrade every installed job file still loads ({len(roots)} checked)"
+    out = [f"\nafter the upgrade {len(refused)} of {len(roots)} installed job files would not load; fix them first:"]
+    for path, why in refused:
+        lines = [l.strip() for l in why.splitlines()[1:] if l.strip()] or [why.strip()]
+        groups: dict[str, list[str]] = {}  # the same reason for several jobs is said once, with the jobs' names
+        for l in lines:
+            job, _, reason = l.partition(": ")
+            name = job[4:] if job.startswith("job ") else job
+            groups.setdefault(reason or l, []).append(name)
+        out.append(f"  {path}:")
+        for reason, jobs in groups.items():
+            who = f"{len(jobs)} jobs ({', '.join(jobs)})" if len(jobs) > 1 else jobs[0]
+            out.append(f"    {who}: {reason[:300]}")
+    return "\n".join(out)
 
 
 class _Help(argparse.HelpFormatter):

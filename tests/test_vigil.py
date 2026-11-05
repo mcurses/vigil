@@ -45,6 +45,39 @@ class LandscapeTests(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+class UpgradeCheckTests(unittest.TestCase):
+    def test_the_checkout_names_the_job_files_the_upgrade_would_refuse(self):
+        from vigil import cli
+        tmp = Path(tempfile.mkdtemp())
+        old = {k: os.environ.get(k) for k in ("VIGIL_STATE_DIR",)}
+        os.environ["VIGIL_STATE_DIR"] = str(tmp / "state")
+        try:
+            good, bad = tmp / "good", tmp / "bad"
+            for root, extra in ((good, ""), (bad, 'account = "p"\n')):
+                (root / "vigil").mkdir(parents=True)
+                (root / "vigil" / "jobs.toml").write_text(textwrap.dedent(f"""
+                    [job.tick]
+                    kind = "script"
+                    run = "/usr/bin/true"
+                    every = "1h"
+                    host = "any"
+                    owner = "me"
+                    why = "w"
+                """) + extra)
+                state.write_spec({"project": root.name, "job": "tick", "label": f"vigil.{root.name}.tick", "kind": "script",
+                                  "root": str(root), "schedule": {"every_s": 3600}})
+            text = cli.upgrade_check()
+            self.assertIn("1 of 2 installed job files would not load", text)
+            self.assertIn(str(bad / "vigil" / "jobs.toml"), text)
+            self.assertIn("account was retired", text)
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
+
 class HelpTests(unittest.TestCase):
     def test_the_list_alias_is_gone(self):
         from vigil.cli import main
@@ -1381,6 +1414,35 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(board.kind_of_job("fleet-feed"), "fleet")
         self.assertIn("removed vigil/fleet-feed", board.disconnect("fleet"))
 
+    def test_the_fleet_strip_counts_open_asks_and_fails_soft_without_axos(self):
+        from vigil import fleet
+        bindir = self.tmp / "bin"
+        bindir.mkdir(exist_ok=True)
+        (bindir / "axos").write_text(f"""#!{sys.executable}
+import json, sys
+print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id": 2, "answer": "Push"}}, {{"id": 3}}]}}))
+""")
+        (bindir / "axos").chmod(0o700)
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = f"{bindir}:{old_path}"
+        try:
+            self.assertEqual(fleet.open_asks(), (2, None))
+            w = fleet.widgets({"host": "mac", "jobs": []}, ([], None), state.now(), (2, None))
+            self.assertEqual(w["summary"][1]["status"], "2 need you")
+            self.assertIn("2 questions for you in AXOS", w["summary"][1]["line"])
+            self.assertEqual([f["value"] for f in w["summary"][1]["figures"]], [2, 0, 2, 0])
+        finally:
+            os.environ["PATH"] = old_path
+        os.environ["PATH"] = str(self.tmp / "nowhere")
+        try:
+            n, why = fleet.open_asks()
+            self.assertIsNone(n)
+            self.assertIn("axos command", why)
+            w = fleet.widgets({"host": "mac", "jobs": []}, ([], None), state.now(), (n, why))
+            self.assertEqual(w["summary"][1]["figures"][2]["value"], "-")
+        finally:
+            os.environ["PATH"] = old_path
+
     def test_empty_board(self):
         from vigil import board
         w = board.widgets({"host": "mac", "jobs": []}, [], state.now())
@@ -1828,6 +1890,34 @@ time.sleep(60)
         if age_s:
             os.utime(f, (time.time() - age_s, time.time() - age_s))
 
+    def test_a_job_held_by_usage_turns_late_and_lights_the_boards(self):
+        from vigil import board, status as statusmod
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        try:
+            self._usage(93)
+            spec = self.spec(max_usage=90)
+            spec["schedule"] = {"every_s": 60}
+            spec["applied_at"] = state.iso(state.now() - dt.timedelta(hours=1))
+            state.write_spec(spec)
+            self.assertEqual(runner.run_job(spec, "launchd"), 0)
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertTrue(hb["last_held"])
+            self.assertNotIn("last_done_end", hb)  # a hold does not count as a run that did its work
+            st = statusmod.job_status(spec, {"vigil.demo.daily": None}, state.now())
+            self.assertEqual(st["state"], "late")  # applied an hour ago, every minute, only holds since: late
+            items = board.attention_items([st])
+            self.assertEqual(items[0]["label"], "demo/daily")
+            # a precheck skip is "nothing to do" and does count
+            self._usage(10)
+            spec["precheck"] = ["/usr/bin/false"]
+            self.assertEqual(runner.run_job(spec, "launchd"), 0)
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertFalse(hb["last_held"])
+            self.assertIsNotNone(hb["last_done_end"])
+            self.assertEqual(statusmod.job_status(spec, {"vigil.demo.daily": None}, state.now())["state"], "skipped")
+        finally:
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+
     def test_linger_defaults_to_none_unless_a_bell_can_wake_the_session(self):
         from vigil import agent
         spec = self.spec()
@@ -1913,7 +2003,8 @@ time.sleep(60)
             self.assertIn("5-hour 93%", hb["last_error"])
             self.assertFalse((self.tmp / "calls.log").exists())  # claude never started
             st = statusmod.job_status(self.spec(), {"vigil.demo.daily": None}, state.now())
-            self.assertEqual(st["state"], "skipped")
+            self.assertEqual(st["state"], "held")  # due, but held back by usage: not "nothing to do"
+            self.assertTrue(hb["last_held"])
             self.assertEqual(hb["consecutive_failures"], 0)
 
             self._usage(50)  # an expired window at 99% does not count, nor do extra_usage and an unknown window
@@ -2318,7 +2409,8 @@ class RunnerTests(unittest.TestCase):
 
     def test_version_says_when_the_checkout_is_not_what_runs(self):
         from vigil import __version__
-        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
+                   PATH=str(self.tmp / "nowhere"))  # no installed vigil on PATH: the plain line
         out = subprocess.run([sys.executable, "-m", "vigil", "--version"], capture_output=True, text=True, env=env,
                              cwd=str(Path(__file__).resolve().parents[1])).stdout
         self.assertEqual(out.strip(), f"vigil {__version__}")

@@ -59,7 +59,7 @@ def usage_command() -> list[str] | None:
 
 def retired_settings() -> list[str]:
     """Settings in the file that vigil no longer reads, each with what replaces it; apply and diff say so."""
-    return [f"{k}: {why}" for k, why in _RETIRED.items() if k in load()]
+    return [f"{k} is retired and ignored; delete the line ({why})" for k, why in _RETIRED.items() if k in load()]
 
 
 def _real(p) -> str:
