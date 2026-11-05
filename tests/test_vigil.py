@@ -818,19 +818,19 @@ class BoardTests(unittest.TestCase):
         runner.run_job(spec, "manual")
         (self.tmp / "loaded.json").write_text(json.dumps(["vigil.demo.j"]))  # launchd has it
 
-        self.assertEqual(main(["board", "connect", "--board", "max/mac/vigil", "--every", "2m",
-                               "--ask-to", "role:max/vigil/maintainer"]), 0)
+        self.assertEqual(main(["board", "connect", "--board", "ann/mac/vigil", "--every", "2m",
+                               "--ask-to", "role:ann/vigil/maintainer"]), 0)
         apply_call = self.calls()[0]
         self.assertEqual(apply_call["argv"][0], "apply")
         d = json.loads(Path(apply_call["argv"][1]).read_text())
-        self.assertEqual((d["project"], d["board"]), ("max/mac", "vigil"))
+        self.assertEqual((d["project"], d["board"]), ("ann/mac", "vigil"))
         self.assertTrue(all(w["ttl_s"] == 300 for w in d["widgets"]))  # twice the interval plus a minute
-        self.assertEqual(d["ask_to"], "role:max/vigil/maintainer")
+        self.assertEqual(d["ask_to"], "role:ann/vigil/maintainer")
         self.assertEqual(d["sections"][-1]["id"], "answers")  # the replies' tab
-        self.assertNotIn("ask_to", board.render_definition("max/mac/vigil", 120))  # no address: no questions, no tab
+        self.assertNotIn("ask_to", board.render_definition("ann/mac/vigil", 120))  # no address: no questions, no tab
         fs = state.read_spec("vigil", "board-feed")
         self.assertTrue(fs["builtin"])
-        self.assertEqual(fs["board"], "max/mac/vigil")
+        self.assertEqual(fs["board"], "ann/mac/vigil")
         self.assertEqual(fs["schedule"], {"every_s": 120})
         plist = plistlib.loads(launchd.plist_path("vigil.vigil.board-feed").read_bytes())
         self.assertEqual(plist["StartInterval"], 120)
@@ -843,7 +843,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(state.read_heartbeat("vigil", "board-feed")["last_result"], "ok")
         pushes = [c for c in self.calls() if c["argv"][0] == "push"]
         self.assertEqual([c["argv"][1:3] for c in pushes],
-                         [["max/mac/vigil", w["key"]] for w in d["widgets"]])
+                         [["ann/mac/vigil", w["key"]] for w in d["widgets"]])
         by_key = {c["argv"][2]: json.loads(c["stdin"]) for c in pushes}
         self.assertEqual(by_key["summary"]["status"], "1 failing")
         self.assertEqual(by_key["attention"]["items"][0]["label"], "demo/j")
