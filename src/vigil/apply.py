@@ -295,7 +295,10 @@ def describe(spec: dict, key: str) -> str:
             out.append("bell")
         from vigil.agent import wants_channel
 
-        out.append("AXOS channel" if wants_channel(a.get("account", "default"), a) else "no AXOS channel")
+        if "channel" not in a:
+            out.append("AXOS channel (the default before 0.5.0)")  # a spec from an older vigil: it was on
+        else:
+            out.append("AXOS channel" if wants_channel(a.get("account", "default"), a) else "no AXOS channel")
         return ", ".join(out)
     if key == "shell":
         return "SHELL" if v else "no shell"
