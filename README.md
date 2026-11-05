@@ -125,7 +125,7 @@ vigil once "2026-11-04 18:00" --agent --brief docs/plan.md --role planner
 vigil once "2026-11-04 18:00" --run "bin/report.py" --owner role:dev --why "the monthly numbers"
 ```
 
-An agent one-off takes `--brief` or `--prompt`, and the agent fields as options (`--account`, `--model`,
+An agent one-off takes `--brief` or `--prompt`, and the agent fields as options (`--profile`, `--model`,
 `--permission`, `--role`, `--bell`, `--timeout`). `--role` also owns the job unless `--owner` says otherwise;
 `--why` defaults to the brief or command, `--host` to `mac`, and `--name` to `once-<date>-<time>`. The entry is
 printed before it is written, since it lands in a tracked file.
@@ -151,7 +151,7 @@ log ends with the session's last reply.
 | Field | |
 |---|---|
 | `brief` or `prompt` | One is required. `brief` is a path inside the repo. |
-| `profile` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. (`account` was the older name of this field and still works.) |
+| `profile` | The profile name. Default: `default`. Choosing by usage left isn't supported yet. |
 | `model`, `permission` | Passed through. `permission` is required (`acceptEdits`, `auto`, `plan`, `manual`, `dontAsk`); `auto` (a classifier decides) and `bypassPermissions` (nobody does) are refused unless the local config lists the repo's folder in `trusted_roots` (and the job's `cwd` too, when it is another folder), because a job file is a repo commit and a commit must not act as you without a prompt; consent goes by the folder the machine knows, not by the name a repo gives itself. `model` may not start with a dash. The mode is a floor, not a ceiling: a committed `.claude/settings.json` in the job's folder adds its own allow rules and hooks to any session there once the folder is trusted. vigil reads that file and says so on the apply line ("the folder's own Claude settings add N allow rules and M hooks"), records its sha, and shows a change to it as a settings change; it never enforces anything about it. |
 | `role` | The AXOS role the session is told to claim. It doesn't force a role that an online session holds. It is a request to the session, not an identity vigil enforces: AXOS records who claimed what. The run record and heartbeat hold the role the session was asked for. Without the AXOS plugin in the profile the session is told nothing about roles, questions or an inbox (the run log says so). |
 | `bell` | `true`: while the session lingers, run `axos claude-bell` beside it, so an AXOS message to the session resumes it (an AXOS tool; without the `axos` command the job runs unwoken). Stopped when the linger time ends. The bell opens the session to every participant of the AXOS project, not only its owner: the prompt names the owner as the one whose word counts and calls other senders peers, and the apply line marks the bell. Pair it with `acceptEdits` or `dontAsk`, not with a bypass. |
@@ -226,7 +226,7 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 |---|---|
 | `vigil init [--print]` | writes an annotated `vigil/jobs.toml` to start from, or prints it |
 | `vigil diff` | what `apply` would change, with the plist diff. A line gets a WARNING when a relative `run` names a file that doesn't exist, or when an agent job's profile hasn't trusted the folder (run `claude` there once under it). |
-| `vigil apply [--force] [--yes]` | installs, updates and loads this project's agents, and removes agents whose job left the file. The plan is printed before anything is written or loaded, because a job with `run_at_load`, keepalive or a near one-off time fires as soon as launchd has it (its line says RUNS AT LOAD); on a terminal, an add or an update that changes what runs asks once (`--yes` skips the question; `vigil once` passes it, the entry was typed there; a session's apply is not on a terminal and runs through). Each line says what will run: the command (marked when it goes through a shell), env keys, and for agent jobs the profile, permission mode (tagged when it bypasses permissions or auto-approves them), whether the session takes the AXOS channel, and the `why` (it goes into the prompt). The prompt is shown whole and the brief with the sha and length recorded at apply; an update shows a changed prompt as a diff and a changed brief by its sha, and a run or `status -v` says "brief changed since apply" when the file differs from the recorded one (the session reads the file as it is; apply records the change). An update lists every field that changes, so a new command cannot ride unseen on a schedule change. It refuses, unless you pass `--force`: a plist or a launcher that was edited by hand, or a plist that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
+| `vigil apply [--force] [--yes]` | installs, updates and loads this project's agents, and removes agents whose job left the file. The plan is printed before anything is written or loaded, because a job with `run_at_load`, keepalive or a near one-off time fires as soon as launchd has it (its line says RUNS AT LOAD); on a terminal, an add or an update that changes what runs asks once (`--yes` skips the question; `vigil once` passes it, the entry was typed there; a session's apply is not on a terminal and runs through). Each line says what will run: the command (marked when it goes through a shell), and for agent jobs the profile, permission mode (tagged when it bypasses permissions or auto-approves them), the bell when it is on, and the `why` (it goes into the prompt). The prompt is shown whole and the brief with the sha and length recorded at apply; an update shows a changed prompt as a diff and a changed brief by its sha, and a run or `status -v` says "brief changed since apply" when the file differs from the recorded one (the session reads the file as it is; apply records the change). An update lists every field that changes, so a new command cannot ride unseen on a schedule change. It refuses, unless you pass `--force`: a plist or a launcher that was edited by hand, or a plist that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
 | `vigil once "YYYY-MM-DD HH:MM" …` | adds a one-off job to the job file and applies it (see One-off jobs) |
 | `vigil status [--json] [--project P] [--owner O] [-v]` | every job installed on this machine, with a legend of the states shown; `--owner` keeps the jobs whose owner contains the text (`human:ann`, `maintainer`), so "which jobs are mine, and where are they defined" is one command; `-v` adds why, the job file it comes from, why the last run failed or was skipped, session, profile, attach command and last log. TOOK is the work: for an agent job the time to its first done (the linger after it is waiting, not work), for a script the run. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
@@ -245,7 +245,7 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 | `running` | a run is going now |
 | `ok` | the last run succeeded and the next one isn't overdue |
 | `failing` | the last run failed or timed out, or its wrapper died mid-run |
-| `late` | no run finished within the interval plus the grace period, or since the last calendar time plus the grace period |
+| `late` | no run finished within the interval plus the job's timeout and a margin (a tenth of the interval, at least a minute), or within the timeout plus 5 minutes after the last calendar time |
 | `stopped` | the last run was stopped with `vigil stop`, and the next one isn't overdue |
 | `skipped` | the last run was skipped by its precheck or by the usage gate |
 | `waiting` | installed, and it hasn't run yet but isn't overdue either |
@@ -266,8 +266,7 @@ it is optional:
 
 ```toml
 usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile dir>/usage/last-usage.json
-no_channel_profiles = ["*team*"]                         # profiles (fnmatch) whose agent jobs get no AXOS channel
-trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions
+trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions)
 ```
 
 ## Where things live
