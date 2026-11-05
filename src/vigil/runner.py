@@ -412,7 +412,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             log.write(f"# usage after: {agent.describe_usage(after) if after is not None else why_after}\n")
             if extra["usage_delta"]:
                 log.write("# usage delta (upper bound): " + ", ".join(
-                    f"{k} {v:+g}%" for k, v in sorted(extra["usage_delta"].items())) + "\n")
+                    f"{agent.window_name(k)} {v:+g}%" for k, v in sorted(extra["usage_delta"].items())) + "\n")
         except _Skip as e:
             error = str(e)
         except agent.AgentError as e:

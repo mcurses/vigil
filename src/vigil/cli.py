@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from vigil import __version__, apply as applymod, launchd, runner, state, status as statusmod
+from vigil.agent import window_name
 from vigil.jobfile import JobFileError, find_job_file, load
 from vigil.schedule import ScheduleError, format_duration
 
@@ -128,17 +129,6 @@ STATE_LEGEND = {
 }
 
 
-def window_name(w: str) -> str:
-    """Claude's rate-limit windows in words (5-hour, 7-day, 7-day <model>); other names only lose their underscores."""
-    if w == "five_hour":
-        return "5-hour"
-    if w == "seven_day":
-        return "7-day"
-    if w.startswith("seven_day_"):
-        return "7-day " + w[len("seven_day_"):].replace("_", " ")
-    return w.replace("_", " ")
-
-
 def _ago(iso: str | None, now) -> str:
     t = state.parse_iso(iso)
     if not t:
@@ -194,6 +184,8 @@ def cmd_status(args) -> int:
                 print(f"  installed by a vigil command, not from a job file (state in {j['root']})")
             if j.get("error"):
                 print(f"  {j['error']}")
+            if j.get("last_error") and j.get("last_result") != "ok":
+                print(f"  last run {j['last_result']}: {j['last_error']}")
             if j.get("brief_changed"):
                 print(f"  brief changed since apply: the next run reads it as it is now; `vigil apply` records it")
             if j["session_id"]:
@@ -484,9 +476,8 @@ def main(argv: list[str] | None = None) -> int:
     p = with_file(sub.add_parser("diff", help="show what apply would change"))
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_diff)
-    for name in ("status", "list"):
-        p = sub.add_parser(name, help="every job installed on this machine and its state" if name == "status"
-                           else argparse.SUPPRESS)
+    for name in ("status",):
+        p = sub.add_parser(name, help="every job installed on this machine and its state")
         p.add_argument("--json", action="store_true", help="machine-readable output (the one source for feeders)")
         p.add_argument("--project", help="only this project")
         p.add_argument("--owner", help="only jobs whose owner contains this text (human:ann, role:maintainer, ann)")

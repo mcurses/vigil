@@ -193,12 +193,16 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
 
     rows = []
     for j in jobs:
-        dot, word = _STATE.get(j["state"], ("info", j["state"]))
+        st_name = j["state"]
+        if j["project"] == PROJECT and j["job"] in (JOB, KINDS["fleet"]["job"]) and st_name == "running":
+            st_name = "ok" if j.get("last_result") in ("ok", None) else "failing"  # the feed, running to write this
+        dot, word = _STATE.get(st_name, ("info", st_name))
         row = {
             "project": j["project"], "job": j["job"], "state": {"state": dot, "text": word},
             "schedule": j["schedule_text"],
             "last": j["current_start"] if j["state"] == "running" else j["last_end"],
-            "result": (j["last_result"] or "-") + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else ""),
+            "result": (j["last_result"] or "-") + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else "")
+                      + (f": {j['last_error'][:60]}" if j["last_result"] == "skipped" and j.get("last_error") else ""),
             "took": format_duration(j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"])
                     if (j.get("last_work_s") is not None or j["last_duration_s"] is not None) else "-",
             "next": j["next_run"], "owner": j["owner"],

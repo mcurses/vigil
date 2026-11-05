@@ -46,6 +46,11 @@ class LandscapeTests(unittest.TestCase):
 
 
 class HelpTests(unittest.TestCase):
+    def test_the_list_alias_is_gone(self):
+        from vigil.cli import main
+        with self.assertRaises(SystemExit):
+            main(["list"])
+
     def test_the_help_hides_the_alias_and_the_launcher_entry(self):
         import contextlib
         import io
@@ -1824,7 +1829,7 @@ time.sleep(60)
             self.assertEqual(runner.run_job(self.spec(max_usage=90), "launchd"), 0)
             hb = state.read_heartbeat("demo", "daily")
             self.assertEqual(hb["last_result"], "skipped")
-            self.assertIn("five_hour 93%", hb["last_error"])
+            self.assertIn("5-hour 93%", hb["last_error"])
             self.assertFalse((self.tmp / "calls.log").exists())  # claude never started
             st = statusmod.job_status(self.spec(), {"vigil.demo.daily": None}, state.now())
             self.assertEqual(st["state"], "skipped")

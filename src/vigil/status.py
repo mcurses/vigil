@@ -102,6 +102,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "next_run": None if late or not is_loaded else state.iso(sched.next_run(now, last_start, applied_at)),
         "runs": hb.get("runs", 0),
         "consecutive_failures": hb.get("consecutive_failures", 0),
+        "last_error": hb.get("last_error"),  # why the last run failed or was skipped (precheck, usage gate)
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),
         "session_id": hb.get("session_id"),
@@ -120,7 +121,7 @@ _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "last_work_s", "last_turns", "brief_changed",
-    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "skips", "wrapper_crashed",
+    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error",
 )

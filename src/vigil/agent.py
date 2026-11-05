@@ -341,8 +341,19 @@ def read_usage(account: str, env: dict) -> tuple[dict | None, str]:
     return live, ""
 
 
+def window_name(w: str) -> str:
+    """Claude's rate-limit windows in words (5-hour, 7-day, 7-day <model>); other names only lose their underscores."""
+    if w == "five_hour":
+        return "5-hour"
+    if w == "seven_day":
+        return "7-day"
+    if w.startswith("seven_day_"):
+        return "7-day " + w[len("seven_day_"):].replace("_", " ")
+    return w.replace("_", " ")
+
+
 def describe_usage(live: dict) -> str:
-    return ", ".join(f"{k} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
+    return ", ".join(f"{window_name(k)} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
 
 
 def gating_window(name: str) -> bool:
