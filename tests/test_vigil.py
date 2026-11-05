@@ -1308,6 +1308,26 @@ time.sleep(60)
         since = state.now() - dt.timedelta(hours=1)
         self.assertEqual(cost.summarize(cost.read_runs(since), since, state.now())["jobs"][0]["work_s"], hb["last_work_s"])
 
+    def test_cost_runs_lists_each_run_with_its_work(self):
+        self.assertEqual(runner.run_job(self.spec(linger_s=1), "manual"), 0)
+        rec = json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[-1])
+        from vigil import cost
+        older = {k: v for k, v in rec.items() if k not in ("work_s", "turns")}  # a record from before 0.5.0
+        older["start"], older["duration_s"], older["result"], older["trigger"] = "2026-01-01T09:00:00+01:00", 600.0, "timeout", "launchd"
+        cost.append_run("demo", "daily", older)
+        since = state.now() - dt.timedelta(days=400)
+        data = cost.summarize(cost.read_runs(since), since, state.now(), with_runs=True)
+        self.assertEqual([r["result"] for r in data["runs"]], ["timeout", "ok"])  # oldest first
+        self.assertEqual(data["runs"][0]["work_s"], 600.0)  # no work recorded: the whole run counts
+        self.assertEqual(data["runs"][1]["work_s"], rec["work_s"])
+        self.assertEqual(data["runs"][1]["turns"], 1)
+        self.assertEqual(round(sum(r["work_s"] for r in data["runs"]), 1), data["jobs"][0]["work_s"])
+        self.assertNotIn("runs", cost.summarize(cost.read_runs(since), since, state.now()))
+        out = subprocess.run([sys.executable, "-m", "vigil", "cost", "--days", "400", "--runs"], capture_output=True, text=True,
+                             env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src")))
+        self.assertIn("Each run", out.stdout)
+        self.assertIn("timeout  10m", out.stdout)
+
     def test_vanished_session_fails(self):
         os.environ["FAKE_CLAUDE_MODE"] = "vanish"
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)

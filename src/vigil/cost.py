@@ -113,7 +113,25 @@ def read_runs(since: dt.datetime, project: str | None = None) -> list[dict]:
     return out
 
 
-def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
+def work_seconds(r: dict) -> float:
+    """A run's work: an agent run's time to its first done (the linger after it is waiting, not work); a run without
+    one (a script, a timeout, a record from before 0.5.0) counts its whole duration."""
+    return float(r["work_s"] if r.get("work_s") is not None else r.get("duration_s") or 0)
+
+
+def run_row(r: dict) -> dict:
+    """One run as `vigil cost --runs` reports it: what ran, when, how it ended, its work and what it cost."""
+    return {
+        "project": r["project"], "job": r["job"], "kind": r.get("kind"),
+        "start": r.get("start"), "end": r.get("end"), "trigger": r.get("trigger"), "result": r.get("result"),
+        "duration_s": r.get("duration_s"), "work_s": round(work_seconds(r), 1), "turns": r.get("turns"),
+        "profile": r.get("profile"), "model": r.get("model"), "session_id": r.get("session_id"),
+        "tokens": (r.get("tokens") or {}).get("total"), "tokens_unknown": bool(r.get("tokens_error")),
+        "usage_delta": r.get("usage_delta") or {},
+    }
+
+
+def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime, with_runs: bool = False) -> dict:
     jobs: dict[str, dict] = {}
     total = {"runs": 0, "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0, "work_s": 0.0, "tokens": empty_tokens(),
              "tokens_unknown": 0}
@@ -133,9 +151,7 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
             elif r.get("result") not in ("ok", None):
                 agg["failed"] += 1
             agg["duration_s"] += float(r.get("duration_s") or 0)
-            # the work: an agent run's time to its first done (the linger after it is waiting, not work); a run
-            # without one (a script, a timeout, an older record) counts its whole duration
-            agg["work_s"] += float(r["work_s"] if r.get("work_s") is not None else r.get("duration_s") or 0)
+            agg["work_s"] += work_seconds(r)
             if r.get("tokens_error"):
                 agg["tokens_unknown"] += 1  # a session ran, but its transcript gave no count: the sums are a floor
             for k, v in ((r.get("tokens") or {}).get("total") or {}).items():
@@ -156,7 +172,7 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
     for agg in (*jobs.values(), total):
         agg["duration_s"] = round(agg["duration_s"], 1)
         agg["work_s"] = round(agg["work_s"], 1)
-    return {
+    out = {
         "schema": SCHEMA,
         "since": state.iso(since),
         "until": state.iso(until),
@@ -168,6 +184,10 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime) -> dict:
         "note": "tokens are exact, or a floor where tokens_unknown counts runs without a transcript count; "
                 "usage deltas are an upper bound (other sessions share the profile's windows)",
     }
+    if with_runs:  # every run in the period, oldest first, with the same work rule as the sums
+        out["runs"] = [run_row(r) for r in sorted(runs, key=lambda r: r.get("start") or "")
+                       if r.get("result") != "skipped"]
+    return out
 
 
 def fmt_tokens(n: int) -> str:

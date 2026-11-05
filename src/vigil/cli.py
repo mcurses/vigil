@@ -201,7 +201,7 @@ def cmd_cost(args) -> int:
         since = since if since.tzinfo else since.astimezone()
     else:
         since = until - dt.timedelta(days=args.days)
-    data = cost.summarize(cost.read_runs(since, args.project), since, until)
+    data = cost.summarize(cost.read_runs(since, args.project), since, until, with_runs=args.runs)
     if args.json:
         json.dump(data, sys.stdout, indent=2)
         print()
@@ -229,6 +229,18 @@ def cmd_cost(args) -> int:
         n = data["total"]["tokens_unknown"]
         print(f"\n?: a floor; {n} agent run{'s' if n != 1 else ''} gave no token count (transcript missing or "
               "unreadable; `vigil status -v` names it)")
+    if args.runs and data.get("runs"):
+        print("\nEach run (WORK is the work, TOTAL the whole run with its linger):")
+        rows = [("START", "JOB", "TRIGGER", "RESULT", "WORK", "TOTAL", "OUTPUT", "USAGE Δ")]
+        for r in data["runs"]:
+            t = r["tokens"] or {}
+            delta = ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(r["usage_delta"].items())) or "-"
+            rows.append(((r["start"] or "?")[:16].replace("T", " "), f"{r['project']}/{r['job']}", r["trigger"] or "?",
+                         r["result"] or "?", format_duration(r["work_s"]), format_duration(r["duration_s"] or 0),
+                         (cost.fmt_tokens(t["output"]) if t else "?" if r["tokens_unknown"] else "-"), delta))
+        widths = [max(len(x[i]) for x in rows) for i in range(len(rows[0]))]
+        for x in rows:
+            print("  ".join(c.ljust(w) for c, w in zip(x, widths)).rstrip())
     if data["usage_delta_by_profile"]:
         print("\nShare of each profile's windows used by these runs (upper bound):")
         for prof, ws in sorted(data["usage_delta_by_profile"].items()):
@@ -447,6 +459,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--days", type=int, default=7, help="the last N days")
     p.add_argument("--since", help="from this date or ISO time instead")
     p.add_argument("--project", help="only this project")
+    p.add_argument("--runs", action="store_true", help="also each run: when, how it ended, its work and its cost")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_cost)
     p = with_file(sub.add_parser("run", help="run a job now, through the same wrapper"))

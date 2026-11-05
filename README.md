@@ -187,7 +187,12 @@ same profile spend from the same windows at the same time. `vigil cost` adds the
 `stopped`, `duration_s`, `work_s`, `tokens` (input, output, cache_read, cache_write), `tokens_unknown`, `by_model` and
 `usage_delta` (per profile, per window). Window keys are Claude's own names as the usage command reports them:
 `five_hour`, `seven_day`, and per-model ones such as `seven_day_<model>`; vigil passes them through (only `five_hour` and `seven_day*` gate a run) and only its
-table turns them into words. Run results are `ok`, `failed`, `timeout`, `stopped` and `skipped`.
+table turns them into words. Run results are `ok`, `failed`, `timeout`, `stopped` and `skipped`. With `--runs`
+the JSON also carries `runs`: one row per run in the period (oldest first) with `start`, `end`, `trigger`, `result`,
+`duration_s`, `work_s`, `turns`, `profile`, `model`, `session_id`, `tokens`, `tokens_unknown` and `usage_delta`.
+`work_s` is the work: an agent run's time to its first done (the linger after it is waiting, not work); a run without
+one (a script, a timeout, a record from before 0.5.0) counts its whole duration, and the rows add up to the job's
+`work_s`.
 
 The job's folder must be trusted by that profile: run `claude` there once and accept the prompt. Otherwise the run
 fails with that reason. What vigil relies on in the Claude CLI is written down in
@@ -229,7 +234,7 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 | `vigil status [--json] [--project P] [--owner O] [-v]` | every job installed on this machine, with a legend of the states shown; `--owner` keeps the jobs whose owner contains the text (`human:max`, `maintainer`), so "which jobs are mine, and where are they defined" is one command; `-v` adds why, the job file it comes from, session, profile, attach command and last log. TOOK is the work: for an agent job the time to its first done (the linger after it is waiting, not work), for a script the run. `list` is the same. |
 | `vigil run <job>` | runs a job now, through the same wrapper |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
-| `vigil cost [--days N \| --since DATE] [--project P] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
+| `vigil cost [--days N \| --since DATE] [--project P] [--runs] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas; `--runs` adds each run with its work, its whole time and its cost. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session. A keepalive job is taken out of launchd as well, which would otherwise start it again within its restart delay; `vigil apply` loads it again. A stopped run counts as neither ok nor failed. |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
