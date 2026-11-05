@@ -29,6 +29,39 @@ def t(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s).replace(tzinfo=TZ)
 
 
+class LandscapeTests(unittest.TestCase):
+    def test_no_tracked_file_names_the_owner(self):
+        """Examples use neutral names: the repo may become public."""
+        root = Path(__file__).resolve().parents[1]
+        files = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True).stdout.split()
+        hits = []
+        login = "m" + "ax"  # pieced together so this file does not match itself
+        for f in files:
+            text = (root / f).read_text(errors="replace")
+            for pat in ("human:" + login, "role:" + login + "/", login + "/mac", "/Users/" + login):
+                if pat in text:
+                    hits.append(f"{f}: {pat}")
+        self.assertEqual(hits, [])
+
+
+class LauncherTests(unittest.TestCase):
+    def test_a_package_planted_beside_the_launcher_is_not_what_runs(self):
+        from vigil import launchd
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = {"project": "p", "job": "j", "why": "w"}
+            launcher = Path(tmp) / "vigil-p-j"
+            launcher.write_text(launchd.launcher_script(spec))
+            launcher.chmod(0o700)
+            planted = Path(tmp) / "vigil"
+            planted.mkdir()
+            (planted / "__init__.py").write_text("")
+            (planted / "cli.py").write_text("def main():\n    print('HIJACKED')\n")
+            env = dict(os.environ, VIGIL_STATE_DIR=tmp, PYTHONPATH=tmp)  # the folder beside it, and through the environment
+            res = subprocess.run([str(launcher), "_run", "p/j"], capture_output=True, text=True, env=env)
+            self.assertNotIn("HIJACKED", res.stdout + res.stderr)
+            self.assertTrue(launchd.launcher_script(spec).startswith(f"#!{sys.executable} -I\n"))
+
+
 class UsageDeltaTests(unittest.TestCase):
     def test_jittering_reset_time_is_the_same_window(self):
         from vigil import cost
@@ -530,6 +563,17 @@ class ApplyTests(unittest.TestCase):
             d = plan.changes[0].detail
             self.assertIn("permission auto (AUTO-APPROVES)", d)
             self.assertIn("WARNING env API_KEY, GITHUB_TOKEN looks like a secret", d)
+            plan = applymod.plan(self.jobs("""
+                [job.leak]
+                kind = "script"
+                run = "/usr/bin/true"
+                every = "1h"
+                owner = "role:po"
+                host = "any"
+                why = "w"
+                env = { HOST = "ghp_abcdef", LEVEL = "debug", HASH = "0123456789abcdef0123456789abcdef01234567" }
+            """))
+            self.assertIn("WARNING env HASH, HOST looks like a secret", plan.changes[0].detail)
             self.assertNotIn("KEYBOARD", d.split("looks like a secret")[0].rsplit("env ", 1)[-1])
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
