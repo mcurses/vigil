@@ -455,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
                     "vigil/jobs.toml, apply installs them on this Mac, status says whether each is ok, failing or late.",
         epilog="Start here: `vigil init` writes an annotated vigil/jobs.toml in this project. "
                "Jobs run while the Mac is awake: launchd fires a missed time on wake, nothing runs while the Mac is off. "
-               "AXOS (role, bell, channel) is optional: agent jobs run without it.",
+               "AXOS (role, bell) is optional: agent jobs run without it.",
     )
     ap.add_argument("--version", action=_Version, help="the installed version (and whether this checkout differs)")
     sub = ap.add_subparsers(dest="cmd", metavar="<command>")

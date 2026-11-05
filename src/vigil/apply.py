@@ -34,10 +34,16 @@ class Plan:
         return [c for c in self.changes if c.action == "conflict"]
 
 
+_GONE_AGENT_KEYS = ("channel", "when_done")  # retired in 0.6.0; never a settings change
+
+
 def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
-    return {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at")}
+    out = {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at")}
+    if isinstance(out.get("agent"), dict):  # a spec installed before the cleanup still carries the retired keys
+        out["agent"] = {k: v for k, v in out["agent"].items() if k not in _GONE_AGENT_KEYS}
+    return out
 
 
 def changed_keys(old_spec: dict | None, spec: dict) -> list[str]:
@@ -362,12 +368,6 @@ def describe(spec: dict, key: str) -> str:
                 out.append(f"{k} {a[k]}")
         if a.get("bell"):
             out.append("bell (AXOS mail wakes it)")
-        from vigil.agent import wants_channel
-
-        if "channel" not in a:
-            out.append("AXOS channel (the default before 0.5.0)")  # a spec from an older vigil: it was on
-        else:
-            out.append("AXOS channel" if wants_channel(a.get("account", "default"), a) else "no AXOS channel")
         return ", ".join(out)
     if key == "shell":
         return "SHELL" if v else "no shell"

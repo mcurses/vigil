@@ -365,7 +365,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
                 current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
                 session_id=info["claude_id"], session_uuid=None, transcript=None,
-                profile=info["profile"], channel_requested=info["channel"], role=info.get("role"), agent_state="starting",
+                profile=info["profile"], role=info.get("role"), agent_state="starting",
             )
             extra["role"] = info.get("role")  # the role the session was asked to claim; AXOS says who claimed what
             try:
@@ -380,10 +380,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write(f"# vigil: stopped by signal {stop_flag[0]}, stopping the session\n")
             if error and error.startswith("blocked on a prompt"):
                 log.write("# vigil: the session sits on a prompt nobody can answer here, stopping it\n")
-            if result in ("timeout", "stopped") or spec["agent"].get("when_done", "stop") == "stop" \
-                    or (error or "").startswith("blocked on a prompt"):
-                agent.stop_session(info["claude_id"], env)
-                log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
+            agent.stop_session(info["claude_id"], env)
+            log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
             extra["session_id"] = info["claude_id"]
             if info.get("session_uuid"):
                 tpath = agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])

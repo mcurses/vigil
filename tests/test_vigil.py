@@ -639,7 +639,7 @@ class ApplyTests(unittest.TestCase):
             d = plan.changes[0].detail
             self.assertTrue(d.startswith(
                 "03:00, owner role:po, agent profile p, permission bypassPermissions (BYPASSES PERMISSIONS), "
-                "prompt 'do the round', no AXOS channel, why 'w'"), d)
+                "prompt 'do the round', why 'w'"), d)
             plan = applymod.plan(self.jobs("""
                 [job.leak]
                 kind = "agent"
@@ -670,6 +670,32 @@ class ApplyTests(unittest.TestCase):
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
             os.environ["VIGIL_CONFIG"] = old_cfg
+
+    def test_retired_agent_keys_in_an_installed_spec_are_no_settings_change(self):
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        (self.tmp / ".claude-p").mkdir()
+        (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        try:
+            body = """
+                project = "demo"
+                [job.round]
+                kind = "agent"
+                prompt = "do the round"
+                profile = "p"
+                permission = "acceptEdits"
+                at = "03:00"
+                host = "any"
+                owner = "role:po"
+                why = "w"
+            """
+            applymod.execute(applymod.plan(self.jobs(body)))
+            old = state.read_spec("demo", "round")
+            self.assertNotIn("channel", old["agent"])
+            old["agent"].update(channel=False, when_done="stop")  # what a spec installed by 0.6.0 carries
+            state.write_spec(old)
+            self.assertEqual([c.action for c in applymod.plan(self.jobs(body)).changes], ["unchanged"])
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
     def test_same_project_name_from_another_folder_is_a_conflict(self):
         applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
@@ -1049,8 +1075,7 @@ class AgentJobFileTests(unittest.TestCase):
         j = self.load('brief = "docs/OWNER.md"\nprofile = "alpha"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
         sha = hashlib.sha256(b"do the round").hexdigest()[:12]
         self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "brief_sha": sha, "brief_lines": 1,
-                                   "model": "sonnet", "permission": "acceptEdits", "role": "maintainer", "channel": False,
-                                   "when_done": "stop"})
+                                   "model": "sonnet", "permission": "acceptEdits", "role": "maintainer"})
         self.assertIsNone(j.run)
 
     def test_permission_is_said_and_bypass_needs_the_local_config(self):
@@ -1469,7 +1494,7 @@ class AgentRunTests(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         cfg = self.tmp / "config.toml"
-        cfg.write_text('no_channel_profiles = ["team*"]\n')
+        cfg.write_text("")
         self._old_cfg = os.environ.get("VIGIL_CONFIG")
         os.environ["VIGIL_CONFIG"] = str(cfg)
 
@@ -1483,7 +1508,7 @@ class AgentRunTests(unittest.TestCase):
 
     def spec(self, account="alpha", timeout=None, **agent):
         a = {"account": account, "prompt": "do the round", "role": "maintainer", "model": "sonnet",
-             "permission": "acceptEdits", "when_done": "stop", "linger_s": 0}
+             "permission": "acceptEdits", "linger_s": 0}
         a.update(agent)
         return {
             "project": "demo", "job": "daily", "label": "vigil.demo.daily", "kind": "agent",
@@ -1508,7 +1533,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIsNone(start["VIGIL_JOB"])  # nothing of the job goes to claude --bg: the daemon would keep it
         self.assertEqual(Path(start["cwd"]).resolve(), self.repo.resolve())
         argv = start["argv"]
-        self.assertNotIn("--dangerously-load-development-channels", argv)  # off unless the job asks (it never wakes a background session)
+        self.assertNotIn("--dangerously-load-development-channels", argv)  # never started: it never wakes a background session
         self.assertIn("--bg", argv)
         self.assertEqual(argv[argv.index("--model") + 1], "sonnet")
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "acceptEdits")
@@ -1612,25 +1637,12 @@ time.sleep(60)
         a, b = load(tmp / "vigil" / "jobs.toml").jobs
         self.assertEqual((a.agent["linger_s"], b.agent["linger_s"]), (1200, 0))
 
-    def test_channel_only_when_the_job_asks(self):
-        runner.run_job(self.spec(channel=True), "manual")
-        argv = self.calls()[0]["argv"]
-        self.assertEqual(argv[:2], ["--dangerously-load-development-channels", "plugin:axos@axos"])
-        hb = state.read_heartbeat("demo", "daily")
-        self.assertTrue(hb["channel_requested"])  # what vigil asked for, not a capability it checked
-        self.assertNotIn("channel", hb)
-
-    def test_configured_profile_gets_no_channel(self):
-        runner.run_job(self.spec(account="team", channel=True), "manual")
-        self.assertNotIn("--dangerously-load-development-channels", self.calls()[0]["argv"])
-
-    def test_channel_off(self):
-        runner.run_job(self.spec(channel=False), "manual")
-        self.assertNotIn("--dangerously-load-development-channels", self.calls()[0]["argv"])
-
-    def test_keep_session(self):
-        runner.run_job(self.spec(when_done="keep"), "manual")
-        self.assertFalse(any(c["argv"][:1] == ["stop"] for c in self.calls()))
+    def test_no_channel_and_the_session_is_stopped_even_for_an_old_spec(self):
+        runner.run_job(self.spec(channel=True, when_done="keep"), "manual")  # a spec installed before the cleanup
+        calls = self.calls()
+        self.assertNotIn("--dangerously-load-development-channels", calls[0]["argv"])
+        self.assertEqual(calls[-1]["argv"], ["stop", "abcd0000"])
+        self.assertNotIn("channel_requested", state.read_heartbeat("demo", "daily"))
 
     def test_timeout_stops_session(self):
         os.environ["VIGIL_TEST_CLAUDE_MODE"] = "never"
@@ -1697,7 +1709,7 @@ time.sleep(60)
         os.environ["VIGIL_BLOCKED_GRACE_S"] = "0.3"
         try:
             t0 = time.time()
-            self.assertEqual(runner.run_job(self.spec(timeout=30, when_done="keep"), "launchd"), 1)
+            self.assertEqual(runner.run_job(self.spec(timeout=30), "launchd"), 1)
             self.assertLess(time.time() - t0, 10)  # not the timeout
             hb = state.read_heartbeat("demo", "daily")
             self.assertEqual(hb["last_result"], "failed")

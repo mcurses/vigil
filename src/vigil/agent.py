@@ -21,7 +21,6 @@ from pathlib import Path
 
 from vigil import config, state
 
-CHANNEL_ARGS = ["--dangerously-load-development-channels", "plugin:axos@axos"]
 DEFAULT_TIMEOUT_S = 2 * 3600
 _ID_RE = re.compile(r"backgrounded\s*·\s*([0-9a-f]{6,})", re.I)
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
@@ -96,17 +95,6 @@ def axos_installed(account: str) -> bool:
         return False
 
 
-def wants_channel(account: str, spec_agent: dict) -> bool:
-    """Whether to start the session with the AXOS plugin loaded as a channel: only when the job says channel = true,
-    the local config does not exclude the profile (no_channel_profiles, e.g. a team account whose admin hasn't
-    allowed channels) and the plugin is there."""
-    if not spec_agent.get("channel"):
-        return False  # off unless the job asks: a background session's channel never comes up (the doc), bell wakes it
-    if not config.channel_allowed(account):
-        return False
-    return axos_installed(account)
-
-
 def brief_changed(spec: dict) -> bool | None:
     """Whether the brief file differs from the one recorded at apply. None: no brief, or a spec from before the sha
     was recorded, or the file is unreadable now."""
@@ -154,8 +142,6 @@ def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
 def _ending(spec: dict, axos: bool = True) -> str:
     timeout = spec.get("timeout_s") or DEFAULT_TIMEOUT_S
     linger = linger_seconds(spec, timeout)
-    if spec["agent"].get("when_done") == "keep":
-        return "When the work for this run is finished, end your turn; this session stays open afterwards."
     if linger <= 0:
         return "When the work for this run is finished, end your turn; vigil then closes this session."
     close = state.now() + _td(timeout)
@@ -171,12 +157,9 @@ def _ending(spec: dict, axos: bool = True) -> str:
                if axos and spec["agent"].get("role") else "."))
 
 
-def start_argv(spec: dict, prompt: str, channel: bool) -> list[str]:
+def start_argv(spec: dict, prompt: str) -> list[str]:
     a = spec["agent"]
-    argv = [claude_bin()]
-    if channel:
-        argv += CHANNEL_ARGS
-    argv += ["--bg", "-n", f"vigil {spec['project']}/{spec['job']}"]
+    argv = [claude_bin(), "--bg", "-n", f"vigil {spec['project']}/{spec['job']}"]
     if a.get("model"):
         argv += ["--model", a["model"]]
     if a.get("permission"):
@@ -190,14 +173,13 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     problem = check_profile(account)
     if problem:
         raise AgentError(problem)
-    channel = wants_channel(account, spec["agent"])
     axos = axos_installed(account)
     role = spec["agent"].get("role")
     if role and not axos:
         log.write(f"# role {role}: the AXOS plugin is not in profile {account}; the session is not asked to claim it\n")
     prompt = build_prompt(spec, trigger, axos)
-    argv = start_argv(spec, prompt, channel)
-    log.write(f"# profile={account} channel={'axos' if channel else 'off'} role={role if role and axos else '-'}\n"
+    argv = start_argv(spec, prompt)
+    log.write(f"# profile={account} role={role if role and axos else '-'}\n"
               "# prompt:\n")
     log.write("".join(f"#   {line}\n" for line in prompt.splitlines()))
     log.flush()
@@ -212,7 +194,7 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     if res.returncode != 0 or not m:
         reason = out.strip().splitlines()[0] if out.strip() else f"exit {res.returncode}"
         raise AgentError(f"claude --bg failed: {reason}")
-    return {"claude_id": m.group(1), "profile": account, "channel": channel, "role": role if axos else None}
+    return {"claude_id": m.group(1), "profile": account, "role": role if axos else None}
 
 
 def _parse_listing(text: str) -> list | None:

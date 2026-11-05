@@ -385,7 +385,6 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
     else:
         raise JobFileError("agent jobs say permission explicitly: one of "
                            f"{', '.join(sorted(_PERMISSION_MODES))} (acceptEdits is the usual one)")
-    agent["channel"], agent["when_done"] = False, "stop"  # retired fields; the spec keeps the keys
     if "bell" in raw:
         if not isinstance(raw["bell"], bool):
             raise JobFileError("bell must be true or false")

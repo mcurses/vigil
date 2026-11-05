@@ -1,23 +1,22 @@
 """Machine-local settings, outside any repo: $VIGIL_CONFIG, else ~/.config/vigil/config.toml.
 
     usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile>/usage/last-usage.json
-    no_channel_profiles = ["*team*"]                         # profiles (fnmatch) whose agent jobs get no AXOS channel
     trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions)
 
-Everything here is optional; without the file vigil reads no usage, gives every agent job the channel, and refuses
-bypassPermissions everywhere.
+Everything here is optional; without the file vigil reads no usage and refuses auto and bypassPermissions
+everywhere.
 """
 
 from __future__ import annotations
 
-import fnmatch
 import os
 import shlex
 import tomllib
 from pathlib import Path
 
 _KNOWN = {"usage_command", "no_channel_profiles", "trusted_roots", "bypass_roots", "bypass_projects"}
-_RETIRED = {"bypass_projects": "it is no longer read: consent goes by folder, list it in trusted_roots",
+_RETIRED = {"no_channel_profiles": "the AXOS channel is no longer started; a background session's channel never came up",
+            "bypass_projects": "it is no longer read: consent goes by folder, list it in trusted_roots",
             "bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
 UNATTENDED_MODES = ("auto", "bypassPermissions")  # the modes that act as the user without a person
 
@@ -57,11 +56,6 @@ def usage_command() -> list[str] | None:
         return None
     argv = shlex.split(cmd) if isinstance(cmd, str) else [str(a) for a in cmd]
     return [os.path.expanduser(argv[0]), *argv[1:]] if argv else None
-
-
-def channel_allowed(profile: str) -> bool:
-    patterns = load().get("no_channel_profiles") or []
-    return not any(fnmatch.fnmatch(profile, pat) for pat in patterns)
 
 
 def retired_settings() -> list[str]:
