@@ -372,6 +372,9 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
             raise JobFileError("brief must be a path inside the repository")
         if not (root / brief).is_file():
             raise JobFileError(f"brief {brief} does not exist in {root}")
+        real, top = (root / brief).resolve(), root.resolve()
+        if real != top and not str(real).startswith(str(top) + os.sep):
+            raise JobFileError(f"brief {brief} resolves to {real}, outside the repository: a brief is a file of the repo")
         agent["brief"] = brief
         # recorded at apply, so a commit that changes the brief shows at the next diff and apply, and a run or
         # status can say "brief changed since apply"

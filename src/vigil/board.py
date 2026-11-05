@@ -104,7 +104,8 @@ def feed_job(board_id: str, every_s: int, kind: str = "board") -> Job:
     return Job(
         project=PROJECT, name=KINDS[kind]["job"], kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
         host=[this_host()], owner="vigil", why=f"feeds {KINDS[kind]['what']} {board_id} in vinea", root=root,
-        run=[sys.executable, "-m", "vigil", kind, "feed", "--board", board_id], shell=False, cwd=root,
+        # -P: the working directory (the state root) is not on the import path, so nothing planted there runs
+        run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], shell=False, cwd=root,
         timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
         builtin=True, board=board_id,
     )

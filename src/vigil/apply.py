@@ -166,6 +166,9 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     new = launchd.render(spec)
     path = launchd.plist_path(job.label)
     recorded = (old_spec or {}).get("installed_sha")
+    if path.is_symlink():  # vigil writes plists, never links: a link there points launchd elsewhere
+        return Change("conflict", job.project, job.name, job.label,
+                      f"{path} is a symbolic link, not a file vigil wrote; remove it, then apply again")
     existing = path.read_bytes() if path.exists() else None
 
     if old_spec and old_spec.get("root") != spec["root"] and not force:
@@ -227,7 +230,7 @@ def _within(path: str, root: str) -> bool:
     return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
 
 
-_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why"}  # the fields that change what a fire runs
+_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why", "owner"}  # what a fire runs, and whose word it takes
 
 
 def _launcher_sha(spec: dict) -> str:

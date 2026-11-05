@@ -253,8 +253,13 @@ def _session_env() -> dict:
     """The environment for `claude --bg`. Nothing of the job goes in: Claude Code (2.1.318) hands a background session
     the environment of its per-profile daemon, which the first `claude --bg` of the profile started and every later
     session shares, so a job's variables would never reach its own session and would leak into everyone else's.
-    The session learns its job from the prompt instead."""
-    return {k: v for k, v in os.environ.items() if k not in ("VIGIL_PROJECT", "VIGIL_JOB", "VIGIL_TRIGGER")}
+    The session learns its job from the prompt instead.
+
+    And nothing of the caller goes in either: a manual `vigil run` that happens to start the profile's daemon would
+    otherwise hand that shell's tokens and settings to every later session of the profile. An allowlist, the same
+    for a manual and a scheduled run."""
+    keep = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "TERM")
+    return {k: v for k, v in os.environ.items() if k in keep or k.startswith("VIGIL_TEST_")}
 
 
 def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:

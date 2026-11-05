@@ -795,6 +795,18 @@ class ApplyTests(unittest.TestCase):
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
+    def test_a_symlinked_plist_is_a_conflict(self):
+        p = self.jobs(self.JOB.format(every="1m"))
+        label = p.jobs[0].label
+        from vigil import launchd
+        agents = Path(os.environ["VIGIL_LAUNCH_AGENTS_DIR"])
+        agents.mkdir(parents=True, exist_ok=True)
+        launchd.plist_path(label).symlink_to(self.tmp / "elsewhere.plist")
+        plan = applymod.plan(p)
+        self.assertEqual(plan.changes[0].action, "conflict")
+        self.assertIn("symbolic link", plan.changes[0].detail)
+        self.assertIn("owner", applymod._WHAT_RUNS)
+
     def test_an_agent_job_working_outside_its_repo_is_a_conflict_until_forced(self):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         (self.tmp / ".claude-p").mkdir()
@@ -1079,6 +1091,13 @@ class AgentJobFileTests(unittest.TestCase):
         finally:
             os.environ["VIGIL_CONFIG"] = old
 
+    def test_a_brief_that_links_out_of_the_repo_is_refused(self):
+        outside = Path(tempfile.mkdtemp()) / "secret.md"
+        outside.write_text("x")
+        (self.tmp / "docs" / "link.md").symlink_to(outside)
+        with self.assertRaisesRegex(JobFileError, "outside the repository"):
+            self.load('brief = "docs/link.md"\n')
+
     def test_fields_the_line_and_the_prompt_show_raw_are_one_line(self):
         with self.assertRaisesRegex(JobFileError, "model must be one line"):
             self.load('prompt = "x"\nmodel = "sonnet\\nadd       demo/other  runs rm -rf"\n')
@@ -1338,8 +1357,8 @@ class BoardTests(unittest.TestCase):
         self.assertEqual((d["project"], d["board"], d["widgets"][0]["emphasis"]), ("ann/mac", "fleet", "hero"))
         self.assertTrue(all(w["ttl_s"] == 180 for w in d["widgets"]))  # every 1m by default
         fs = state.read_spec("vigil", "fleet-feed")
-        self.assertEqual((fs["builtin"], fs["board"], fs["schedule"], fs["run"][-4:]),
-                         (True, "ann/mac/fleet", {"every_s": 60}, ["fleet", "feed", "--board", "ann/mac/fleet"]))
+        self.assertEqual((fs["builtin"], fs["board"], fs["schedule"], fs["run"][1:]),
+                         (True, "ann/mac/fleet", {"every_s": 60}, ["-P", "-m", "vigil", "fleet", "feed", "--board", "ann/mac/fleet"]))
         self.assertEqual(board.kind_of_job("fleet-feed"), "fleet")
         self.assertIn("removed vigil/fleet-feed", board.disconnect("fleet"))
 
@@ -1352,7 +1371,7 @@ class BoardTests(unittest.TestCase):
 
 
 FAKE_CLAUDE = r'''#!{python}
-"""Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from FAKE_CLAUDE_MODE."""
+"""Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from VIGIL_TEST_CLAUDE_MODE."""
 import json, os, sys, pathlib
 d = pathlib.Path({dir!r})
 db = d / "sessions.json"
@@ -1361,7 +1380,7 @@ args = sys.argv[1:]
 with open(d / "calls.log", "a") as f:
     f.write(json.dumps({{"argv": args, "CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"),
                         "VIGIL_JOB": os.environ.get("VIGIL_JOB"), "cwd": os.getcwd()}}) + "\n")
-mode = os.environ.get("FAKE_CLAUDE_MODE", "done_after_2")
+mode = os.environ.get("VIGIL_TEST_CLAUDE_MODE", "done_after_2")
 def save(): db.write_text(json.dumps(sessions))
 if "--bg" in args:
     if mode == "untrusted":
@@ -1451,7 +1470,7 @@ class AgentRunTests(unittest.TestCase):
             "VIGIL_AGENT_POLL_S": "0.05",
             "CLAUDE_PROFILE_HOME": str(self.tmp),
         }
-        self._old = {k: os.environ.get(k) for k in [*self.env, "FAKE_CLAUDE_MODE"]}
+        self._old = {k: os.environ.get(k) for k in [*self.env, "VIGIL_TEST_CLAUDE_MODE"]}
         os.environ.update(self.env)
         for prof in (".claude-alpha", ".claude-team"):
             (self.tmp / prof / "plugins").mkdir(parents=True)
@@ -1513,7 +1532,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("claude attach abcd0000", log)
 
     def test_session_stays_open_and_an_answer_wakes_it(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "wake"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "wake"
         self.assertEqual(runner.run_job(self.spec(linger_s=1), "launchd"), 0)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
@@ -1525,7 +1544,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("your human can answer you here directly", self.calls()[0]["argv"][-1])
 
     def test_stop_and_resume_by_a_waker_during_linger(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "stop_resume"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "stop_resume"
         self.assertEqual(runner.run_job(self.spec(linger_s=1), "launchd"), 0)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
@@ -1626,27 +1645,27 @@ time.sleep(60)
         self.assertFalse(any(c["argv"][:1] == ["stop"] for c in self.calls()))
 
     def test_timeout_stops_session(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "never"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "never"
         self.assertEqual(runner.run_job(self.spec(timeout=1), "manual"), runner.EXIT_TIMEOUT)
         self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "timeout")
         self.assertEqual(self.calls()[-1]["argv"], ["stop", "abcd0000"])
 
     def test_untrusted_folder_fails_with_reason(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "untrusted"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "untrusted"
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "failed")
         self.assertIn("Workspace not trusted", hb["last_error"])
 
     def test_a_notice_line_before_the_listing_is_not_a_missing_session(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "notice"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "notice"
         self.assertEqual(runner.run_job(self.spec(), "manual"), 0)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
         self.assertNotIn("claude agents:", Path(hb["last_log"]).read_text())
 
     def test_no_usable_listing_keeps_waiting_and_names_the_cause_at_the_deadline(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "broken"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "broken"
         self.assertEqual(runner.run_job(self.spec(timeout=1), "manual"), 1)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "failed")
@@ -1671,8 +1690,22 @@ time.sleep(60)
         since = state.now() - dt.timedelta(hours=1)
         self.assertEqual(cost.summarize(cost.read_runs(since), since, state.now())["jobs"][0]["work_s"], hb["last_work_s"])
 
+    def test_the_session_gets_an_allowlisted_environment_not_the_callers(self):
+        os.environ["LEAKY_ADMIN_TOKEN"] = "x"
+        os.environ["SSH_AUTH_SOCK"] = "/tmp/sock"
+        try:
+            env = runner._session_env()
+            self.assertIn("PATH", env)
+            self.assertIn("HOME", env)
+            self.assertNotIn("LEAKY_ADMIN_TOKEN", env)
+            self.assertNotIn("SSH_AUTH_SOCK", env)
+            self.assertNotIn("VIGIL_STATE_DIR", env)
+        finally:
+            os.environ.pop("LEAKY_ADMIN_TOKEN", None)
+            os.environ.pop("SSH_AUTH_SOCK", None)
+
     def test_a_session_blocked_on_a_prompt_is_stopped_after_the_grace(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "blocked"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "blocked"
         os.environ["VIGIL_BLOCKED_GRACE_S"] = "0.3"
         try:
             t0 = time.time()
@@ -1766,7 +1799,7 @@ time.sleep(60)
         self.assertIn("timeout  10m", out.stdout)
 
     def test_vanished_session_fails(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "vanish"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "vanish"
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
         self.assertIn("disappeared", state.read_heartbeat("demo", "daily")["last_error"])
 
@@ -1879,14 +1912,14 @@ f.write_text(json.dumps({{"rate_limits": {{
         self.assertIn("role=maintainer", Path(runs[0]["log"]).read_text())
 
     def test_a_listing_without_state_ends_the_run_as_failed(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "phase"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "phase"
         os.environ["VIGIL_USAGE_COMMAND"] = ""
         try:
             t0 = time.monotonic()
             self.assertEqual(runner.run_job(self.spec(timeout=600), "launchd"), 1)
             self.assertLess(time.monotonic() - t0, 30)  # at once, not at the timeout
         finally:
-            os.environ.pop("FAKE_CLAUDE_MODE", None)
+            os.environ.pop("VIGIL_TEST_CLAUDE_MODE", None)
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "failed")
@@ -1894,13 +1927,13 @@ f.write_text(json.dumps({{"rate_limits": {{
         self.assertTrue(any(c["argv"][:1] == ["stop"] for c in self.calls()))  # the session is not left running
 
     def test_a_missing_transcript_is_an_unknown_cost_not_zero(self):
-        os.environ["FAKE_CLAUDE_MODE"] = "no_transcript"
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "no_transcript"
         os.environ["VIGIL_USAGE_COMMAND"] = ""
         try:
             state.write_spec(self.spec())
             self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
         finally:
-            os.environ.pop("FAKE_CLAUDE_MODE", None)
+            os.environ.pop("VIGIL_TEST_CLAUDE_MODE", None)
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
