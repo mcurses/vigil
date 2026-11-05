@@ -1100,6 +1100,12 @@ class AgentJobFileTests(unittest.TestCase):
             from vigil import config
             self.assertEqual(len(config.retired_settings()), 1)
             self.assertIn("trusted_roots", config.retired_settings()[0])
+            cfg.write_text('no_channel_profiles = ["team*"]\n')  # read by nothing now, and apply says so
+            self.assertEqual(len(config.retired_settings()), 1)
+            self.assertIn("no longer started", config.retired_settings()[0])
+            cfg.write_text('bypass_projects = ["demo"]\n')  # retired long enough: now an unknown setting
+            with self.assertRaisesRegex(config.ConfigError, "unknown settings: bypass_projects"):
+                config.load()
         finally:
             os.environ["VIGIL_CONFIG"] = old
 

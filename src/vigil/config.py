@@ -14,9 +14,8 @@ import shlex
 import tomllib
 from pathlib import Path
 
-_KNOWN = {"usage_command", "no_channel_profiles", "trusted_roots", "bypass_roots", "bypass_projects"}
+_KNOWN = {"usage_command", "no_channel_profiles", "trusted_roots", "bypass_roots"}
 _RETIRED = {"no_channel_profiles": "the AXOS channel is no longer started; a background session's channel never came up",
-            "bypass_projects": "it is no longer read: consent goes by folder, list it in trusted_roots",
             "bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
 UNATTENDED_MODES = ("auto", "bypassPermissions")  # the modes that act as the user without a person
 
