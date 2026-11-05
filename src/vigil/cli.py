@@ -437,6 +437,15 @@ def version_line() -> str:
     return line
 
 
+class _Help(argparse.HelpFormatter):
+    """The help lists the commands a person uses: the hidden ones (an alias, the launcher's entry) stay out."""
+
+    def _format_action(self, action):
+        if isinstance(action, argparse._SubParsersAction):
+            action._choices_actions = [a for a in action._choices_actions if a.help != argparse.SUPPRESS]
+        return super()._format_action(action)
+
+
 class _Version(argparse.Action):
     def __init__(self, option_strings, dest, **kw):
         super().__init__(option_strings, dest, nargs=0, **kw)
@@ -449,6 +458,7 @@ class _Version(argparse.Action):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="vigil",
+        formatter_class=_Help,
         description="Per-project background jobs on launchd, with heartbeats: a project lists its jobs in "
                     "vigil/jobs.toml, apply installs them on this Mac, status says whether each is ok, failing or late.",
         epilog="Start here: `vigil init` writes an annotated vigil/jobs.toml in this project. "

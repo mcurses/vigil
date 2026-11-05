@@ -45,6 +45,22 @@ class LandscapeTests(unittest.TestCase):
         self.assertEqual(hits, [])
 
 
+class HelpTests(unittest.TestCase):
+    def test_the_help_hides_the_alias_and_the_launcher_entry(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            main(["--help"])
+        text = out.getvalue()
+        self.assertNotIn("SUPPRESS", text)
+        self.assertNotIn("_run", text)
+        self.assertNotIn("\n    list ", text)
+        self.assertIn("fleet", text)
+
+
 class InitTests(unittest.TestCase):
     def test_the_template_names_no_machine(self):
         import socket
