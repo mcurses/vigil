@@ -1613,6 +1613,12 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(statusmod.job_status(s, {}, state.now())["state"], "unloaded")
         json.dumps(statusmod.job_status(s, loaded, state.now()))
         self.assertEqual(statusmod.job_status(s, None, state.now())["state"], "unknown")  # no launchd listing
+        # where it is defined, so another session finds the job file without a search
+        st = statusmod.job_status(s, loaded, state.now())
+        self.assertEqual((st["root"], st["file"]), (s["root"], str(Path(s["root"]) / "vigil" / "jobs.toml")))
+        self.assertIsNone(statusmod.job_status(dict(s, builtin=True), loaded, state.now())["file"])
+        self.assertEqual([j["job"] for j in statusmod.collect(owner="ME")["jobs"]], ["j"])  # case does not matter
+        self.assertEqual(statusmod.collect(owner="human:")["jobs"], [])
 
     def test_a_reused_pid_is_not_this_job(self):
         s = self.spec(["/usr/bin/true"])

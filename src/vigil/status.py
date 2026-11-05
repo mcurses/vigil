@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import datetime as dt
+from pathlib import Path
 
 from vigil import launchd, state
-from vigil.jobfile import this_host
+from vigil.jobfile import JOB_FILE, this_host
 from vigil.runner import _same_process
 from vigil.schedule import Schedule
 
@@ -78,6 +79,10 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "host": spec["host"],
         "owner": spec["owner"],
         "why": spec["why"],
+        # where the job is defined, so "where do my jobs live" reads off the listing; a builtin job (the board
+        # feed) comes from a vigil command, not from a file
+        "root": spec.get("root"),
+        "file": None if spec.get("builtin") else str(Path(spec["root"]) / JOB_FILE) if spec.get("root") else None,
         "state": st,
         "loaded": is_loaded,
         "running_pid": hb.get("pid") if running else None,
@@ -109,7 +114,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
 
 _FIELDS = (
-    "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "state", "loaded",
+    "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "profile", "transcript", "last_tokens_error", "applied_at",
@@ -117,9 +122,13 @@ _FIELDS = (
 )
 
 
-def collect(project: str | None = None) -> dict:
+def collect(project: str | None = None, owner: str | None = None) -> dict:
+    """Every installed job's status. owner keeps the jobs whose owner contains the text (case-insensitive), so
+    `--owner human:max` or `--owner max` answers "which jobs are mine"."""
     now = state.now()
     loaded = launchd.loaded_labels()
     jobs = [job_status(s, loaded, now) for s in state.installed_specs(project, include_unreadable=True)]
+    if owner:
+        jobs = [j for j in jobs if owner.lower() in (j.get("owner") or "").lower()]
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
             "launchctl": "ok" if loaded is not None else "unavailable", "jobs": jobs}

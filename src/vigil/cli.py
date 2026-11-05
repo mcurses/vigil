@@ -133,7 +133,7 @@ def _ago(iso: str | None, now) -> str:
 
 
 def cmd_status(args) -> int:
-    data = statusmod.collect(args.project)
+    data = statusmod.collect(args.project, args.owner)
     if args.json:
         json.dump(data, sys.stdout, indent=2)
         print()
@@ -152,7 +152,11 @@ def cmd_status(args) -> int:
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", j["state"], j["schedule_text"] or "-", last,
                      result, format_duration(j["last_duration_s"]), nxt, j["owner"] or "-"))
     if len(rows) == 1:
-        if args.project:
+        if args.owner:
+            owners = sorted({s.get("owner") or "-" for s in state.installed_specs(args.project)})
+            print(f"no jobs with an owner containing {args.owner!r}"
+                  + (f"; owners here: {', '.join(owners)}" if owners else "; nothing is installed"))
+        elif args.project:
             projects = sorted({s["project"] for s in state.installed_specs()})
             print(f"no jobs of project {args.project} on this machine"
                   + (f"; installed: {', '.join(projects)}" if projects else "; nothing is installed"))
@@ -168,6 +172,10 @@ def cmd_status(args) -> int:
     if args.verbose:
         for j in data["jobs"]:
             print(f"\n{j['project']}/{j['job']}: {j['why'] or '-'}")
+            if j.get("file"):
+                print(f"  from {j['file']}")
+            elif j.get("root"):
+                print(f"  installed by a vigil command, not from a job file (state in {j['root']})")
             if j.get("error"):
                 print(f"  {j['error']}")
             if j["session_id"]:
@@ -428,8 +436,10 @@ def main(argv: list[str] | None = None) -> int:
                            else argparse.SUPPRESS)
         p.add_argument("--json", action="store_true", help="machine-readable output (the one source for feeders)")
         p.add_argument("--project", help="only this project")
+        p.add_argument("--owner", help="only jobs whose owner contains this text (human:max, role:maintainer, max)")
         p.add_argument("-v", "--verbose", action="store_true",
-                       help="per job: why it exists, the session and profile, the attach command, the last log")
+                       help="per job: why it exists, the job file it comes from, the session and profile, the "
+                            "attach command, the last log")
         p.set_defaults(fn=cmd_status)
     p = sub.add_parser("cost", help="what the runs cost: runs, tokens and usage deltas per job")
     p.add_argument("--week", action="store_true", help="the last 7 days (the default)")
