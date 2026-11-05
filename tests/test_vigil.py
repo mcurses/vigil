@@ -1277,6 +1277,56 @@ class BoardTests(unittest.TestCase):
             os.environ["PATH"] = old_path
         self.assertEqual(state.installed_specs(), [])
 
+    def test_fleet_rows_are_grey_unless_waiting_and_connect_installs_its_feed(self):
+        from vigil import board, fleet
+        from vigil.cli import main
+
+        listing = [
+            {"id": "aaaa1111", "sessionId": "aaaa1111-0000-0000-0000-000000000001", "cwd": str(Path.home() / "code" / "x"),
+             "kind": "interactive", "pid": "1", "status": "busy", "startedAt": "1793900000000", "name": "x-1a"},
+            {"id": "bbbb2222", "sessionId": "bbbb2222-0000-0000-0000-000000000002", "cwd": "/srv/y", "kind": "background",
+             "pid": "2", "status": "waiting", "waitingFor": "dialog open", "state": "blocked", "startedAt": "1793901000000",
+             "name": "lane y"},
+            {"id": "cccc3333", "sessionId": "cccc3333-0000-0000-0000-000000000003", "cwd": "/srv/z", "kind": "background",
+             "state": "done", "startedAt": "1793902000000", "name": "finished"},  # no process: not fleet
+            {"id": "dddd4444", "sessionId": "dddd4444-0000-0000-0000-000000000004", "cwd": "/srv/w", "kind": "interactive",
+             "pid": "4", "status": "idle", "startedAt": "1793903000000", "name": "w-2b"},
+        ]
+        data = {"host": "mac", "jobs": [
+            {"project": "demo", "job": "j", "state": "failing", "last_result": "failed", "last_exit": 1, "late_since": None,
+             "schedule_text": "every 1m"},
+            {"project": "vigil", "job": "fleet-feed", "state": "running", "last_result": "ok", "last_exit": 0, "late_since": None,
+             "schedule_text": "every 1m"},
+        ]}
+        w = fleet.widgets(data, (listing, None), state.now())
+        rows = w["sessions"][1]["rows"]
+        self.assertEqual([r["session"] for r in rows], ["lane y", "x-1a", "w-2b"])  # waiting first; the finished one is gone
+        self.assertEqual(rows[0]["state"], {"state": "waiting", "text": "waiting"})
+        self.assertEqual(rows[0]["_tone"], "warn")
+        self.assertEqual(rows[0]["question"], "dialog open")
+        self.assertEqual(rows[0]["open"], "meum tab focus --claude-id bbbb2222")
+        self.assertEqual(rows[1]["state"], {"state": "muted", "text": "working"})
+        self.assertNotIn("_tone", rows[1])
+        self.assertEqual(rows[1]["folder"], "~/code/x")
+        summary = w["summary"][1]
+        self.assertEqual((summary["status"], summary["state"]), ("2 need you", "bad"))
+        self.assertEqual(w["jobs"][1]["items"][0]["label"], "demo/j")  # the feed itself is not a job to look at
+        quiet = fleet.widgets({"host": "mac", "jobs": []}, ([listing[0], listing[3]], None), state.now())["summary"][1]
+        self.assertEqual((quiet["status"], quiet["state"]), ("all quiet", "muted"))
+        self.assertTrue(all(f["tone"] == "muted" for f in quiet["figures"]))
+        broken = fleet.widgets({"host": "mac", "jobs": []}, ([], "daemon unreachable"), state.now())["summary"][1]
+        self.assertEqual(broken["status"], "no session listing")
+
+        self.assertEqual(main(["fleet", "connect", "--board", "ann/mac/fleet"]), 0)
+        d = json.loads(Path(self.calls()[0]["argv"][1]).read_text())
+        self.assertEqual((d["project"], d["board"], d["widgets"][0]["emphasis"]), ("ann/mac", "fleet", "hero"))
+        self.assertTrue(all(w["ttl_s"] == 180 for w in d["widgets"]))  # every 1m by default
+        fs = state.read_spec("vigil", "fleet-feed")
+        self.assertEqual((fs["builtin"], fs["board"], fs["schedule"], fs["run"][-4:]),
+                         (True, "ann/mac/fleet", {"every_s": 60}, ["fleet", "feed", "--board", "ann/mac/fleet"]))
+        self.assertEqual(board.kind_of_job("fleet-feed"), "fleet")
+        self.assertIn("removed vigil/fleet-feed", board.disconnect("fleet"))
+
     def test_empty_board(self):
         from vigil import board
         w = board.widgets({"host": "mac", "jobs": []}, [], state.now())

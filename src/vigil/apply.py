@@ -135,13 +135,13 @@ def plan(project: Project, force: bool = False) -> Plan:
         if spec.get("builtin"):
             # the board feed: no job file lists it, so it is never removed here, but it gets the same checks (plist,
             # launcher, settings) as any job, built from the same builder it was installed with
-            from vigil.board import feed_job
+            from vigil.board import feed_job, kind_of_job
 
             try:
-                job = feed_job(spec["board"], spec["schedule"]["every_s"])
+                job = feed_job(spec["board"], spec["schedule"]["every_s"], kind_of_job(spec["job"]) or "board")
             except (KeyError, TypeError):
                 p.changes.append(Change("conflict", spec["project"], spec["job"], spec.get("label", "-"),
-                                        "builtin feed job with an unreadable spec; `vigil board connect` rewrites it"))
+                                        "builtin feed job with an unreadable spec; `vigil board connect` (or `vigil fleet connect`) rewrites it"))
                 continue
             c = _plan_job(job, spec, loaded, force, [])
             c.detail = ("builtin" + (f", {c.detail}" if c.detail else "")) if c.action != "unchanged" else "builtin"

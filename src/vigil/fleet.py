@@ -1,0 +1,125 @@
+"""The fleet strip: a read-only board of every live Claude session on this Mac and every vigil job that is not ok.
+
+Everything normal is grey; colour only on a session that waits for someone, a failing or late job. The board stays
+dark when nothing needs anyone (the control-room rule: a board that always has something lit has stopped ranking).
+Each session row carries the command that focuses its terminal in meum; vigil only prints it, it never runs meum.
+The listing is Claude Code's own (`claude agents --json`, the default profile); vigil reads it the way a run does.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+from pathlib import Path
+
+from vigil import agent, state
+from vigil.board import attention_items
+
+PROFILE = "default"
+
+
+def sessions() -> tuple[list[dict], str | None]:
+    """(items, problem) from `claude agents --json --all` under the default profile; ([], why) when there is no
+    usable listing, so the board says so instead of showing an empty fleet as quiet."""
+    try:
+        env = agent.profile_env(PROFILE, dict(os.environ))
+    except agent.AgentError as e:
+        return [], str(e)
+    items, problem = agent.list_sessions(env)
+    return items or [], problem
+
+
+def _folder(cwd: str | None) -> str:
+    if not cwd:
+        return "-"
+    home = str(Path.home())
+    return "~" + cwd[len(home):] if cwd.startswith(home) else cwd
+
+
+def _started(item: dict) -> str | None:
+    raw = item.get("startedAt")
+    try:
+        ms = int(raw)
+    except (TypeError, ValueError):
+        return None
+    return state.iso(dt.datetime.fromtimestamp(ms / 1000, tz=dt.timezone.utc).astimezone())
+
+
+def session_rows(items: list[dict]) -> list[dict]:
+    """One row per live session (one with a process): waiting first, then working, then idle. Finished or dead
+    sessions (listed without a process) are not fleet."""
+    rows = []
+    for it in items:
+        if "pid" not in it:
+            continue
+        status, st = it.get("status"), it.get("state")
+        question = (it.get("waitingFor") or "").strip()
+        if status == "waiting" or question or (st == "blocked" and status not in ("busy", "idle")):
+            word, dot, rank = "waiting", "waiting", 0
+        elif status == "busy" or st == "working":
+            word, dot, rank = "working", "muted", 1
+        else:
+            word, dot, rank = "idle", "muted", 2
+        uuid = it.get("sessionId") or ""
+        row = {
+            "session": (it.get("name") or it.get("id") or uuid[:8] or "?")[:80],
+            "folder": _folder(it.get("cwd")),
+            "state": {"state": dot, "text": word},
+            "since": _started(it),
+            "question": question[:120] or "",
+            "open": f"meum tab focus --claude-id {uuid[:8]}" if uuid else "-",
+            "_rank": rank,
+        }
+        if word == "waiting":
+            row["_tone"] = "warn"
+        rows.append(row)
+    rows.sort(key=lambda r: (r["_rank"], r["since"] or ""))
+    for r in rows:
+        del r["_rank"]
+    return rows
+
+
+def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime) -> dict[str, tuple[str, dict]]:
+    """{key: (component, props)} from `vigil status --json` data and the sessions listing."""
+    items, problem = listing
+    rows = session_rows(items)
+    waiting = sum(1 for r in rows if r["state"]["text"] == "waiting")
+    working = sum(1 for r in rows if r["state"]["text"] == "working")
+    idle = len(rows) - waiting - working
+    jobs = [j for j in data["jobs"] if not (j["project"] == "vigil" and j["job"] in ("board-feed", "fleet-feed"))]
+    not_ok = attention_items(jobs)
+    failing = sum(1 for i in not_ok if i["state"] == "bad")
+    lit = waiting + len(not_ok)
+
+    if problem:
+        status, st = "no session listing", "warn"
+        line = f"Claude's listing gave nothing ({problem[:70]}); jobs: {len(not_ok) or 'all'} {'not ok' if not_ok else 'ok'}"
+    elif lit:
+        status = f"{lit} need{'s' if lit == 1 else ''} you"
+        st = "bad" if failing else "warn"
+        parts = []
+        if waiting:
+            parts.append(f"{waiting} session{'s' if waiting != 1 else ''} wait{'s' if waiting == 1 else ''} for you")
+        if not_ok:
+            parts.append(f"{len(not_ok)} job{'s' if len(not_ok) != 1 else ''} not ok")
+        line = "; ".join(parts) + f". {working} working, {idle} idle on {data['host']}."
+    else:
+        status, st = "all quiet", "muted"
+        line = f"{len(rows)} session{'s' if len(rows) != 1 else ''} on {data['host']}: {working} working, {idle} idle; jobs all ok."
+    summary = {"status": status[:32], "state": st, "line": line[:120], "figures": [
+        {"label": "lit", "value": lit, "tone": "warn" if lit else "muted"},
+        {"label": "waiting", "value": waiting, "tone": "warn" if waiting else "muted"},
+        {"label": "working", "value": working, "tone": "muted"},
+        {"label": "jobs not ok", "value": len(not_ok), "tone": ("bad" if failing else "warn") if not_ok else "muted"},
+    ]}
+    table = {
+        "columns": [
+            {"key": "session", "label": "Session"}, {"key": "state", "label": "State", "kind": "state"},
+            {"key": "folder", "label": "Folder"}, {"key": "since", "label": "Since", "kind": "ago"},
+            {"key": "question", "label": "Waiting for"}, {"key": "open", "label": "Open"},
+        ],
+        "rows": rows[:500],
+        "empty": "no live Claude session on this Mac" if not problem else f"no listing: {problem[:100]}",
+    }
+    status_items = not_ok[:200] or [{"label": "every job is ok", "state": "muted"}]
+    return {"summary": ("Summary", summary), "sessions": ("Table", table), "jobs": ("Status", {"items": status_items})}

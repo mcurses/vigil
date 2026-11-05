@@ -234,13 +234,12 @@ def _parse_listing(text: str) -> list | None:
     return None
 
 
-def find_session(claude_id: str, cwd: str, env: dict) -> tuple[dict | None, str | None]:
-    """(item, problem). The session's entry when the listing has it. (None, None) when a listing parsed and does
-    not have it: the session is gone. (None, why) when there was no usable listing (a hang, a non-zero exit, no JSON):
-    that says nothing about the session, and a caller must not read it as the session gone."""
+def list_sessions(env: dict, cwd: str | None = None) -> tuple[list | None, str | None]:
+    """(items, problem): every session `claude agents --json --all` lists for the profile in env (one folder with
+    cwd), or (None, why) when there was no usable listing."""
+    argv = [claude_bin(), "agents", "--json", "--all"] + (["--cwd", cwd] if cwd else [])
     try:
-        res = subprocess.run([claude_bin(), "agents", "--json", "--all", "--cwd", cwd], env=env,
-                             capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+        res = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return None, "`claude agents --json` did not answer within 60 s"
     except OSError as e:
@@ -250,6 +249,16 @@ def find_session(claude_id: str, cwd: str, env: dict) -> tuple[dict | None, str 
         out = ((res.stdout or "") + (res.stderr or "")).strip()
         first = out.splitlines()[0][:160] if out else "no output"
         return None, f"`claude agents --json` gave no listing (exit {res.returncode}): {first}"
+    return items, None
+
+
+def find_session(claude_id: str, cwd: str, env: dict) -> tuple[dict | None, str | None]:
+    """(item, problem). The session's entry when the listing has it. (None, None) when a listing parsed and does
+    not have it: the session is gone. (None, why) when there was no usable listing (a hang, a non-zero exit, no JSON):
+    that says nothing about the session, and a caller must not read it as the session gone."""
+    items, problem = list_sessions(env, cwd)
+    if items is None:
+        return None, problem
     for item in items:
         if item.get("id") == claude_id:
             return item, None

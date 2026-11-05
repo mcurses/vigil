@@ -24,6 +24,18 @@ from vigil.schedule import Schedule, format_duration
 PROJECT, JOB = "vigil", "board-feed"
 DEFINITION = Path(__file__).with_name("board.json")
 DEFAULT_EVERY_S = 300
+
+# the boards vigil feeds: its jobs board, and the fleet strip (fleet.py); each is one builtin job of project vigil
+KINDS = {
+    "board": {"job": JOB, "definition": DEFINITION, "suffix": "vigil", "every_s": DEFAULT_EVERY_S,
+              "what": "this Mac's vigil board"},
+    "fleet": {"job": "fleet-feed", "definition": Path(__file__).with_name("fleet.json"), "suffix": "fleet",
+              "every_s": 60, "what": "this Mac's fleet strip (live Claude sessions and jobs that are not ok)"},
+}
+
+
+def kind_of_job(job: str) -> str | None:
+    return next((k for k, v in KINDS.items() if v["job"] == job), None)
 VINEA_TIMEOUT_S = 60
 
 _STATE = {  # vigil state -> vinea state dot and the word on the chip
@@ -35,9 +47,9 @@ _STATE = {  # vigil state -> vinea state dot and the word on the chip
 _TONE = {"late": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
 
 
-def default_board_id() -> str:
-    """<user>/<host>/vigil: a board of this machine, not of a repo (the owner's naming, 2026-11-04)."""
-    return f"{getpass.getuser()}/{this_host()}/vigil"
+def default_board_id(kind: str = "board") -> str:
+    """<user>/<host>/vigil (or /fleet): a board of this machine, not of a repo (the owner's naming, 2026-11-04)."""
+    return f"{getpass.getuser()}/{this_host()}/{KINDS[kind]['suffix']}"
 
 
 def vinea_bin() -> str:
@@ -66,11 +78,11 @@ def split_board_id(board_id: str) -> tuple[str, str]:
     return "/".join(parts[:2]), parts[2]
 
 
-def render_definition(board_id: str, every_s: int, ask_to: str | None = None) -> dict:
+def render_definition(board_id: str, every_s: int, ask_to: str | None = None, kind: str = "board") -> dict:
     """The shipped definition with this Mac's project and board, and a ttl of twice the feed interval plus a minute:
     a stale widget then means the feed really stopped. With an ask_to (an AXOS role or session) the board takes typed
     questions, which vinea sends to that address, and gets an Answers tab for the replies."""
-    d = json.loads(DEFINITION.read_text())
+    d = json.loads(KINDS[kind]["definition"].read_text())
     d["project"], d["board"] = split_board_id(board_id)
     for w in d["widgets"]:
         w["ttl_s"] = 2 * every_s + 60
@@ -80,61 +92,63 @@ def render_definition(board_id: str, every_s: int, ask_to: str | None = None) ->
     return d
 
 
-def definition_path() -> Path:
+def definition_path(kind: str = "board") -> Path:
     """The rendered definition, kept beside the feed job's state."""
-    return state.job_dir(PROJECT, JOB) / "board.json"
+    return state.job_dir(PROJECT, KINDS[kind]["job"]) / "board.json"
 
 
-def feed_job(board_id: str, every_s: int) -> Job:
+def feed_job(board_id: str, every_s: int, kind: str = "board") -> Job:
     """The feed as a Job, so its spec comes from the one builder every job uses and apply can check it like any
     other (launcher, plist, settings); builtin says it has no job file and is not removed when none lists it."""
     root = str(state.state_root())
     return Job(
-        project=PROJECT, name=JOB, kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
-        host=[this_host()], owner="vigil", why=f"feeds this Mac's vigil board {board_id} in vinea", root=root,
-        run=[sys.executable, "-m", "vigil", "board", "feed", "--board", board_id], shell=False, cwd=root,
+        project=PROJECT, name=KINDS[kind]["job"], kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
+        host=[this_host()], owner="vigil", why=f"feeds {KINDS[kind]['what']} {board_id} in vinea", root=root,
+        run=[sys.executable, "-m", "vigil", kind, "feed", "--board", board_id], shell=False, cwd=root,
         timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
         builtin=True, board=board_id,
     )
 
 
-def feed_spec(board_id: str, every_s: int) -> dict:
-    return feed_job(board_id, every_s).to_spec()
+def feed_spec(board_id: str, every_s: int, kind: str = "board") -> dict:
+    return feed_job(board_id, every_s, kind).to_spec()
 
 
-def connect(board_id: str, every_s: int = DEFAULT_EVERY_S, ask_to: str | None = None) -> list[str]:
+def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None, kind: str = "board") -> list[str]:
     from vigil import apply as applymod
 
+    every_s = every_s or KINDS[kind]["every_s"]
     vinea_bin()
-    d = render_definition(board_id, every_s, ask_to)
-    path = definition_path()
+    d = render_definition(board_id, every_s, ask_to, kind)
+    path = definition_path(kind)
     state.ensure_dir(path.parent)
     with state.private_open(path, "w") as f:  # it names the board and the address questions go to
         f.write(json.dumps(d, indent=2) + "\n")
     out = _vinea(["apply", str(path)])
     lines = [l for l in out.strip().splitlines() if l]
-    spec = feed_spec(board_id, every_s)
+    spec = feed_spec(board_id, every_s, kind)
     applymod.install(spec)
-    lines.append(f"installed {PROJECT}/{JOB}: every {format_duration(every_s)}, feeds {board_id}")
+    lines.append(f"installed {PROJECT}/{KINDS[kind]['job']}: every {format_duration(every_s)}, feeds {board_id}")
     if ask_to:
         lines.append(f"questions typed on the board go to {ask_to}, which answers on the board's Answers tab")
     return lines
 
 
-def disconnect() -> str:
-    spec = state.read_spec(PROJECT, JOB)
+def disconnect(kind: str = "board") -> str:
+    job = KINDS[kind]["job"]
+    spec = state.read_spec(PROJECT, job)
     if not spec:
         return "not connected"
     launchd.unload(spec["label"])
     p = launchd.plist_path(spec["label"])
     if p.exists():
         p.unlink()
-    state.remove_spec(PROJECT, JOB)
-    return f"removed {PROJECT}/{JOB}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
+    state.remove_spec(PROJECT, job)
+    return f"removed {PROJECT}/{job}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
 
 
-def connected() -> dict | None:
-    return state.read_spec(PROJECT, JOB)
+def connected(kind: str = "board") -> dict | None:
+    return state.read_spec(PROJECT, KINDS[kind]["job"])
 
 
 # ---- the feed --------------------------------------------------------------------------------------------------
@@ -171,15 +185,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         {"label": "running", "value": running, "tone": "info" if running else "muted"},
     ]}
 
-    items = []
-    for j in jobs:
-        if j["state"] in ("late", "failing", "down", "unloaded", "unreadable"):
-            detail = {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
-                      "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else ""),
-                      "down": "keepalive job is not running",
-                      "unloaded": "spec installed, launchd does not have it: run vigil apply",
-                      "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
-            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": detail[:160]})
+    items = attention_items(jobs)
     if not items:
         items.append({"label": "nothing needs a look", "state": "ok"})
     attention = {"items": items[:200]}
@@ -246,12 +252,32 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
             "runs": ("Chart", chart), "tokens": ("Metric", tokens), "usage": ("Metric", usage)}
 
 
-def feed(board_id: str) -> list[str]:
+def attention_items(jobs: list[dict]) -> list[dict]:
+    """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable."""
+    items = []
+    for j in jobs:
+        if j["state"] in ("late", "failing", "down", "unloaded", "unreadable"):
+            detail = {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
+                      "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else ""),
+                      "down": "keepalive job is not running",
+                      "unloaded": "spec installed, launchd does not have it: run vigil apply",
+                      "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
+            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": detail[:160]})
+    return items
+
+
+def feed(board_id: str, kind: str = "board") -> list[str]:
     now = state.now()
     data = statusmod.collect()
-    runs = cost.read_runs(now - dt.timedelta(days=7))
+    if kind == "fleet":
+        from vigil import fleet
+
+        made = fleet.widgets(data, fleet.sessions(), now)
+    else:
+        runs = cost.read_runs(now - dt.timedelta(days=7))
+        made = widgets(data, runs, now)
     out = []
-    for key, (component, props) in widgets(data, runs, now).items():
+    for key, (component, props) in made.items():
         _vinea(["push", board_id, key, "--type", component], stdin=json.dumps(props))
         out.append(key)
     return out

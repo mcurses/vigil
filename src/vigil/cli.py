@@ -336,32 +336,43 @@ def cmd_once(args) -> int:
 
 
 def cmd_board(args) -> int:
+    return _board_cmd(args, "board")
+
+
+def cmd_fleet(args) -> int:
+    return _board_cmd(args, "fleet")
+
+
+def _board_cmd(args, kind: str) -> int:
+    """`vigil board …` and `vigil fleet …`: the same four verbs for vigil's two boards in vinea."""
     from vigil import board
 
+    job = board.KINDS[kind]["job"]
     if args.board_cmd == "connect":
-        board_id = args.board or board.default_board_id()
+        board_id = args.board or board.default_board_id(kind)
         from vigil.schedule import parse_duration
 
-        for line in board.connect(board_id, parse_duration(args.every), args.ask_to):
+        every = parse_duration(args.every) if args.every else None
+        for line in board.connect(board_id, every, getattr(args, "ask_to", None), kind):
             print(line)
         return 0
     if args.board_cmd == "disconnect":
-        print(board.disconnect())
+        print(board.disconnect(kind))
         return 0
     if args.board_cmd == "feed":
-        spec = board.connected()
+        spec = board.connected(kind)
         board_id = args.board or (spec or {}).get("board")
         if not board_id:
-            raise SystemExit("vigil: no board: pass --board <owner>/<project>/<board>, or vigil board connect first")
-        print("fed " + ", ".join(board.feed(board_id)))
+            raise SystemExit(f"vigil: no board: pass --board <owner>/<project>/<board>, or vigil {kind} connect first")
+        print("fed " + ", ".join(board.feed(board_id, kind)))
         return 0
-    spec = board.connected()
+    spec = board.connected(kind)
     if not spec:
-        print(f"not connected: `vigil board connect` applies vigil's board to vinea as {board.default_board_id()} "
+        print(f"not connected: `vigil {kind} connect` applies the board to vinea as {board.default_board_id(kind)} "
               "and installs the feed job")
         return 0
-    hb = state.read_heartbeat(board.PROJECT, board.JOB)
-    print(f"board {spec['board']}, fed by {board.PROJECT}/{board.JOB} every "
+    hb = state.read_heartbeat(board.PROJECT, job)
+    print(f"board {spec['board']}, fed by {board.PROJECT}/{job} every "
           f"{format_duration(spec['schedule']['every_s'])}; last feed {hb.get('last_result') or 'none yet'}"
           + (f" at {hb['last_end']}" if hb.get("last_end") else ""))
     print(f"open it: vinea open {spec['board']}  (vinea://board/{spec['board']})")
@@ -528,6 +539,16 @@ def main(argv: list[str] | None = None) -> int:
     bp = bsub.add_parser("feed", help="push this Mac's jobs and costs to the board once")
     bp.add_argument("--board", help="board id (default: the connected one)")
     p.set_defaults(fn=cmd_board)
+    p = sub.add_parser("fleet", help="the fleet strip in vinea: every live Claude session on this Mac and every job "
+                                     "that is not ok, grey unless something waits for you; connect, disconnect, feed, or show the state")
+    bsub = p.add_subparsers(dest="board_cmd")
+    bp = bsub.add_parser("connect", help="apply the fleet board to vinea and install the feed job (a launch agent)")
+    bp.add_argument("--board", help="board id <owner>/<project>/<board>; default <user>/<host>/fleet")
+    bp.add_argument("--every", help="feed interval (default 1m)")
+    bsub.add_parser("disconnect", help="remove the feed job; the board stays in vinea")
+    bp = bsub.add_parser("feed", help="push this Mac's sessions and jobs to the fleet board once")
+    bp.add_argument("--board", help="board id (default: the connected one)")
+    p.set_defaults(fn=cmd_fleet)
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("project")
     p.add_argument("job")
