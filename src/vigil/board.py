@@ -109,7 +109,8 @@ def connect(board_id: str, every_s: int = DEFAULT_EVERY_S, ask_to: str | None = 
     d = render_definition(board_id, every_s, ask_to)
     path = definition_path()
     state.ensure_dir(path.parent)
-    path.write_text(json.dumps(d, indent=2) + "\n")
+    with state.private_open(path, "w") as f:  # it names the board and the address questions go to
+        f.write(json.dumps(d, indent=2) + "\n")
     out = _vinea(["apply", str(path)])
     lines = [l for l in out.strip().splitlines() if l]
     spec = feed_spec(board_id, every_s)

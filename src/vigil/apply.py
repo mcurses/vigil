@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import os
 import stat
 import sys
 from dataclasses import dataclass, field
@@ -182,8 +183,11 @@ def install(spec: dict, plist: bytes | None = None) -> None:
     state.private_open(jdir / "launchd.log", "a").close()
     launchd.write_launcher(spec)
     plist = plist if plist is not None else launchd.render(spec)
-    path.write_bytes(plist)
-    path.chmod(0o600)  # it names the project's folder and command; launchd reads it as this user
+    # it names the project's folder and command; launchd reads it as this user: private from the first byte
+    tmp = path.with_name(path.name + ".tmp")
+    with state.private_open(tmp, "w") as f:
+        f.write(plist.decode())
+    os.replace(tmp, path)
     state.write_spec(dict(spec, installed_sha=launchd.sha(plist), launcher_sha=_launcher_sha(spec),
                           applied_at=state.iso(state.now())))
     launchd.load(spec["label"], path)
