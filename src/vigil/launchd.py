@@ -38,13 +38,17 @@ def launcher_path(project: str, job: str) -> Path:
 
 
 def launcher_script(spec: dict) -> str:
-    """A tiny Python shim, like a console script: this very interpreter, so the installed vigil is used."""
+    """A tiny Python shim, like a console script: this very interpreter, so the installed vigil is used. `-I` keeps
+    the script's own folder and PYTHON* variables out of the import path, so a `vigil/` planted beside it is not
+    what runs."""
     why = " ".join(str(spec.get("why", "")).split())
+    pkg_root = str(Path(__file__).resolve().parents[1])  # where this vigil is installed: the one the launcher runs
     return (
-        f"#!{sys.executable}\n"
+        f"#!{sys.executable} -I\n"
         f"# vigil job {spec['project']}/{spec['job']}: {why}\n"
         "# Written by `vigil apply`; launchd starts it. Edit the job file, not this.\n"
         "import sys\n"
+        f"sys.path.insert(0, {pkg_root!r})\n"
         "from vigil.cli import main\n"
         f"sys.exit(main(['_run', {spec['project']!r}, {spec['job']!r}]))\n"
     )
@@ -54,7 +58,8 @@ def write_launcher(spec: dict) -> Path:
     path = launcher_path(spec["project"], spec["job"])
     state.ensure_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(launcher_script(spec))
+    with state.private_open(tmp, "w") as f:
+        f.write(launcher_script(spec))
     tmp.chmod(0o700)
     os.replace(tmp, path)
     return path
