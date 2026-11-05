@@ -115,9 +115,6 @@ def plan(project: Project, force: bool = False) -> Plan:
             if problem:
                 p.changes.append(Change("conflict", job.project, job.name, job.label, problem))
                 continue
-            if job.env:
-                warnings.append("env reaches the precheck but not the Claude session (Claude Code hands a background "
-                                "session its daemon's environment, not the caller's)")
             if folder_trusted(job.agent["account"], job.cwd or job.root) is False:
                 warnings.append(f"profile {job.agent['account']} has not trusted {job.cwd or job.root}: run claude there "
                                 "once under that profile, or the run fails")

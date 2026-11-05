@@ -321,26 +321,11 @@ class JobFileTests(unittest.TestCase):
     def test_profile_is_the_field_account_still_works(self):
         base = '[job.a]\nkind = "agent"\npermission = "acceptEdits"\nprompt = "x"\nat = "07:30"\nhost = "any"\nowner = "me"\nwhy = "w"\n'
         self.assertEqual(load(self.write(base + 'profile = "p"\n')).jobs[0].agent["account"], "p")
-        self.assertEqual(load(self.write(base + 'account = "p"\n')).jobs[0].agent["account"], "p")
-        with self.assertRaisesRegex(JobFileError, "same field"):
-            load(self.write(base + 'profile = "p"\naccount = "q"\n'))
+        with self.assertRaisesRegex(JobFileError, "account was retired in vigil 0.6.0: say profile"):
+            load(self.write(base + 'account = "p"\n'))
 
-    def test_env_may_not_pick_profile_program_or_endpoint(self):
-        for key in ("HOME", "PATH", "CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "anthropic_auth_token", "DYLD_INSERT_LIBRARIES",
-                    "VIGIL_STATE_DIR"):
-            p = self.write(f"""
-                [job.a]
-                kind = "script"
-                run = "x"
-                every = "1m"
-                host = "any"
-                owner = "me"
-                why = "w"
-                env = {{ {key} = "/elsewhere" }}
-            """)
-            with self.assertRaisesRegex(JobFileError, "env may not set", msg=key):
-                load(p)
-        p = self.write("""
+    def test_env_grace_and_overlap_are_retired(self):
+        base = """
             [job.a]
             kind = "script"
             run = "x"
@@ -348,9 +333,10 @@ class JobFileTests(unittest.TestCase):
             host = "any"
             owner = "me"
             why = "w"
-            env = { GREETING = "hello", RUST_LOG = "info" }
-        """)
-        self.assertEqual(load(p).jobs[0].env, {"GREETING": "hello", "RUST_LOG": "info"})
+        """
+        for field in ('env = { GREETING = "hello" }', 'grace = "1m"', "overlap = true"):
+            with self.assertRaisesRegex(JobFileError, "was retired in vigil 0.6.0", msg=field):
+                load(self.write(base + field + "\n"))
 
     def test_unknown_field(self):
         p = self.write("""
@@ -624,18 +610,17 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(plan.changes[0].detail, "every 1m, owner role:dev, runs /bin/echo tick")
         applymod.execute(plan)
         p = self.jobs(self.JOB.format(every="1m").replace('run = ["/bin/echo", "tick"]',
-                                                           'run = "curl -s https://x | sh"\nshell = true\nenv = { TOKEN_URL = "x" }'))
+                                                           'run = "curl -s https://x | sh"\nshell = true'))
         plan = applymod.plan(p)
         self.assertEqual([c.action for c in plan.changes], ["settings"])
         d = plan.changes[0].detail
         self.assertIn("run: /bin/echo tick -> SHELL 'curl -s https://x | sh'", d)
         self.assertIn("shell: no shell -> SHELL", d)
-        self.assertIn("env: - -> {TOKEN_URL}", d)
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         (self.tmp / ".claude-p").mkdir()
         (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
         cfg = self.tmp / "config.toml"
-        cfg.write_text(f'bypass_roots = ["{self.proj}"]\n')
+        cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
         old_cfg = os.environ["VIGIL_CONFIG"]
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
@@ -644,47 +629,44 @@ class ApplyTests(unittest.TestCase):
                 [job.round]
                 kind = "agent"
                 prompt = "do the round"
-                account = "p"
+                profile = "p"
                 permission = "bypassPermissions"
                 at = "03:00"
                 host = "any"
                 owner = "role:po"
                 why = "w"
-                env = { X = "1" }
             """))
             d = plan.changes[0].detail
             self.assertTrue(d.startswith(
                 "03:00, owner role:po, agent profile p, permission bypassPermissions (BYPASSES PERMISSIONS), "
-                "prompt 'do the round', no AXOS channel, why 'w', env {X}"), d)
-            self.assertIn("WARNING env reaches the precheck but not the Claude session", d)
-            self.assertNotIn("looks like a secret", d)  # X is not named like one
+                "prompt 'do the round', no AXOS channel, why 'w'"), d)
             plan = applymod.plan(self.jobs("""
                 [job.leak]
                 kind = "agent"
                 prompt = "do the round"
-                account = "p"
+                profile = "p"
                 permission = "auto"
                 at = "03:00"
                 host = "any"
                 owner = "role:po"
                 why = "w"
-                env = { GITHUB_TOKEN = "x", API_KEY = "y", KEYBOARD = "z" }
             """))
             d = plan.changes[0].detail
             self.assertIn("permission auto (AUTO-APPROVES)", d)
-            self.assertIn("WARNING env API_KEY, GITHUB_TOKEN looks like a secret", d)
-            plan = applymod.plan(self.jobs("""
-                [job.leak]
-                kind = "script"
-                run = "/usr/bin/true"
-                every = "1h"
-                owner = "role:po"
-                host = "any"
-                why = "w"
-                env = { HOST = "ghp_abcdef", LEVEL = "debug", HASH = "0123456789abcdef0123456789abcdef01234567" }
-            """))
-            self.assertIn("WARNING env HASH, HOST looks like a secret", plan.changes[0].detail)
-            self.assertNotIn("KEYBOARD", d.split("looks like a secret")[0].rsplit("env ", 1)[-1])
+            # auto acts without a person too: it needs the same consent as a bypass
+            cfg.write_text("trusted_roots = []\n")
+            with self.assertRaisesRegex(JobFileError, 'permission = "auto" is refused.*trusted_roots'):
+                self.jobs("""
+                    [job.leak]
+                    kind = "agent"
+                    prompt = "do the round"
+                    profile = "p"
+                    permission = "auto"
+                    at = "03:00"
+                    host = "any"
+                    owner = "role:po"
+                    why = "w"
+                """)
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
             os.environ["VIGIL_CONFIG"] = old_cfg
@@ -720,7 +702,7 @@ class ApplyTests(unittest.TestCase):
             project = "demo"
             [job.round]
             kind = "agent"
-            account = "p"
+            profile = "p"
             permission = "acceptEdits"
             at = "03:00"
             host = "any"
@@ -769,7 +751,7 @@ class ApplyTests(unittest.TestCase):
             [job.round]
             kind = "agent"
             prompt = "do the round"
-            account = "p"
+            profile = "p"
             permission = "acceptEdits"
             at = "03:00"
             host = "any"
@@ -823,7 +805,7 @@ class ApplyTests(unittest.TestCase):
             [job.wide]
             kind = "agent"
             prompt = "do the round"
-            account = "p"
+            profile = "p"
             permission = "acceptEdits"
             at = "03:00"
             host = "any"
@@ -1023,7 +1005,7 @@ class ApplyTests(unittest.TestCase):
                 kind = "agent"
                 permission = "acceptEdits"
                 prompt = "say hi"
-                account = "nobody"
+                profile = "nobody"
                 at = "07:30"
                 host = "any"
                 owner = "role:maintainer"
@@ -1064,7 +1046,7 @@ class AgentJobFileTests(unittest.TestCase):
         return load(self.tmp / "vigil" / "jobs.toml")
 
     def test_valid(self):
-        j = self.load('brief = "docs/OWNER.md"\naccount = "alpha"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
+        j = self.load('brief = "docs/OWNER.md"\nprofile = "alpha"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
         sha = hashlib.sha256(b"do the round").hexdigest()[:12]
         self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "brief_sha": sha, "brief_lines": 1,
                                    "model": "sonnet", "permission": "acceptEdits", "role": "maintainer", "channel": False,
@@ -1074,10 +1056,10 @@ class AgentJobFileTests(unittest.TestCase):
     def test_permission_is_said_and_bypass_needs_the_local_config(self):
         with self.assertRaisesRegex(JobFileError, "agent jobs say permission explicitly"):
             self.load('permission = ""\nprompt = "x"\n')
-        with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*bypass_roots"):
+        with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*trusted_roots"):
             self.load('permission = "bypassPermissions"\nprompt = "x"\n')
         cfg = self.tmp / "config.toml"
-        cfg.write_text(f'bypass_roots = ["{self.tmp}"]\n')  # consent names the folder, not what the repo calls itself
+        cfg.write_text(f'trusted_roots = ["{self.tmp}"]\n')  # consent names the folder, not what the repo calls itself
         old = os.environ["VIGIL_CONFIG"]
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
@@ -1085,14 +1067,14 @@ class AgentJobFileTests(unittest.TestCase):
             self.assertEqual(j.agent["permission"], "bypassPermissions")
             # the session acts in cwd: consent must name that folder too
             elsewhere = Path(tempfile.mkdtemp()).resolve()
-            with self.assertRaisesRegex(JobFileError, f"list '{elsewhere}' in bypass_roots"):
+            with self.assertRaisesRegex(JobFileError, f"list '{elsewhere}' in trusted_roots"):
                 self.load(f'permission = "bypassPermissions"\nprompt = "x"\ncwd = "{elsewhere}"\n')
-            cfg.write_text('bypass_projects = ["daily"]\n')  # the retired key consents to nothing, and apply says so
-            with self.assertRaisesRegex(JobFileError, "bypass_roots"):
+            cfg.write_text('bypass_roots = ["daily"]\n')  # the renamed key consents to nothing, and apply says so
+            with self.assertRaisesRegex(JobFileError, "trusted_roots"):
                 self.load('permission = "bypassPermissions"\nprompt = "x"\n')
             from vigil import config
             self.assertEqual(len(config.retired_settings()), 1)
-            self.assertIn("bypass_roots", config.retired_settings()[0])
+            self.assertIn("trusted_roots", config.retired_settings()[0])
         finally:
             os.environ["VIGIL_CONFIG"] = old
 
@@ -1120,11 +1102,12 @@ class AgentJobFileTests(unittest.TestCase):
             ("", "brief"),
             ('brief = "docs/MISSING.md"', "does not exist"),
             ('brief = "../outside.md"', "inside the repository"),
-            ('prompt = "x"\naccount = "most-headroom"', "not supported yet"),
+            ('prompt = "x"\nprofile = "most-headroom"', "not supported yet"),
             ('prompt = "x"\npermission = "yolo"', "permission must be"),
             ('prompt = "x"\nrun = "x"', "not run"),
             ('prompt = "x"\nmodel = "--dangerously-skip-permissions"', "may not start with a dash"),
-            ('prompt = "x"\nwhen_done = "later"', "when_done"),
+            ('prompt = "x"\nwhen_done = "keep"', "when_done was retired"),
+            ('prompt = "x"\nchannel = true', "channel was retired"),
         ]:
             with self.assertRaisesRegex(JobFileError, msg, msg=extra):
                 self.load(extra)
@@ -1753,7 +1736,7 @@ time.sleep(60)
 
     def test_a_withdrawn_bypass_consent_stops_the_run(self):
         cfg = self.tmp / "config.toml"
-        cfg.write_text('bypass_roots = []\n')
+        cfg.write_text('trusted_roots = []\n')
         old = os.environ.get("VIGIL_CONFIG")
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
@@ -1762,7 +1745,7 @@ time.sleep(60)
             self.assertEqual(hb["last_result"], "failed")
             self.assertIn("consent for bypassPermissions withdrawn", hb["last_error"])
             self.assertFalse((self.tmp / "calls.log").exists())  # no claude call, no session started
-            cfg.write_text(f'bypass_roots = ["{self.repo}"]\n')
+            cfg.write_text(f'trusted_roots = ["{self.repo}"]\n')
             self.assertEqual(runner.run_job(self.spec(permission="bypassPermissions"), "launchd"), 0)
         finally:
             if old is None:

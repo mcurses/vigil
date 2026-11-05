@@ -2,7 +2,7 @@
 
     usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile>/usage/last-usage.json
     no_channel_profiles = ["*team*"]                         # profiles (fnmatch) whose agent jobs get no AXOS channel
-    bypass_roots        = ["~/code/sandbox"]                 # repos whose agent jobs may say bypassPermissions
+    trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions)
 
 Everything here is optional; without the file vigil reads no usage, gives every agent job the channel, and refuses
 bypassPermissions everywhere.
@@ -16,8 +16,10 @@ import shlex
 import tomllib
 from pathlib import Path
 
-_KNOWN = {"usage_command", "no_channel_profiles", "bypass_roots", "bypass_projects"}
-_RETIRED = {"bypass_projects": "it is no longer read: consent goes by the repo's folder, list it in bypass_roots"}
+_KNOWN = {"usage_command", "no_channel_profiles", "trusted_roots", "bypass_roots", "bypass_projects"}
+_RETIRED = {"bypass_projects": "it is no longer read: consent goes by folder, list it in trusted_roots",
+            "bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
+UNATTENDED_MODES = ("auto", "bypassPermissions")  # the modes that act as the user without a person
 
 
 class ConfigError(ValueError):
@@ -71,9 +73,10 @@ def _real(p) -> str:
     return os.path.realpath(os.path.expanduser(str(p)))
 
 
-def bypass_allowed(root) -> bool:
-    """Whether this machine lets the agent jobs of the repo at root run with bypassPermissions: a job file is a
-    repo commit, and a commit must not become actions as the user without a prompt unless the user said so here.
-    Consent goes by the folder, which the machine knows, not by the name a repo gives itself."""
-    want = _real(root)
-    return any(_real(p) == want for p in load().get("bypass_roots") or [])
+def consented(folder) -> bool:
+    """Whether this machine lets agent jobs of the repo at folder, or working in folder, run unattended (auto or
+    bypassPermissions): a job file is a repo commit, and a commit must not become actions as the user without a
+    person unless the user said so here. Consent goes by the folder, which the machine knows, not by the name a repo
+    gives itself."""
+    want = _real(folder)
+    return any(_real(p) == want for p in load().get("trusted_roots") or [])

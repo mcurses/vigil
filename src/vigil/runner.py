@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from vigil import cost, state
+from vigil import config, cost, state
 from vigil.state import private_open
 
 KEEP_LOGS = 50
@@ -351,13 +351,12 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 if not go:
                     result, code = "skipped", 0
                     raise _Skip(why)
-            if spec["agent"].get("permission") == "bypassPermissions":
-                from vigil import config
-
-                folders = [f for f in dict.fromkeys((spec["root"], spec["cwd"])) if not config.bypass_allowed(f)]
+            mode = spec["agent"].get("permission")
+            if mode in config.UNATTENDED_MODES:
+                folders = [f for f in dict.fromkeys((spec["root"], spec["cwd"])) if not config.consented(f)]
                 if folders:  # consent was given at apply and withdrawn since: the run does not start
-                    raise agent.AgentError(f"consent for bypassPermissions withdrawn: {', '.join(folders)} no longer in "
-                                           f"bypass_roots of {config.path()}; run `vigil apply` in {spec['root']}")
+                    raise agent.AgentError(f"consent for {mode} withdrawn: {', '.join(folders)} no longer in "
+                                           f"trusted_roots of {config.path()}; run `vigil apply` in {spec['root']}")
             info = agent.start(spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
             log.flush()

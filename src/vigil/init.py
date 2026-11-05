@@ -28,12 +28,9 @@ TEMPLATE = '''\
 #                                 # AXOS, or any text); today vigil only shows it, failure messages to owners come later
 # why     = "the board stays current"   # required: one line a stranger understands
 # timeout = "2m"                  # stops the run's whole process group; the heartbeat records "timeout"
-# grace   = "1m"                  # how long after the due time a missing run counts as late (default: see README)
 # cwd     = "."                   # working directory, relative to the repo (default: the repo)
-# env     = {{ RUST_LOG = "info" }}  # extra environment; HOME, PATH, CLAUDE_*, ANTHROPIC_* and such are refused
 # precheck = "test -n \\"$(git log --since=\\"$VIGIL_LAST_RAN\\" -- src)\\""  # the run goes ahead only if this exits 0;
 #                                 # a precheck like this one needs shell = true (it also applies to run)
-# overlap = false                 # a run that finds the previous one still going is skipped (default)
 # run_at_load = false             # also run when the agent is loaded
 # restart_delay = "10s"           # keepalive jobs: launchd's minimum time between restarts
 
@@ -44,8 +41,8 @@ TEMPLATE = '''\
 # profile    = "default"          # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>); the
 #                                 # folder must be trusted by it: run `claude` there once under that profile
 # model      = "sonnet"
-# permission = "acceptEdits"      # required: acceptEdits, auto, plan, manual, dontAsk; bypassPermissions only
-#                                 # for repos whose folder the local config lists in bypass_roots
+# permission = "acceptEdits"      # required: acceptEdits, plan, manual, dontAsk; auto and bypassPermissions only
+#                                 # for repos whose folder the local config lists in trusted_roots
 # at         = "07:30"
 # timeout    = "90m"              # default 2h
 # host       = "mac"
@@ -53,11 +50,8 @@ TEMPLATE = '''\
 # why        = "daily round: health, inbox, open questions"
 # max_usage  = 90                 # skip the run when any rate-limit window of the profile is above this percent
 # linger     = "30m"              # keep the session open after its turn for an answer (default: until the timeout)
-# when_done  = "stop"             # or "keep": leave the session running after its turn
 # role       = "maintainer"       # AXOS only: the role the session claims. AXOS is optional: without it agent jobs
 # bell       = true               # run as well; bell lets an AXOS message wake the lingering session
-# channel    = true               # load the AXOS plugin as a channel (default off: it does not wake a background
-#                                 # session; bell does)
 '''
 
 

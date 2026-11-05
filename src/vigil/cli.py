@@ -519,7 +519,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model")
     p.add_argument("--permission", default="acceptEdits",
                    help="permission mode (default acceptEdits; bypassPermissions needs this repo's folder in the local "
-                        "config's bypass_roots)")
+                        "config's trusted_roots)")
     p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
     p.add_argument("--bell", action="store_true", help="let an AXOS message wake the lingering session")
     p.add_argument("--timeout", help="e.g. 90m")

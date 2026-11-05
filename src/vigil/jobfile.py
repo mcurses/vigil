@@ -20,12 +20,22 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
-    "timeout", "grace", "env", "overlap", "run_at_load", "restart_delay", "precheck",
+    "timeout", "run_at_load", "restart_delay", "precheck",
     # agent jobs
-    "brief", "prompt", "profile", "account", "model", "permission", "role", "channel", "when_done", "max_usage", "linger", "bell",
+    "brief", "prompt", "profile", "model", "permission", "role", "max_usage", "linger", "bell",
 }
-_AGENT_FIELDS = ("brief", "prompt", "profile", "account", "model", "permission", "role", "channel", "when_done", "max_usage",
-                 "linger", "bell")
+_AGENT_FIELDS = ("brief", "prompt", "profile", "model", "permission", "role", "max_usage", "linger", "bell")
+# retired in 0.6.0 (the suite owner's ruling on the leanness critic, 2026-11-05): no job used them, and they carried
+# most of the security findings; a file that names one is refused with the reason, so it can be brought back with a use
+_RETIRED_FIELDS = {
+    "account": "say profile; it is the same field",
+    "env": "a value there was a commit in the repo; a script reads its settings itself, and a session learns its job "
+           "from the prompt",
+    "channel": "the AXOS channel never comes up in a background session; bell wakes one",
+    "when_done": "a session is stopped when its turn is done; linger keeps it open for a while",
+    "overlap": "a run that finds the previous one still going is skipped, always",
+    "grace": "late is the timeout plus the interval, always",
+}
 _PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
 
 
@@ -169,10 +179,13 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
                            "tell Feed from feed, launchd does)")
     if not isinstance(raw, dict):
         raise JobFileError("must be a table")
+    retired = [k for k in raw if k in _RETIRED_FIELDS]
+    if retired:
+        raise JobFileError("; ".join(f"{k} was retired in vigil 0.6.0: {_RETIRED_FIELDS[k]}" for k in retired))
     unknown = set(raw) - _KNOWN_FIELDS
     if unknown:
         raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
-                           + ", ".join(sorted(_KNOWN_FIELDS - {"account"})) + " (a cron-like schedule is `calendar`)")
+                           + ", ".join(sorted(_KNOWN_FIELDS)) + " (a cron-like schedule is `calendar`)")
     for k in ("owner", "why", "model", "role", "brief", "profile", "account"):
         if isinstance(raw.get(k), str) and _CONTROL.search(raw[k]):
             raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
@@ -200,17 +213,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if cwd is not None:
         cwd = str((root / os.path.expanduser(cwd)).resolve())
 
-    env = raw.get("env", {})
-    if not isinstance(env, dict) or not all(isinstance(v, str) for v in env.values()):
-        raise JobFileError("env must be a table of strings")
-    reserved = [k for k in env if _env_reserved(str(k))]
-    if reserved:
-        raise JobFileError(f"env may not set {', '.join(sorted(reserved))}: these choose the profile, the program "
-                           "or where Claude sends its token, and belong to the machine, not to a repo")
-    secretish = sorted(k for k, v in env.items() if _looks_secret(str(k)) or _looks_credential(v))
-    if secretish:
-        warnings.append(f"env {', '.join(secretish)} looks like a secret, and a value under env is a commit in the job "
-                        "file; env is for settings, let the command read its secret from the keychain or a private file")
+    env: dict[str, str] = {}  # the field is retired; the spec keeps the key for installed jobs
 
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
@@ -244,9 +247,9 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         shell=shell,
         cwd=cwd,
         timeout=timeout,
-        grace=parse_duration(raw["grace"]) if "grace" in raw else None,
+        grace=None,
         env=dict(env),
-        overlap=bool(raw.get("overlap", False)),
+        overlap=False,
         run_at_load=bool(raw.get("run_at_load", False)),
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
@@ -259,29 +262,6 @@ _RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_C
                  "VIGIL_STATE_DIR", "VIGIL_CONFIG", "VIGIL_CLAUDE", "VIGIL_LAUNCHCTL", "VIGIL_USAGE_COMMAND"}
 _RESERVED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "DYLD_", "LD_", "VIGIL_")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
-_SECRET_WORDS = {"TOKEN", "SECRET", "PASSWORD", "PASSWD", "KEY", "APIKEY", "CREDENTIAL", "CREDENTIALS"}
-
-
-_CREDENTIAL_PREFIXES = ("ghp_", "github_pat_", "gho_", "sk-", "xox", "AKIA", "glpat-", "-----BEGIN")
-_RANDOMISH = re.compile(r"^[A-Za-z0-9_+/=-]{32,}$")
-
-
-def _looks_credential(value: str) -> bool:
-    """A value shaped like a token: a known prefix, or 32+ characters of nothing but letters, digits and base64 marks."""
-    return value.startswith(_CREDENTIAL_PREFIXES) or bool(_RANDOMISH.match(value))
-
-
-def _looks_secret(key: str) -> bool:
-    """An env key named like a secret (GITHUB_TOKEN, API_KEY, DB_PASSWORD): worth a warning, since its value is a commit."""
-    return bool(_SECRET_WORDS & set(key.upper().split("_")))
-
-
-def _env_reserved(key: str) -> bool:
-    """Keys a job file may not set: they pick which profile, program or endpoint a run uses (a committed line could
-    send the profile's token elsewhere or run a repo-shipped binary as the user)."""
-    return key.upper() in _RESERVED_ENV or key.upper().startswith(_RESERVED_ENV_PREFIXES)
-
-
 def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     """'run' is a string or a list. With shell = true the string goes to /bin/sh -c as is.
 
@@ -358,9 +338,7 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         raise JobFileError("agent jobs need a brief (a file in the repo) or a prompt")
     if schedule.keepalive:
         raise JobFileError("agent jobs cannot be keepalive yet")
-    if "profile" in raw and "account" in raw:
-        raise JobFileError("profile and account are the same field; keep one")
-    account = raw.get("profile", raw.get("account", "default"))  # `account` is the older name
+    account = raw.get("profile", "default")  # the spec and the code keep the older name, account
     if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", account) or account in (".", ".."):
         raise JobFileError(f"profile must be a profile name ('default' or the name in ~/.claude-<name>), got {account!r}")
     if account == "most-headroom":
@@ -392,28 +370,22 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
     if raw.get("permission"):
         if raw["permission"] not in _PERMISSION_MODES:
             raise JobFileError(f"permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
-        if raw["permission"] == "bypassPermissions":
-            # the session acts in cwd, so consent must name that folder too, not only the repo that asks
-            unconsented = [str(f) for f in dict.fromkeys((root, Path(cwd) if cwd else root)) if not config.bypass_allowed(f)]
+        if raw["permission"] in config.UNATTENDED_MODES:
+            # auto (a classifier decides) and bypassPermissions (nobody does) act as the user without a person: a job
+            # file is a repo commit, so the person at this machine consents once, by folder; the session acts in cwd,
+            # so consent must name that folder too, not only the repo that asks
+            unconsented = [str(f) for f in dict.fromkeys((root, Path(cwd) if cwd else root)) if not config.consented(f)]
             if unconsented:
                 raise JobFileError(
-                    'permission = "bypassPermissions" is refused: a job file is a repo commit, and it must not act as '
-                    f"you without a prompt. To allow it, list {', '.join(repr(f) for f in unconsented)} in bypass_roots "
-                    f"in {config.path()} (the repo and, when it differs, the folder the session works in)"
+                    f'permission = "{raw["permission"]}" is refused: a job file is a repo commit, and it must not act '
+                    f"as you without a person. To allow it, list {', '.join(repr(f) for f in unconsented)} in "
+                    f"trusted_roots in {config.path()} (the repo and, when it differs, the folder the session works in)"
                 )
         agent["permission"] = raw["permission"]
     else:
         raise JobFileError("agent jobs say permission explicitly: one of "
                            f"{', '.join(sorted(_PERMISSION_MODES))} (acceptEdits is the usual one)")
-    if "channel" in raw and not isinstance(raw["channel"], bool):
-        raise JobFileError("channel must be true or false")
-    # off unless asked: the AXOS plugin as a channel does not wake a background session (docs), bell does; stored
-    # either way so that a change of the default shows on the apply line
-    agent["channel"] = bool(raw.get("channel", False))
-    when_done = raw.get("when_done", "stop")
-    if when_done not in ("stop", "keep"):
-        raise JobFileError("when_done must be 'stop' or 'keep'")
-    agent["when_done"] = when_done
+    agent["channel"], agent["when_done"] = False, "stop"  # retired fields; the spec keeps the keys
     if "bell" in raw:
         if not isinstance(raw["bell"], bool):
             raise JobFileError("bell must be true or false")
