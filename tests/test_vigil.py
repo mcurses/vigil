@@ -1402,8 +1402,22 @@ class BoardTests(unittest.TestCase):
         self.assertIsNotNone(state.read_spec("this-mac", "board-feed"))
         old_spec = dict(state.read_spec("this-mac", "board-feed"), project="vigil", label="vigil.vigil.board-feed")
         state.write_spec(old_spec)
+        # with its successor installed, an apply anywhere retires the old feed instead of re-creating or fighting it
+        plan = applymod.plan(load_jobs(self.tmp / "vigil" / "jobs.toml"))
+        self.assertEqual(sorted((c.action, c.project, c.job) for c in plan.changes if c.job == "board-feed"),
+                         [("remove", "vigil", "board-feed"), ("unchanged", "this-mac", "board-feed")])
+        applymod.execute(plan)
+        self.assertIsNone(state.read_spec("vigil", "board-feed"))
+        # an old feed without a successor is checked as itself, never re-created under this-mac
+        this = state.read_spec("this-mac", "board-feed")
+        state.remove_spec("this-mac", "board-feed")
+        state.write_spec(old_spec)
+        plan = applymod.plan(load_jobs(self.tmp / "vigil" / "jobs.toml"))
+        self.assertEqual([(c.action, c.project) for c in plan.changes if c.job == "board-feed"], [("unchanged", "vigil")])
+        self.assertIsNone(state.read_spec("this-mac", "board-feed"))
+        state.write_spec(this)
         self.assertEqual(main(["board", "connect", "--board", "ann/mac/vigil", "--every", "2m"]), 0)
-        self.assertIsNone(state.read_spec("vigil", "board-feed"))  # retired by the connect
+        self.assertIsNone(state.read_spec("vigil", "board-feed"))  # retired by the connect too
 
         self.assertEqual(main(["board", "disconnect"]), 0)
         self.assertIsNone(state.read_spec("this-mac", "board-feed"))

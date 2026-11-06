@@ -143,10 +143,19 @@ def plan(project: Project, force: bool = False) -> Plan:
         if spec.get("builtin"):
             # the board feed: no job file lists it, so it is never removed here, but it gets the same checks (plist,
             # launcher, settings) as any job, built from the same builder it was installed with
+            import dataclasses
+
             from vigil.board import feed_job, kind_of_job
 
+            if spec["project"] == OLD_PROJECT and state.read_spec(BUILTIN_PROJECT, spec["job"]):
+                # the feed from before 0.6.0, and its successor under this-mac is installed: retire the old one
+                p.changes.append(Change("remove", spec["project"], spec["job"], spec["label"],
+                                        f"builtin, retired: the feed now lives under {BUILTIN_PROJECT}"))
+                continue
             try:
                 job = feed_job(spec["board"], spec["schedule"]["every_s"], kind_of_job(spec["job"]) or "board")
+                if spec["project"] != job.project:  # an old feed is checked as itself; a connect moves it
+                    job = dataclasses.replace(job, project=spec["project"], root=spec["root"], cwd=spec["cwd"])
             except (KeyError, TypeError):
                 p.changes.append(Change("conflict", spec["project"], spec["job"], spec.get("label", "-"),
                                         "builtin feed job with an unreadable spec; `vigil board connect` (or `vigil fleet connect`) rewrites it"))
