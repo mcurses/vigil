@@ -391,6 +391,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write(f"# vigil: stopped by signal {stop_flag[0]}, stopping the session\n")
             if error and error.startswith("blocked on a prompt"):
                 log.write("# vigil: the session sits on a prompt nobody can answer here, stopping it\n")
+            elif error and error.startswith("stalled"):
+                log.write("# vigil: the session has gone quiet while listed as working, stopping it\n")
             agent.stop_session(info["claude_id"], env)
             log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
             extra["session_id"] = info["claude_id"]

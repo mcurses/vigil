@@ -1567,6 +1567,13 @@ elif args[:1] == ["agents"]:
                 item["state"] = "stopped"
             out.append(item)
             continue
+        if mode == "stalled":  # working forever, and the transcript (written at start) never grows
+            item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
+                     "status": "busy", "state": "working"}}
+            if s["stopped"]:
+                item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "done"}}
+            out.append(item)
+            continue
         if mode == "blocked":  # on a permission prompt from the second poll on
             item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
                      "status": "busy" if s["polls"] <= 1 else "waiting", "state": "working" if s["polls"] <= 1 else "blocked"}}
@@ -1847,6 +1854,21 @@ time.sleep(60)
             self.assertIn("sits on a prompt", Path(hb["last_log"]).read_text())
         finally:
             os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
+
+    def test_a_session_whose_transcript_stops_growing_is_stalled_and_stopped(self):
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "stalled"
+        os.environ["VIGIL_STALL_S"] = "0.4"
+        try:
+            t0 = time.time()
+            self.assertEqual(runner.run_job(self.spec(timeout=30), "launchd"), 1)
+            self.assertLess(time.time() - t0, 10)  # not the timeout
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "failed")
+            self.assertIn("stalled: no message or tool result", hb["last_error"])
+            self.assertEqual([c["argv"] for c in self.calls() if c["argv"][:1] == ["stop"]], [["stop", "abcd0000"]])
+            self.assertIn("gone quiet", Path(hb["last_log"]).read_text())
+        finally:
+            os.environ.pop("VIGIL_STALL_S", None)
 
     def test_a_dead_wrapper_leaves_no_session_or_bell_behind(self):
         # the heartbeat of a run whose wrapper died: a pid that is not the wrapper any more, a session and a bell

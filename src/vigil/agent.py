@@ -387,6 +387,13 @@ def poll_interval() -> float:
     return float(os.environ.get("VIGIL_AGENT_POLL_S") or 10)
 
 
+def stall_seconds() -> float:
+    """How long a working session may go without its transcript growing before the run ends as stalled: a session
+    that neither writes a message nor gets a tool result for this long is dead (held API calls, a stuck shell),
+    and would otherwise sit until the timeout. Long thinking writes nothing for minutes, so this is a floor."""
+    return float(os.environ.get("VIGIL_STALL_S") or 1200)
+
+
 def blocked_grace() -> float:
     """How long a session may sit on a permission prompt before the run ends: nobody answers an unattended session's
     prompt, so waiting until the timeout only holds the lock and the window."""
@@ -420,6 +427,8 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
     last_state, misses, seen = None, 0, False
     done_since: float | None = None
     blocked_since: float | None = None  # on a permission prompt (status waiting, or blocked with a process)
+    tp: Path | None = None  # the transcript, once the listing names the session
+    last_size, last_grew = -1, time.time()  # the transcript's size and when it last grew
     problem: str | None = None  # the last poll gave no usable listing
     turns = 0
     while True:
@@ -450,6 +459,7 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 seen = True
                 info["session_uuid"] = item["sessionId"]
                 tp = transcript_path(info["profile"], spec["cwd"], item["sessionId"])
+                last_grew = now
                 state.update_heartbeat(project, job, session_uuid=item["sessionId"], transcript=str(tp))
                 if spec["agent"].get("bell") and linger > 0:
                     info["bell"] = start_bell(spec, item["sessionId"], env, log)
@@ -491,6 +501,19 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 if "pid" not in item and item.get("state") not in (None, "working"):
                     return "failed", 1, f"the background session ended in state {item.get('state')!r}"
                 blocked = item.get("status") == "waiting" or (item.get("state") == "blocked" and "pid" in item)
+                if not blocked and tp is not None:
+                    # working, says the listing: the transcript grows with every message and tool result; when it
+                    # has not grown for the stall time the session is dead, and the run ends instead of waiting
+                    # for the timeout. A transcript that is not there (yet) is not judged.
+                    try:
+                        size = tp.stat().st_size
+                    except OSError:
+                        size = None
+                    if size is None or size != last_size:
+                        last_size, last_grew = size if size is not None else -1, now
+                    elif now - last_grew >= stall_seconds():
+                        return "failed", 1, (f"stalled: no message or tool result for {int((now - last_grew) // 60)} min "
+                                             "while the session was listed as working; stopped")
                 if blocked:
                     # a permission prompt (or any dialog) in an unattended session: nobody answers it; after the
                     # grace the run ends and the session is stopped, instead of holding the lock until the timeout
