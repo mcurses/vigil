@@ -1411,7 +1411,7 @@ class BoardTests(unittest.TestCase):
         # an old feed without a successor is checked as itself, never re-created under this-mac
         this = state.read_spec("this-mac", "board-feed")
         state.remove_spec("this-mac", "board-feed")
-        state.write_spec(old_spec)
+        applymod.install(old_spec)  # as a 0.5.x install left it: its own plist and launcher under the vigil label
         plan = applymod.plan(load_jobs(self.tmp / "vigil" / "jobs.toml"))
         self.assertEqual([(c.action, c.project) for c in plan.changes if c.job == "board-feed"], [("unchanged", "vigil")])
         self.assertIsNone(state.read_spec("this-mac", "board-feed"))
