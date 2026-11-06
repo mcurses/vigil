@@ -18,10 +18,11 @@ import sys
 from pathlib import Path
 
 from vigil import cost, launchd, state, status as statusmod
-from vigil.jobfile import Job, this_host
+from vigil.jobfile import RESERVED_PROJECT, Job, this_host
 from vigil.schedule import Schedule, format_duration
 
-PROJECT, JOB = "vigil", "board-feed"
+PROJECT, JOB = RESERVED_PROJECT, "board-feed"  # this-mac: a project no repo may take (jobfile refuses the name)
+OLD_PROJECT = "vigil"  # where the feeds lived before 0.6.0
 DEFINITION = Path(__file__).with_name("board.json")
 DEFAULT_EVERY_S = 300
 
@@ -128,6 +129,14 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
     out = _vinea(["apply", str(path)])
     lines = [l for l in out.strip().splitlines() if l]
     spec = feed_spec(board_id, every_s, kind)
+    old = state.read_spec(OLD_PROJECT, KINDS[kind]["job"])
+    if old and old.get("builtin"):  # the feed from before 0.6.0, under the project name vigil: retired here
+        _remove(old)
+        lines.append(f"retired {OLD_PROJECT}/{KINDS[kind]['job']}: the feeds now live under {PROJECT}")
+    here = state.read_spec(PROJECT, KINDS[kind]["job"])
+    if here and not here.get("builtin"):
+        raise RuntimeError(f"{PROJECT}/{KINDS[kind]['job']} is installed from {here.get('root')} and is not vigil's feed; "
+                           "remove it first")
     applymod.install(spec)
     lines.append(f"installed {PROJECT}/{KINDS[kind]['job']}: every {format_duration(every_s)}, feeds {board_id}")
     if ask_to:
@@ -135,21 +144,25 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
     return lines
 
 
+def _remove(spec: dict) -> None:
+    launchd.unload(spec["label"])
+    for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(spec["project"], spec["job"])):
+        if path.exists():
+            path.unlink()
+    state.remove_spec(spec["project"], spec["job"])
+
+
 def disconnect(kind: str = "board") -> str:
     job = KINDS[kind]["job"]
-    spec = state.read_spec(PROJECT, job)
+    spec = state.read_spec(PROJECT, job) or state.read_spec(OLD_PROJECT, job)
     if not spec:
         return "not connected"
-    launchd.unload(spec["label"])
-    p = launchd.plist_path(spec["label"])
-    if p.exists():
-        p.unlink()
-    state.remove_spec(PROJECT, job)
-    return f"removed {PROJECT}/{job}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
+    _remove(spec)
+    return f"removed {spec['project']}/{job}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
 
 
 def connected(kind: str = "board") -> dict | None:
-    return state.read_spec(PROJECT, KINDS[kind]["job"])
+    return state.read_spec(PROJECT, KINDS[kind]["job"]) or state.read_spec(OLD_PROJECT, KINDS[kind]["job"])
 
 
 # ---- the feed --------------------------------------------------------------------------------------------------

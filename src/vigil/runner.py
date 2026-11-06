@@ -336,10 +336,20 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     result, code, error = "failed", 1, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
+        unattended = spec["agent"].get("permission") in config.UNATTENDED_MODES
+        drift = []
         if agent.brief_changed(spec):
-            log.write(f"# brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha']}); "
-                      f"the session reads the file as it is now; run `vigil apply` in {spec['root']} to record it\n")
+            drift.append(f"brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha']})")
+        settings_now = agent.folder_settings_changed(spec)
+        if settings_now:
+            drift.append(settings_now)
+        for line in drift:
+            log.write(f"# {line}; " + ("an unattended job runs only what apply recorded"
+                                       if unattended else "the session reads the files as they are now")
+                      + f"; run `vigil apply` in {spec['root']}\n")
         try:
+            if drift and unattended:
+                raise agent.AgentError("; ".join(drift) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
             reading = agent.read_usage(account, env)
             extra["usage_before"] = reading[0]
             if reading[0] is None:

@@ -15,6 +15,7 @@ from vigil import config
 from vigil.schedule import Schedule, ScheduleError, parse_duration
 
 JOB_FILE = Path("vigil") / "jobs.toml"
+RESERVED_PROJECT = "this-mac"  # the builtin feeds' project: a name no repo may take, so nothing can collide with them
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
@@ -120,7 +121,10 @@ def find_job_file(start: Path | None = None) -> Path:
         cand = d / JOB_FILE
         if cand.is_file():
             return cand
-    raise JobFileError(f"no {JOB_FILE} found in {here} or any parent directory (`vigil init` writes one to start from)")
+        if (d / ".git").exists():
+            break  # the repository's top: a folder above it belongs to another project, or to none
+    raise JobFileError(f"no {JOB_FILE} found in {here} or a parent directory up to the repository's top "
+                       "(`vigil init` writes one to start from)")
 
 
 def _sanitize(name: str) -> str:
@@ -154,6 +158,8 @@ def load(path: Path) -> Project:
     if project is not None and not isinstance(project, str):
         raise JobFileError(f"{path}: 'project' must be a string")
     project_name = _sanitize(project or root.name)
+    if project_name == RESERVED_PROJECT:
+        raise JobFileError(f"project {project_name!r} is reserved for vigil's own feed jobs; name the project")
     unknown_top = set(data) - {"project", "job"}
     if unknown_top:
         raise JobFileError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}; jobs go in [job.<name>] "

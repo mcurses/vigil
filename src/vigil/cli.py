@@ -81,7 +81,7 @@ def cmd_apply(args) -> int:
     # time fires as soon as launchd has it, so the line must be read first
     _print_plan(plan, verbose=False)
     sys.stdout.flush()
-    asked = [c for c in plan.changes if c.runs_new_code]
+    asked = [c for c in plan.changes if c.runs_new_code and c.job != getattr(args, "yes_for", None)]
     if asked and not getattr(args, "yes", False) and sys.stdin.isatty():
         n = len(asked)
         try:
@@ -110,6 +110,8 @@ def _print_plan(plan, verbose: bool) -> None:
     if not plan.changes:
         print("no jobs")
     for c in plan.changes:
+        if c.action == "unchanged" and c.detail == "builtin":
+            continue  # vigil's own feeds are checked on every apply; they get a row only when something is to do
         print(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
         if verbose and c.plist_diff:
             print("  " + c.plist_diff.replace("\n", "\n  ").rstrip())
@@ -313,6 +315,8 @@ def cmd_once(args) -> int:
         fields.append(("run", args.run))
         if args.shell:
             fields.append(("shell", True))
+    if args.agent and not args.permission:
+        args.permission = "acceptEdits"
     for key in ("brief", "prompt", "profile", "model", "permission", "role"):
         if getattr(args, key):
             fields.append((key, getattr(args, key)))
@@ -338,7 +342,7 @@ def cmd_once(args) -> int:
     if args.no_apply:
         print("not applied (--no-apply); run `vigil apply` to install it")
         return 0
-    args.yes = True  # the entry was typed by the person at this terminal
+    args.yes_for = name  # the entry was typed by the person at this terminal; anything else in the file still asks
     return cmd_apply(args)
 
 
@@ -586,9 +590,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--prompt", help="the prompt text")
     p.add_argument("--profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
     p.add_argument("--model")
-    p.add_argument("--permission", default="acceptEdits",
-                   help="permission mode (default acceptEdits; bypassPermissions needs this repo's folder in the local "
-                        "config's trusted_roots)")
+    p.add_argument("--permission",
+                   help="an agent one-off's permission mode (default acceptEdits; auto and bypassPermissions need this "
+                        "repo's folder in the local config's trusted_roots)")
     p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
     p.add_argument("--bell", action="store_true", help="let an AXOS message wake the lingering session")
     p.add_argument("--timeout", help="e.g. 90m")

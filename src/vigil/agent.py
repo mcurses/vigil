@@ -109,6 +109,19 @@ def brief_changed(spec: dict) -> bool | None:
         return None
 
 
+def folder_settings_changed(spec: dict) -> str | None:
+    """A sentence when the folder's own Claude settings differ from what apply recorded (added, removed or
+    changed), else None."""
+    from vigil.jobfile import folder_settings
+
+    recorded = ((spec.get("agent") or {}).get("folder_settings") or {}).get("sha")
+    now = (folder_settings(Path(spec["cwd"])) or {}).get("sha") if spec.get("cwd") else None
+    if recorded == now:
+        return None
+    what = "appeared" if recorded is None else "is gone" if now is None else "changed"
+    return f"the folder's own Claude settings file {what} since apply (recorded sha {recorded or '-'}, now {now or '-'})"
+
+
 def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
     """The session's instructions. The AXOS lines (claim a role, questions through AXOS, an inbox) are written only
     when the profile has the plugin; without it they would send the session to tools it does not have."""

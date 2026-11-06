@@ -109,7 +109,9 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
     waiting = sum(1 for r in rows if r["state"]["text"] == "waiting")
     working = sum(1 for r in rows if r["state"]["text"] == "working")
     idle = len(rows) - waiting - working
-    jobs = [j for j in data["jobs"] if not (j["project"] == "vigil" and j["job"] in ("board-feed", "fleet-feed"))]
+    from vigil.board import OLD_PROJECT, PROJECT
+
+    jobs = [j for j in data["jobs"] if not (j["project"] in (PROJECT, OLD_PROJECT) and j["job"] in ("board-feed", "fleet-feed"))]
     not_ok = attention_items(jobs)
     failing = sum(1 for i in not_ok if i["state"] == "bad")
     lit = waiting + len(not_ok) + (n_asks or 0)

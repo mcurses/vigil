@@ -62,6 +62,9 @@ def render(project: str) -> str:
 
 def write(root: Path, force: bool = False) -> Path:
     path = root / JOB_FILE
+    if not any((d / ".git").exists() for d in [root.resolve(), *root.resolve().parents]):
+        raise JobFileError(f"{root} is not inside a git repository; vigil init writes a project's job file "
+                           f"({JOB_FILE}), so run it in the project's repository")
     if path.exists() and not force:
         raise JobFileError(f"{path} exists; edit it, or `vigil init --print` for the annotated example")
     path.parent.mkdir(parents=True, exist_ok=True)

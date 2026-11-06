@@ -132,8 +132,13 @@ def plan(project: Project, force: bool = False) -> Plan:
             continue
         p.changes.append(_plan_job(job, old_spec, loaded, force, warnings))
 
-    for spec in state.installed_specs(project.name):
-        if spec["job"] in wanted:
+    from vigil.board import OLD_PROJECT, PROJECT as BUILTIN_PROJECT
+
+    own = state.installed_specs(project.name)
+    feeds = [sp for sp in state.installed_specs(BUILTIN_PROJECT) + state.installed_specs(OLD_PROJECT)
+             if sp.get("builtin") and sp not in own]
+    for spec in own + feeds:
+        if spec["job"] in wanted and spec in own:
             continue
         if spec.get("builtin"):
             # the board feed: no job file lists it, so it is never removed here, but it gets the same checks (plist,
@@ -148,7 +153,7 @@ def plan(project: Project, force: bool = False) -> Plan:
                 continue
             c = _plan_job(job, spec, loaded, force, [])
             c.detail = ("builtin" + (f", {c.detail}" if c.detail else "")) if c.action != "unchanged" else "builtin"
-            p.changes.append(c)
+            p.changes.append(c)  # the feeds are checked on every apply; the CLI prints their rows only when something is to do
             continue
         path = launchd.plist_path(spec["label"])
         if path.exists() and launchd.sha(path.read_bytes()) != spec.get("installed_sha") and not force:
