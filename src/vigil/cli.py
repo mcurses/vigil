@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from vigil import __version__, apply as applymod, launchd, runner, state, status as statusmod
+from vigil import __version__, apply as applymod, config, launchd, runner, state, status as statusmod
 from vigil.agent import window_name
 from vigil.config import ConfigError
 from vigil.jobfile import JobFileError, find_job_file, load
@@ -392,6 +392,32 @@ def cmd_python(args) -> int:
     return 0
 
 
+def cmd_setup(args) -> int:
+    """`vigil setup`: once per machine, the person's command."""
+    from vigil import setup as setupmod
+
+    try:
+        for line in setupmod.setup(Path(args.code) if args.code else None, yes=args.yes, plugin=not args.no_plugin):
+            print(line)
+    except (setupmod.SetupError, config.ConfigError) as e:
+        print(f"vigil: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_trust(args) -> int:
+    """`vigil trust <folder>`: the one consent command, also how a tool registers a job it ships."""
+    from vigil import setup as setupmod
+
+    try:
+        for line in setupmod.trust(Path(args.folder), yes=args.yes, print_only=args.print):
+            print(line)
+    except (setupmod.SetupError, config.ConfigError) as e:
+        print(f"vigil: {e}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def cmd_sync(args) -> int:
     """`vigil sync`: the tick that applies committed job files in consented folders by itself."""
     from vigil import sync
@@ -690,6 +716,22 @@ def main(argv: list[str] | None = None) -> int:
     psub.add_parser("install", help="copy the interpreter vigil runs with twice into vigil's state and sign each copy as vigil's")
     psub.add_parser("remove", help="remove the copies; the launchers fall back on the next apply")
     p.set_defaults(fn=cmd_python)
+    p = sub.add_parser("setup", help="once per machine, by the person: trust the repositories under the code folder that hold "
+                                     "a job file (asked once, named), turn the tick on, make vigil's interpreters, offer the "
+                                     "Claude Code plugin; off a terminal it refuses and prints the plan")
+    p.add_argument("--code", help="the code folder (default: ~/code, else the parent of this repository)")
+    p.add_argument("--yes", action="store_true", help="for an installer that asked the person itself: trust without the question "
+                                                      "(script jobs and attended modes only), no plugin question")
+    p.add_argument("--no-plugin", action="store_true", help="skip the Claude Code plugin step")
+    p.set_defaults(fn=cmd_setup)
+    p = sub.add_parser("trust", help="consent to one folder's jobs: asks once with the jobs named, writes the folder into "
+                                     "trusted_roots and applies its job file now; the tick keeps it current. Also how a tool "
+                                     "registers a job it ships (its own folder, --yes after asking in its own words)")
+    p.add_argument("folder", help="the folder that holds vigil/jobs.toml (a repository, or an installed tool's own folder)")
+    p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: script jobs and attended modes only; "
+                                                      "an unattended agent mode needs the question on a terminal")
+    p.add_argument("--print", action="store_true", help="print the question's words (for a tool that asks in its own window)")
+    p.set_defaults(fn=cmd_trust)
     p = sub.add_parser("sync", help="the tick that applies committed job files in trusted_roots by itself: on, off, "
                                     "run once, or show the last pass")
     ssub = p.add_subparsers(dest="sync_cmd")

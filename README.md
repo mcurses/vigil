@@ -21,6 +21,9 @@ vigil has no daemon of its own: launchd does the scheduling and vigil does the b
 uv tool install .                # what launchd runs; after a version bump: uv tool install --reinstall .
 ```
 
+Then, once per machine, `vigil setup` (see "Commands"): it trusts the repositories under your code folder that hold a
+job file, turns the tick on, makes vigil's two interpreters and offers the plugin, each step saying what it did.
+
 Python 3.11 or newer; no dependencies outside the standard library. launchd runs the installed copy, never a
 checkout, so a `git pull` changes no job until you reinstall; `vigil --version` says when the checkout you stand in
 is not what runs. To try the checkout itself, `uv run vigil …` there (or `PYTHONPATH=src python3 -m vigil …`).
@@ -290,10 +293,19 @@ What moves: a commit or a pull into a consented folder is at most five minutes f
 used to be one `vigil apply` away, and the plan is read in the tick's run log and on the board instead of on a
 terminal. Consent stays by folder, exactly as for unattended agent sessions.
 
+Two more things a pass does. A consented folder that is no git repository (an installed tool's own folder, adopted
+with `vigil trust`) is applied as the file is, every change reported: the commit gate guards folders many hands write
+into, and a tool's own folder is written by the tool the person installed. And when the config names a `code_root`,
+a repository directly under it that holds a job file and is not consented is reported as `new` (in `vigil sync`, in
+`vigil status --json`, under "Needs a look" on the boards) with the one command that loads it, `vigil trust <folder>`;
+it is never loaded on its own: a new folder is the person's word.
+
 ## Commands
 
 | Command | |
 |---|---|
+| `vigil setup [--code DIR] [--yes] [--no-plugin]` | once per machine, by the person: names the code folder back, trusts the repositories under it that hold a job file on one yes (each named with its job count), turns the tick on, makes vigil's two interpreters, offers the Claude Code plugin on a second yes through Claude Code's own command. Off a terminal it refuses and prints the plan; an installer that collected the yes itself passes `--code` and `--yes` (script jobs and attended modes only). A second run finds everything done |
+| `vigil trust <folder> [--yes] [--print]` | the one consent command: reads the folder's job file, asks once with the jobs named and the modes in words ("may act as you without a prompt"), writes the folder into `trusted_roots` and applies the file now; the tick keeps it current. Also how a tool registers a job it ships: its own folder (no repository needed), the yes collected in the tool's own words (`--print` gives them), then `--yes`, which covers script jobs and attended modes only; an unattended agent mode is the person's yes on a terminal |
 | `vigil init [--print]` | writes an annotated `vigil/jobs.toml` to start from, or prints it |
 | `vigil diff` | what `apply` would change, with the plist diff. A line gets a WARNING when a relative `run` names a file that doesn't exist, or when an agent job's profile hasn't trusted the folder (run `claude` there once under it). |
 | `vigil apply [--force] [--yes]` | installs, updates and loads this project's agents, and removes agents whose job left the file. The plan is printed before anything is written or loaded, because a job with `run_at_load`, keepalive or a near one-off time fires as soon as launchd has it (its line says RUNS AT LOAD); on a terminal, an add or an update that changes what runs asks once (`--yes` skips the question; `vigil once` passes it, the entry was typed there; a session's apply is not on a terminal and runs through). Each line says what will run: the command (marked when it goes through a shell), and for agent jobs the profile, permission mode (tagged when it bypasses permissions or auto-approves them), the bell when it is on, and the `why` (it goes into the prompt). The prompt is shown whole and the brief with the sha and length recorded at apply; an update shows a changed prompt as a diff and a changed brief by its sha, and a run or `status -v` says "brief changed since apply" when the file differs from the recorded one (the session reads the file as it is; apply records the change). An update lists every field that changes, so a new command cannot ride unseen on a schedule change. It refuses, unless you pass `--force`: a plist or a launcher that was edited by hand, or a plist that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
@@ -343,7 +355,12 @@ it is optional:
 usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile dir>/usage/last-usage.json
 trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions),
                                                          # and whose committed job files the tick applies by itself (vigil sync on)
+code_root           = "~/code"                           # the person's code folder: the tick reports a new repository with a job
+                                                         # file there (never loads it; `vigil trust` does)
 ```
+
+`vigil setup` and `vigil trust` write `trusted_roots` and `code_root`, one line each, and leave every other line as it
+is; a `trusted_roots` list that spans lines is left to your editor.
 
 ## Where things live
 

@@ -56,6 +56,17 @@ short form.
 3. Commit the job file. In a folder listed in `trusted_roots` (the machine's config) the tick, `vigil sync`, applies
    the committed file by itself within five minutes; elsewhere someone types apply.
 
+## A tool that ships its own job
+
+A tool installed on this Mac (an app, a CLI) that needs a job kept alive or run on a timer keeps a `vigil/jobs.toml`
+in a folder of its own that the person can read (its state folder, say), and in its own setup step runs
+`vigil trust <that folder>`: on a terminal vigil asks the person once with the jobs named; an app without a terminal
+asks in its own window with the words `vigil trust <folder> --print` gives, then runs `vigil trust <folder> --yes`
+and says so. `--yes` covers script jobs and attended modes only. The tool never writes under vigil's config or state.
+
+`vigil setup` is the person's command, once per machine (it trusts folders, turns the tick on, makes vigil's
+interpreters): do not run it for them; name it.
+
 ## See what runs
 
 - `vigil status` (`-v` for the why, the last error, the agent session, the interpreter macOS grants access to).

@@ -23,7 +23,7 @@ from vigil.schedule import Schedule, format_duration
 PROJECT, JOB = RESERVED_PROJECT, "sync"
 EVERY_S = 300
 FILE = Path("vigil") / "jobs.toml"
-STATES = ("applied", "unchanged", "conflict", "uncommitted", "unloadable", "not a repository", "no longer consented")
+STATES = ("applied", "unchanged", "conflict", "uncommitted", "unloadable", "new", "no longer consented")
 
 
 def tick_job(every_s: int = EVERY_S) -> Job:
@@ -92,24 +92,25 @@ def run_once() -> dict:
             continue
         entry = {"root": str(root), "state": "unchanged", "detail": "", "done": []}
         folders.append(entry)
-        if not _in_repository(root):
-            entry.update(state="not a repository", detail="the folder is not inside a git repository, so nothing counts as committed")
-            continue
         try:
             project = load(file)
         except JobFileError as e:
             entry.update(state="unloadable", detail=str(e).splitlines()[0][:300])
             continue
-        paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
-        for j in project.jobs:  # the folder's own Claude settings shape an agent run (hooks, allow rules): gated too
-            if j.kind == "agent":
-                settings = Path(j.cwd or j.root) / ".claude" / "settings.json"
-                if settings.exists() and settings not in paths:
-                    paths.append(settings)
-        dirty = _uncommitted(root, paths)
-        if dirty:
-            entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
-            continue
+        # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
+        # file as it is, written by the tool the person installed; the commit gate guards folders many hands write into
+        as_is = not _in_repository(root)
+        if not as_is:
+            paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
+            for j in project.jobs:  # the folder's own Claude settings shape an agent run (hooks, allow rules): gated too
+                if j.kind == "agent":
+                    settings = Path(j.cwd or j.root) / ".claude" / "settings.json"
+                    if settings.exists() and settings not in paths:
+                        paths.append(settings)
+            dirty = _uncommitted(root, paths)
+            if dirty:
+                entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
+                continue
         plan = applymod.plan(project)
         conflicts = [c for c in plan.changes if c.action == "conflict"]
         if conflicts:
@@ -123,10 +124,26 @@ def run_once() -> dict:
                     state.write_spec(dict(spec, applied_by="sync"))
         entry["done"] = [line.strip() for line in done]
         entry["state"] = "applied" if done else "unchanged"
-        entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
+        entry["detail"] = (f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name) \
+            + (" (no repository: the file as it is)" if as_is else "")
     consented = {f["root"] for f in folders} | {str(r) for r in _roots()}
+    # a repository under the code folder with a job file that nobody consented to: reported, never loaded (rule 11:
+    # a new folder needs the person's word, now one command)
+    code = config.code_root()
+    if code and code.is_dir():
+        from vigil.setup import preview, repositories_with_jobs
+
+        for d in repositories_with_jobs(code):
+            if str(d) in consented:
+                continue
+            try:
+                n = len(preview(d / FILE))
+            except Exception:
+                n = 0
+            folders.append({"root": str(d), "state": "new", "done": [],
+                            "detail": f"{n} job{'s' if n != 1 else ''}, not consented; `vigil trust {_short(str(d))}` loads them"})
     for spec in state.installed_specs():
-        if spec.get("applied_by") == "sync" and spec.get("root") and str(Path(spec["root"]).resolve()) not in consented:
+        if spec.get("applied_by") in ("sync", "trust") and spec.get("root") and str(Path(spec["root"]).resolve()) not in consented:
             folders.append({"root": spec["root"], "state": "no longer consented", "done": [],
                             "detail": f"{spec['project']}/{spec['job']} was applied by the tick and the folder left "
                                       "trusted_roots; it stays installed until vigil apply or a job-file change by hand"})
@@ -216,8 +233,10 @@ def attention(report: dict | None) -> list[dict]:
     """Folders that need a person, as Status items for the boards."""
     items = []
     for f in (report or {}).get("folders") or []:
-        if f["state"] in ("conflict", "unloadable", "not a repository", "no longer consented"):
+        if f["state"] in ("conflict", "unloadable", "no longer consented"):
             items.append({"label": _short(f["root"]), "state": "warn", "detail": f"{f['state']}: {f['detail']}"[:160]})
+        elif f["state"] == "new":
+            items.append({"label": _short(f["root"]), "state": "info", "detail": f"new: {f['detail']}"[:160]})
     return items
 
 

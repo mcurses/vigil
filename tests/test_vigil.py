@@ -1798,14 +1798,15 @@ class SyncTests(unittest.TestCase):
         self.git("checkout", "--", "tools/sub/vigil/jobs.toml")
         self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
         state.remove_spec("subdemo", "tick")  # else the pass reports it as no longer consented, rightly
-        # a folder outside any repository is never applied
+        # a consented folder outside any repository (an installed tool's own, adopted) is applied as the file is
         other = self.tmp / "loose"
         (other / "vigil").mkdir(parents=True)
         (other / "vigil" / "jobs.toml").write_text(self.JOB.replace("demo", "loose"))
         self.cfg.write_text(f'trusted_roots = ["{self.proj}", "{other}"]\n')
         rep = sync.run_once()
-        self.assertEqual([f["state"] for f in rep["folders"]], ["unchanged", "not a repository"])
-        self.assertIsNone(state.read_spec("loose", "tick"))
+        self.assertEqual([f["state"] for f in rep["folders"]], ["unchanged", "applied"])
+        self.assertIn("no repository: the file as it is", rep["folders"][1]["detail"])
+        self.assertEqual(state.read_spec("loose", "tick")["applied_by"], "sync")
 
         # the tick itself: on installs the builtin job, apply anywhere checks it, status and the board show the pass
         self.assertEqual(main(["sync"]), 0)
@@ -1823,12 +1824,11 @@ class SyncTests(unittest.TestCase):
         tick = next(j for j in data["jobs"] if j["job"] == "tick")
         self.assertEqual(tick["interpreter"]["path"], sys.executable)  # what macOS grants folder access to
         self.assertEqual(tick["interpreter"]["real"], os.path.realpath(sys.executable))
-        self.assertEqual([f["state"] for f in data["sync"]["report"]["folders"]], ["unchanged", "not a repository"])
+        self.assertEqual([f["state"] for f in data["sync"]["report"]["folders"]], ["unchanged", "applied"])
         from vigil import board
         items = board.attention_items(data["jobs"], data["sync"])
-        self.assertIn(("not a repository: the folder is not inside a git repository, so nothing counts as committed", "warn"),
-                      [(i["detail"], i["state"]) for i in items])
-        self.assertEqual(main(["sync", "run"]), 1)  # exit 1: a folder needs a person
+        self.assertEqual([i for i in items if "loose" in i["label"]], [])  # nothing there needs a person
+        self.assertEqual(main(["sync", "run"]), 0)
         self.assertEqual(main(["sync", "off"]), 0)
         self.assertIsNone(state.read_spec("this-mac", "sync"))
         self.assertIsNotNone(state.read_spec("demo", "tick"))  # what it applied stays
@@ -3078,6 +3078,157 @@ class GuardTests(unittest.TestCase):
     def test_off_per_install(self):
         self.assertIsNone(self.run_guard("crontab -e", {"VIGIL_GUARD": "off"}))
         self.assertIsNotNone(self.run_guard("crontab -e", {"VIGIL_GUARD": "on"}))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+class SetupTests(unittest.TestCase):
+    """`vigil setup` and `vigil trust`: consent per repository, written into the config's one line; the tick's
+    report of a new repository and its file-as-is gate for a folder that is no repository."""
+
+    JOB = textwrap.dedent("""\
+        project = "{name}"
+        [job.tick]
+        kind = "script"
+        host = "any"
+        run = ["/bin/echo", "tick"]
+        every = "1m"
+        owner = "role:dev"
+        why = "w"
+    """)
+    UNATTENDED = textwrap.dedent("""\
+        project = "{name}"
+        [job.bot]
+        kind = "agent"
+        prompt = "go"
+        permission = "bypassPermissions"
+        at = "02:00"
+        host = "any"
+        owner = "role:dev"
+        why = "w"
+    """)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.cfg = self.tmp / "config.toml"
+        self.cfg.write_text("# mine\nusage_command = [\"/usr/bin/true\"]\n")
+        self.code = self.tmp / "code"
+        self.code.mkdir()
+        src = self.tmp / "pysrc"
+        (src / "bin").mkdir(parents=True)
+        (src / "lib").mkdir()
+        (src / "bin" / "python3").write_text("#!/bin/sh\nexec /bin/sh \"$@\"\n")
+        (src / "bin" / "python3").chmod(0o755)
+        fake = self.tmp / "codesign"
+        fake.write_text("#!/bin/sh\nexit 0\n")
+        fake.chmod(0o755)
+        self.env = {"VIGIL_STATE_DIR": str(self.tmp / "state"), "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+                    "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp)), "VIGIL_CONFIG": str(self.cfg),
+                    "VIGIL_INTERPRETER_SOURCE": str(src), "VIGIL_CODESIGN": str(fake),
+                    "VIGIL_CLAUDE": str(self.tmp / "no-claude")}
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def repo(self, name: str, text: str | None = None, git: bool = True) -> Path:
+        d = self.code / name
+        (d / "vigil").mkdir(parents=True)
+        (d / "vigil" / "jobs.toml").write_text((text or self.JOB).format(name=name))
+        if git:
+            for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
+                         ["add", "-A"], ["commit", "-q", "-m", "jobs"]):
+                subprocess.run(["git", "-C", str(d), *args], check=True, capture_output=True)
+        return d
+
+    def test_trust_yes_applies_and_remembers(self):
+        from vigil import config, setup as setupmod, state
+
+        d = self.repo("alpha")
+        out = setupmod.trust(d, yes=True, tty=False)
+        self.assertIn("added to trusted_roots", out[0])
+        self.assertTrue(config.consented(d))
+        self.assertIn("# mine", self.cfg.read_text())  # the person's lines stay
+        self.assertEqual(state.read_spec("alpha", "tick")["applied_by"], "trust")
+        self.assertIn("alpha: 1 change applied", out[1])
+        # again: known, nothing to apply
+        out = setupmod.trust(d, yes=True, tty=False)
+        self.assertIn("already in trusted_roots", out[0])
+        self.assertIn("nothing to apply", out[1])
+
+    def test_trust_refuses_what_is_the_persons(self):
+        from vigil import config, setup as setupmod
+
+        d = self.repo("beta", self.UNATTENDED)
+        with self.assertRaises(setupmod.SetupError) as cm:
+            setupmod.trust(d, yes=True, tty=False)
+        self.assertIn("without a prompt", str(cm.exception))
+        self.assertFalse(config.consented(d))
+        with self.assertRaises(setupmod.SetupError) as cm:
+            setupmod.trust(d, tty=False)  # off a terminal, no yes
+        self.assertIn("asks the person", str(cm.exception))
+        words = setupmod.trust(d, print_only=True)
+        self.assertIn("beta/bot: agent, at 02:00; may act as you without a prompt (nobody decides)", "\n".join(words))
+        with self.assertRaises(setupmod.SetupError):
+            setupmod.trust(self.code / "nothing", yes=True, tty=False)
+        # on a terminal: the question, then a no changes nothing, a yes consents
+        self.assertEqual(setupmod.trust(d, tty=True, ask=lambda _: "n"), ["nothing changed"])
+        self.assertFalse(config.consented(d))
+        out = setupmod.trust(d, tty=True, ask=lambda _: "y")
+        self.assertTrue(config.consented(d))
+        self.assertIn("beta: 1 change applied", out[1])
+
+    def test_setup_once_per_machine(self):
+        from vigil import config, interp, setup as setupmod, sync
+
+        self.repo("alpha")
+        self.repo("gamma", self.UNATTENDED)
+        (self.code / "plain").mkdir()  # no job file: not a candidate
+        with self.assertRaises(setupmod.SetupError) as cm:
+            setupmod.setup(self.code, tty=False)
+        self.assertIn("run it on a terminal", str(cm.exception))
+        self.assertFalse(sync.connected())
+        out = setupmod.setup(self.code, yes=True, tty=False)
+        text = "\n".join(out)
+        self.assertTrue(config.consented(self.code / "alpha"))
+        self.assertFalse(config.consented(self.code / "gamma"))
+        self.assertIn("gamma has a job that would act as you without a prompt", text)
+        self.assertEqual(config.code_root(), self.code)
+        self.assertIsNotNone(sync.connected())
+        self.assertEqual(sorted(interp.installed()), ["granted", "plain"])
+        self.assertIn("Claude Code plugin: `claude` not found; later: claude plugin marketplace add", text)
+        # the tick's pass: alpha applied, gamma reported as new, never loaded
+        report = sync.run_once()
+        by = {Path(f["root"]).name: f for f in report["folders"]}
+        self.assertEqual(by["alpha"]["state"], "unchanged")
+        self.assertEqual(by["gamma"]["state"], "new")
+        self.assertIn("1 job, not consented; `vigil trust", by["gamma"]["detail"])
+        self.assertEqual([i["state"] for i in sync.attention(report)], ["info"])
+        # a second setup finds everything done
+        out = setupmod.setup(self.code, yes=True, tty=False)
+        text = "\n".join(out)
+        self.assertIn("the tick is on", text)
+        self.assertIn("interpreters are installed", text)
+        self.assertIn("code_root is", text)
+
+    def test_tick_takes_an_adopted_folder_as_it_is(self):
+        from vigil import setup as setupmod, state, sync
+
+        d = self.repo("tool", git=False)  # an installed tool's own folder: no repository
+        setupmod.trust(d, yes=True, tty=False)
+        report = sync.run_once()
+        f = report["folders"][0]
+        self.assertEqual(f["state"], "unchanged")
+        self.assertIn("no repository: the file as it is", f["detail"])
+        (d / "vigil" / "jobs.toml").write_text(self.JOB.format(name="tool").replace('"1m"', '"2m"'))
+        report = sync.run_once()
+        self.assertEqual(report["folders"][0]["state"], "applied")
+        self.assertEqual(state.read_spec("tool", "tick")["schedule"]["every_s"], 120)
+        self.assertEqual(sync.attention(report), [])
 
 if __name__ == "__main__":
     unittest.main()

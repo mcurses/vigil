@@ -1,0 +1,274 @@
+"""`vigil setup` and `vigil trust`: the person's two commands on a machine (the owner's verdict on the setup design,
+2026-11-07; the reader's yes the same evening).
+
+- `vigil trust <folder>` is the one consent command: it reads the folder's job file, asks once with the jobs named and
+  the modes in words, writes the folder into trusted_roots and applies the file now; from then on the tick keeps it
+  current. It is also how a tool registers a job it ships (its own folder, a yes collected in the tool's own words,
+  `--yes`): script jobs and attended modes only, because an unattended agent mode is the person's yes on a terminal.
+- `vigil setup` runs once per machine: the code folder named back, the interpreters made, the repositories under it
+  that hold a job file trusted on one yes, the tick on, the plugin on a second yes through Claude Code's own
+  command. Off a terminal it refuses and prints the plan; an installer that collected the yes itself passes
+  `--code <folder> --yes`.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tomllib
+from pathlib import Path
+
+from vigil import config, state
+from vigil.jobfile import JOB_FILE, JobFileError, load
+
+MODE_WORDS = {"auto": "may act as you without a prompt (a classifier decides)",
+              "bypassPermissions": "may act as you without a prompt (nobody decides)"}
+
+
+class SetupError(RuntimeError):
+    pass
+
+
+def preview(file: Path) -> list[dict]:
+    """The jobs a job file names, before consent: load() refuses an unattended job in an unconsented folder, and the
+    question must name it. Name, kind, schedule in words, and the mode's words when it acts without a prompt."""
+    try:
+        raw = tomllib.loads(file.read_text())
+    except (OSError, tomllib.TOMLDecodeError) as e:
+        raise SetupError(f"{file}: {e}") from None
+    jobs = []
+    for name, j in (raw.get("job") or {}).items():
+        if not isinstance(j, dict):
+            continue
+        if j.get("keepalive"):
+            when = "kept alive"
+        elif j.get("every"):
+            when = f"every {j['every']}"
+        elif j.get("at"):
+            when = f"at {j['at']}"
+        elif j.get("calendar"):
+            when = f"on a calendar ({j['calendar']})" if isinstance(j["calendar"], str) else "on a calendar"
+        else:
+            when = "unscheduled"
+        mode = j.get("permission") if j.get("kind") == "agent" else None
+        jobs.append({"name": name, "kind": j.get("kind") or "?", "when": when, "mode": mode,
+                     "unattended": mode in config.UNATTENDED_MODES, "why": j.get("why") or ""})
+    return jobs
+
+
+def project_name(file: Path) -> str:
+    try:
+        raw = tomllib.loads(file.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        raw = {}
+    root = file.parent.parent if file.parent.name == "vigil" else file.parent
+    return str(raw.get("project") or root.name)
+
+
+def question(folder: Path, jobs: list[dict]) -> str:
+    """The trust question, the words a tool shows when it asks in its own window (`vigil trust --print`)."""
+    name = project_name(folder / JOB_FILE)
+    lines = [f"{name} wants to run, from {config.short(folder)}:"]
+    for j in jobs:
+        line = f"  {name}/{j['name']}: {j['kind']}, {j['when']}"
+        if j["mode"]:
+            line += "; " + MODE_WORDS.get(j["mode"], f"asks before it acts ({j['mode']})")
+        if j["why"]:
+            line += f" — {j['why']}"
+        lines.append(line[:200])
+    lines.append("Allow? Consent goes by folder: every job in this folder, now and later, is loaded within five minutes of "
+                 "its commit without a question (new ones are reported, not asked)"
+                 + ("; the jobs marked so may act as you without a prompt." if any(j["unattended"] for j in jobs) else "."))
+    return "\n".join(lines)
+
+
+def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool | None = None, ask=input) -> list[str]:
+    """One folder consented and applied; see the module docstring."""
+    folder = folder.expanduser().resolve()
+    file = folder / JOB_FILE
+    if not file.is_file():
+        raise SetupError(f"nothing to consent to: no {JOB_FILE} in {folder}")
+    jobs = preview(file)
+    if not jobs:
+        raise SetupError(f"nothing to consent to: {file} names no job")
+    text = question(folder, jobs)
+    if print_only:
+        return text.splitlines()
+    tty = sys.stdin.isatty() if tty is None else tty
+    unattended = [j["name"] for j in jobs if j["unattended"]]
+    if yes:
+        if unattended:
+            raise SetupError(f"{', '.join(unattended)} would act as the person without a prompt: that yes is theirs, on a "
+                             f"terminal: `vigil trust {config.short(folder)}`; --yes covers script jobs and attended modes only")
+    elif not tty:
+        raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
+                         f"words (`vigil trust --print` gives the words; script jobs and attended modes only).\n{text}")
+    else:
+        print(text)
+        try:
+            answer = ask("[y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            return ["nothing changed"]
+    out = [config.add_trusted(folder)]
+    out += apply_now(folder, applied_by="trust")
+    return out
+
+
+def apply_now(folder: Path, applied_by: str) -> list[str]:
+    """Apply a consented folder's job file now, as the tick would (no question); conflicts are reported, not forced."""
+    from vigil import apply as applymod
+
+    try:
+        project = load(folder / JOB_FILE)
+    except JobFileError as e:
+        return [f"not applied: {e}"]
+    plan = applymod.plan(project)
+    if plan.conflicts:
+        return [f"not applied, {len(plan.conflicts)} conflict(s): " +
+                "; ".join(f"{c.project}/{c.job}: {c.detail}" for c in plan.conflicts),
+                f"resolve them with `vigil apply` in {config.short(folder)}; the tick reports the folder until then"]
+    done = applymod.execute(plan)
+    for c in plan.changes:
+        if c.action in ("add", "update", "settings"):
+            spec = state.read_spec(c.project, c.job)
+            if spec:
+                state.write_spec(dict(spec, applied_by=applied_by))
+    if not done:
+        return [f"{project.name}: nothing to apply, every job is installed as the file says"]
+    return [f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''} applied"] + [f"  {line.strip()}" for line in done]
+
+
+def default_code_root() -> Path | None:
+    """~/code when it exists; else the parent of the repository the command runs in."""
+    home = Path.home() / "code"
+    if home.is_dir():
+        return home.resolve()
+    here = Path.cwd().resolve()
+    for d in [here, *here.parents]:
+        if (d / ".git").exists():
+            return d.parent
+    return None
+
+
+def repositories_with_jobs(code: Path) -> list[Path]:
+    try:
+        kids = sorted(d for d in code.iterdir() if d.is_dir() and not d.name.startswith("."))
+    except OSError:
+        return []
+    return [d.resolve() for d in kids if (d / JOB_FILE).is_file()]
+
+
+def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, ask=input, plugin: bool = True) -> list[str]:
+    """Once per machine; every step says what it did; a second run finds everything done."""
+    from vigil import interp, sync
+
+    tty = sys.stdin.isatty() if tty is None else tty
+    code = (code.expanduser().resolve() if code else None) or config.code_root() or default_code_root()
+    if code is None:
+        raise SetupError("no code folder: ~/code does not exist and this is not a repository; say `vigil setup --code <folder>`")
+    if not code.is_dir():
+        raise SetupError(f"{code} is not a folder")
+    out = [f"code folder: {code}"]
+    if not tty and not yes:
+        raise SetupError("vigil setup is the person's command: run it on a terminal (an installer that asked them itself "
+                         f"passes --code {config.short(code)} --yes). It would: trust the repositories under {config.short(code)} "
+                         "that hold a vigil/jobs.toml, turn the tick on, make vigil's two interpreters, and offer the Claude Code plugin.")
+    # 1. the interpreters, first: the launchers written below then start them from the beginning
+    try:
+        if len(interp.installed()) == len(interp.KINDS):
+            out.append("vigil's interpreters are installed")
+        else:
+            out += interp.install()
+    except RuntimeError as e:
+        out.append(f"interpreters not made: {e}")
+    # 2. the repositories to trust
+    candidates = [d for d in repositories_with_jobs(code) if not config.consented(d)]
+    held = []
+    if candidates:
+        previews = {d: preview(d / JOB_FILE) for d in candidates}
+        if yes:
+            held = [d for d in candidates if any(j["unattended"] for j in previews[d])]
+            candidates = [d for d in candidates if d not in held]
+        if candidates:
+            lines = [f"trust these {len(candidates)} folder{'s' if len(candidates) != 1 else ''}? Agent jobs there may act "
+                     "as you without a prompt where the job says so, and a committed job file there is loaded within five "
+                     "minutes without anyone typing apply:"]
+            for d in candidates:
+                js = previews[d]
+                marks = sum(1 for j in js if j["unattended"])
+                lines.append(f"  {config.short(d)}: {len(js)} job{'s' if len(js) != 1 else ''}"
+                             + (f", {marks} without a prompt" if marks else ""))
+            if yes:
+                out += lines
+                agreed = True
+            else:
+                print("\n".join(lines))
+                try:
+                    agreed = ask("[y/N] ").strip().lower() in ("y", "yes")
+                except EOFError:
+                    agreed = False
+            if agreed:
+                for d in candidates:
+                    out.append(config.add_trusted(d))
+                    out += ["  " + line for line in apply_now(d, applied_by="trust")]
+            else:
+                out.append("nothing trusted; `vigil trust <folder>` does one folder later")
+        for d in held:
+            out.append(f"{config.short(d)} has a job that would act as you without a prompt: that yes is yours, on a "
+                       f"terminal: `vigil trust {config.short(d)}`")
+    else:
+        out.append("every repository under the code folder with a job file is trusted already" if repositories_with_jobs(code)
+                   else "no repository under the code folder holds a vigil/jobs.toml yet; the tick reports one when it appears")
+    out.append(config.set_code_root(code))
+    # 3. the tick
+    if sync.connected():
+        out.append("the tick is on")
+    else:
+        out += sync.on()
+    # 4. the plugin, on a terminal yes through Claude Code's own command
+    if plugin:
+        out += plugin_step(code, tty, ask)
+    return out
+
+
+def plugin_step(code: Path, tty: bool, ask=input) -> list[str]:
+    from vigil.agent import claude_bin
+
+    market = next((d for d in (code / "vigil", Path(__file__).resolve().parents[2])
+                   if (d / ".claude-plugin" / "marketplace.json").is_file()), None)
+    cmds = [f"claude plugin marketplace add {market or '<vigil checkout>'}", "claude plugin install vigil@vigil"]
+    claude = claude_bin()
+    if not shutil.which(claude) and not Path(claude).exists():
+        return ["Claude Code plugin: `claude` not found; later: " + " && ".join(cmds)]
+    if market is None:
+        return ["Claude Code plugin: no vigil checkout under the code folder; from one: " + " && ".join(cmds)]
+    if _plugin_installed(claude):
+        return ["the Claude Code plugin is installed"]
+    if not tty:
+        return ["Claude Code plugin: on a terminal, setup installs it on a yes; now: " + " && ".join(cmds)]
+    print("install the Claude Code plugin (one line at session start, a skill, and the guard)? It runs:\n  " + " && ".join(cmds))
+    try:
+        if ask("[y/N] ").strip().lower() not in ("y", "yes"):
+            return ["plugin not installed; later: " + " && ".join(cmds)]
+    except EOFError:
+        return ["plugin not installed; later: " + " && ".join(cmds)]
+    out = []
+    for argv in ([claude, "plugin", "marketplace", "add", str(market)], [claude, "plugin", "install", "vigil@vigil"]):
+        res = subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        last = (res.stdout + res.stderr).strip().splitlines()[-1:] or [""]
+        out.append(f"{' '.join(argv[1:])}: {'ok' if res.returncode == 0 else 'failed'} {last[0][:120]}".rstrip())
+        if res.returncode != 0:
+            break
+    return out
+
+
+def _plugin_installed(claude: str) -> bool:
+    try:
+        res = subprocess.run([claude, "plugin", "list"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return "vigil@vigil" in res.stdout

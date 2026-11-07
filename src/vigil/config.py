@@ -2,6 +2,9 @@
 
     usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile>/usage/last-usage.json
     trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions)
+    code_root           = "~/code"                           # the person's code folder: the tick reports a new repository with a job file there
+
+`vigil setup` and `vigil trust` write trusted_roots and code_root, one line each, and leave every other line as it is.
 
 Everything here is optional; without the file vigil reads no usage and refuses auto and bypassPermissions
 everywhere.
@@ -10,11 +13,12 @@ everywhere.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import tomllib
 from pathlib import Path
 
-_KNOWN = {"usage_command", "no_channel_profiles", "trusted_roots", "bypass_roots"}
+_KNOWN = {"usage_command", "no_channel_profiles", "trusted_roots", "bypass_roots", "code_root"}
 _RETIRED = {"no_channel_profiles": "the AXOS channel is no longer started; a background session's channel never came up",
             "bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
 UNATTENDED_MODES = ("auto", "bypassPermissions")  # the modes that act as the user without a person
@@ -73,3 +77,70 @@ def consented(folder) -> bool:
     gives itself."""
     want = _real(folder)
     return any(_real(p) == want for p in load().get("trusted_roots") or [])
+
+
+def code_root() -> Path | None:
+    v = load().get("code_root")
+    return Path(os.path.expanduser(str(v))).resolve() if v else None
+
+
+def trusted() -> list[str]:
+    return [str(p) for p in load().get("trusted_roots") or []]
+
+
+def short(folder) -> str:
+    """A folder as the config writes it: under the home folder as ~/…, so the file reads the same on any Mac."""
+    real = _real(folder)
+    home = os.path.expanduser("~")
+    return "~" + real[len(home):] if real.startswith(home + "/") else real
+
+
+_TRUSTED_LINE = re.compile(r"^(trusted_roots\s*=\s*)\[[^\]\n]*\](\s*#.*)?$", re.M)
+_CODE_ROOT_LINE = re.compile(r"^(code_root\s*=\s*).*$", re.M)
+
+
+def add_trusted(folder) -> str:
+    """Put a folder into trusted_roots, editing that one line of the config (the person's other lines and comments
+    stay). The list must be on one line; one that is not is left for the person's editor."""
+    load()  # a config that does not parse is not edited blind
+    if consented(folder):
+        return f"{short(folder)} is already in trusted_roots"
+    p = path()
+    text = p.read_text() if p.exists() else ""
+    entry = short(folder)
+    roots = trusted() + [entry]
+    line = "trusted_roots = [" + ", ".join(_toml_str(r) for r in roots) + "]"
+    if re.search(r"^trusted_roots\s*=", text, re.M):
+        if not _TRUSTED_LINE.search(text):
+            raise ConfigError(f"{p}: trusted_roots spans more than one line; add {entry!r} to it by hand")
+        text = _TRUSTED_LINE.sub(lambda m: line + (m.group(2) or ""), text, count=1)
+    else:
+        text = text.rstrip("\n") + ("\n" if text.strip() else "") + line + "\n"
+    _write(p, text)
+    return f"{entry} added to trusted_roots in {p}"
+
+
+def set_code_root(folder) -> str:
+    load()
+    p = path()
+    text = p.read_text() if p.exists() else ""
+    entry = short(folder)
+    line = "code_root = " + _toml_str(entry)
+    if _CODE_ROOT_LINE.search(text):
+        if (code_root() or "") == Path(_real(folder)):
+            return f"code_root is {entry} in {p}"
+        text = _CODE_ROOT_LINE.sub(lambda m: line, text, count=1)
+    else:
+        text = text.rstrip("\n") + ("\n" if text.strip() else "") + line + "\n"
+    _write(p, text)
+    return f"code_root = {entry} in {p}"
+
+
+def _toml_str(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _write(p: Path, text: str) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tomllib.loads(text)  # never leave a file vigil cannot read back
+    p.write_text(text)
