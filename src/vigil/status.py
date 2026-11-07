@@ -139,8 +139,11 @@ def collect(project: str | None = None, owner: str | None = None) -> dict:
     jobs = [job_status(s, loaded, now) for s in state.installed_specs(project, include_unreadable=True)]
     if owner:
         jobs = [j for j in jobs if owner.lower() in (j.get("owner") or "").lower()]
+    from vigil import sync
+
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
-            "launchctl": "ok" if loaded is not None else "unavailable", "jobs": jobs}
+            "launchctl": "ok" if loaded is not None else "unavailable", "jobs": jobs,
+            "sync": {"on": sync.connected() is not None, "report": sync.last_report()}}
 
 
 def _brief_changed(spec: dict) -> bool | None:

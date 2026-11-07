@@ -40,7 +40,7 @@ _GONE_AGENT_KEYS = ("channel", "when_done")  # retired in 0.6.0; never a setting
 def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
-    out = {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at")}
+    out = {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by")}
     if isinstance(out.get("agent"), dict):  # a spec installed before the cleanup still carries the retired keys
         out["agent"] = {k: v for k, v in out["agent"].items() if k not in _GONE_AGENT_KEYS}
     return out
@@ -153,12 +153,17 @@ def plan(project: Project, force: bool = False) -> Plan:
                                         f"builtin, retired: the feed now lives under {BUILTIN_PROJECT}"))
                 continue
             try:
-                job = feed_job(spec["board"], spec["schedule"]["every_s"], kind_of_job(spec["job"]) or "board")
+                if spec["job"] == "sync":
+                    from vigil.sync import tick_job
+
+                    job = tick_job(spec["schedule"]["every_s"])
+                else:
+                    job = feed_job(spec["board"], spec["schedule"]["every_s"], kind_of_job(spec["job"]) or "board")
                 if spec["project"] != job.project:  # an old feed is checked as itself; a connect moves it
                     job = dataclasses.replace(job, project=spec["project"], root=spec["root"], cwd=spec["cwd"])
             except (KeyError, TypeError):
                 p.changes.append(Change("conflict", spec["project"], spec["job"], spec.get("label", "-"),
-                                        "builtin feed job with an unreadable spec; `vigil board connect` (or `vigil fleet connect`) rewrites it"))
+                                        "builtin job with an unreadable spec; `vigil board connect`, `vigil fleet connect` or `vigil sync on` rewrites it"))
                 continue
             c = _plan_job(job, spec, loaded, force, [])
             c.detail = ("builtin" + (f", {c.detail}" if c.detail else "")) if c.action != "unchanged" else "builtin"

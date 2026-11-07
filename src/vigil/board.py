@@ -200,7 +200,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         {"label": "running", "value": running, "tone": "info" if running else "muted"},
     ]}
 
-    items = attention_items(jobs)
+    items = attention_items(jobs, data.get("sync"))
     if not items:
         items.append({"label": "nothing needs a look", "state": "ok"})
     attention = {"items": items[:200]}
@@ -351,13 +351,18 @@ def _trouble(j: dict) -> str | None:
             "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
 
 
-def attention_items(jobs: list[dict]) -> list[dict]:
-    """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable."""
+def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
+    """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable; then the folders the
+    tick could not apply (a conflict, a file that does not load)."""
     items = []
     for j in jobs:
         trouble = _trouble(j)
         if trouble:
             items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": trouble[:160]})
+    if sync and sync.get("on"):
+        from vigil.sync import attention
+
+        items += attention(sync.get("report"))
     return items
 
 

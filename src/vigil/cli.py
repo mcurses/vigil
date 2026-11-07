@@ -185,6 +185,13 @@ def cmd_status(args) -> int:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     seen = sorted({j["state"] for j in data["jobs"]}, key=list(STATE_LEGEND).index)
     print("\n" + "; ".join(f"{st}: {STATE_LEGEND[st]}" for st in seen))
+    sync = data.get("sync") or {}
+    if sync.get("on") and not args.project and not args.owner:
+        from vigil.sync import attention
+
+        trouble = attention(sync.get("report"))
+        print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
+                              else "every consented folder's job file is applied as committed (vigil sync lists them)"))
     if args.verbose:
         for j in data["jobs"]:
             print(f"\n{j['project']}/{j['job']}: {j['why'] or '-'}")
@@ -352,6 +359,29 @@ def cmd_board(args) -> int:
 
 def cmd_fleet(args) -> int:
     return _board_cmd(args, "fleet")
+
+
+def cmd_sync(args) -> int:
+    """`vigil sync`: the tick that applies committed job files in consented folders by itself."""
+    from vigil import sync
+
+    if args.sync_cmd == "on":
+        from vigil.schedule import parse_duration
+
+        for line in sync.on(parse_duration(args.every) if args.every else None):
+            print(line)
+        return 0
+    if args.sync_cmd == "off":
+        print(sync.off())
+        return 0
+    if args.sync_cmd == "run":
+        report = sync.run_once()
+        for line in sync.lines(report, sync.connected()):
+            print(line)
+        return 0 if all(f["state"] in ("applied", "unchanged", "uncommitted") for f in report["folders"]) else 1
+    for line in sync.lines(sync.last_report(), sync.connected()):
+        print(line)
+    return 0
 
 
 def _board_cmd(args, kind: str) -> int:
@@ -623,6 +653,15 @@ def main(argv: list[str] | None = None) -> int:
     bp = bsub.add_parser("feed", help="push this Mac's sessions and jobs to the fleet board once")
     bp.add_argument("--board", help="board id (default: the connected one)")
     p.set_defaults(fn=cmd_fleet)
+    p = sub.add_parser("sync", help="the tick that applies committed job files in trusted_roots by itself: on, off, "
+                                    "run once, or show the last pass")
+    ssub = p.add_subparsers(dest="sync_cmd")
+    sp = ssub.add_parser("on", help="install the tick (a launch agent): every 5 minutes it applies, without asking, "
+                                    "every vigil/jobs.toml in a folder of trusted_roots that matches its last commit")
+    sp.add_argument("--every", help="interval (default 5m)")
+    ssub.add_parser("off", help="remove the tick; the jobs it applied stay installed")
+    ssub.add_parser("run", help="one pass now, by hand; exit 1 when a folder has a conflict or does not load")
+    p.set_defaults(fn=cmd_sync)
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("project")
     p.add_argument("job")

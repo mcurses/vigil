@@ -1,0 +1,196 @@
+"""The tick: vigil applies committed job files in consented folders by itself.
+
+`vigil sync on` installs one builtin job, this-mac/sync, that runs `vigil sync run` every five minutes. A pass looks
+in every folder of `trusted_roots` (the machine's config) for vigil/jobs.toml, and applies it as `vigil apply` would,
+without the terminal question: a committed job in a consented folder runs without anyone typing apply (the owner's word,
+2026-11-07: the whole purpose of vigil is to start unattended jobs; consent by folder). The gate is the commit: a
+file, or a brief it names, that differs from HEAD is left alone until committed. Nothing is ever forced: a conflict
+is reported (vigil sync, vigil status, the board's "Needs a look"), and a person resolves it with vigil apply there.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from vigil import config, launchd, state
+from vigil.jobfile import RESERVED_PROJECT, Job, JobFileError, load, this_host
+from vigil.schedule import Schedule, format_duration
+
+PROJECT, JOB = RESERVED_PROJECT, "sync"
+EVERY_S = 300
+FILE = Path("vigil") / "jobs.toml"
+STATES = ("applied", "unchanged", "conflict", "uncommitted", "unloadable", "not a repository", "no longer consented")
+
+
+def tick_job(every_s: int = EVERY_S) -> Job:
+    """The tick as a Job, built like the feeds: builtin, no job file, checked by every apply, never removed by one."""
+    root = str(state.state_root())
+    return Job(
+        project=PROJECT, name=JOB, kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
+        host=[this_host()], owner="vigil", why="applies committed job files in trusted_roots by itself", root=root,
+        run=[sys.executable, "-P", "-m", "vigil", "sync", "run"], shell=False, cwd=root,
+        timeout=120, grace=60, run_at_load=True, restart_delay=10, builtin=True,
+    )
+
+
+def connected() -> dict | None:
+    return state.read_spec(PROJECT, JOB)
+
+
+def on(every_s: int | None = None) -> list[str]:
+    from vigil import apply as applymod
+
+    every_s = every_s or EVERY_S
+    here = connected()
+    if here and not here.get("builtin"):
+        raise RuntimeError(f"{PROJECT}/{JOB} is installed from {here.get('root')} and is not vigil's tick; remove it first")
+    roots = _roots()
+    applymod.install(tick_job(every_s).to_spec())
+    return [f"installed {PROJECT}/{JOB}: every {format_duration(every_s)}, applies committed job files in "
+            f"{len(roots)} consented folder{'s' if len(roots) != 1 else ''} (trusted_roots in {config.path()})"]
+
+
+def off() -> str:
+    spec = connected()
+    if not spec:
+        return "not on"
+    launchd.unload(spec["label"])
+    for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(PROJECT, JOB)):
+        if path.exists():
+            path.unlink()
+    state.remove_spec(PROJECT, JOB)
+    return f"removed {PROJECT}/{JOB}; the jobs it applied stay installed"
+
+
+def report_path() -> Path:
+    return state.job_dir(PROJECT, JOB) / "sync.json"
+
+
+def last_report() -> dict | None:
+    try:
+        return json.loads(report_path().read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def _roots() -> list[Path]:
+    return [Path(os.path.expanduser(r)).resolve() for r in (config.load().get("trusted_roots") or [])]
+
+
+def run_once() -> dict:
+    """One pass over the consented folders; the report is kept beside the tick's state and returned."""
+    from vigil import apply as applymod
+
+    folders = []
+    for root in _roots():
+        file = root / FILE
+        if not file.is_file():
+            continue
+        entry = {"root": str(root), "state": "unchanged", "detail": "", "done": []}
+        folders.append(entry)
+        if not _in_repository(root):
+            entry.update(state="not a repository", detail="the folder is not inside a git repository, so nothing counts as committed")
+            continue
+        try:
+            project = load(file)
+        except JobFileError as e:
+            entry.update(state="unloadable", detail=str(e).splitlines()[0][:300])
+            continue
+        paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
+        dirty = _uncommitted(root, paths)
+        if dirty:
+            entry.update(state="uncommitted", detail="differs from the last commit: " + ", ".join(dirty)[:300])
+            continue
+        plan = applymod.plan(project)
+        conflicts = [c for c in plan.changes if c.action == "conflict"]
+        if conflicts:
+            entry.update(state="conflict", detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
+            continue
+        done = applymod.execute(plan)
+        for c in plan.changes:
+            if c.action in ("add", "update", "settings"):
+                spec = state.read_spec(c.project, c.job)
+                if spec:
+                    state.write_spec(dict(spec, applied_by="sync"))
+        entry["done"] = [line.strip() for line in done]
+        entry["state"] = "applied" if done else "unchanged"
+        entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
+    consented = {f["root"] for f in folders} | {str(r) for r in _roots()}
+    for spec in state.installed_specs():
+        if spec.get("applied_by") == "sync" and spec.get("root") and str(Path(spec["root"]).resolve()) not in consented:
+            folders.append({"root": spec["root"], "state": "no longer consented", "done": [],
+                            "detail": f"{spec['project']}/{spec['job']} was applied by the tick and the folder left "
+                                      "trusted_roots; it stays installed until vigil apply or a job-file change by hand"})
+    report = {"at": state.iso(state.now()), "folders": folders}
+    path = report_path()
+    state.ensure_dir(path.parent)
+    with state.private_open(path, "w") as f:  # it names folders
+        f.write(json.dumps(report, indent=1) + "\n")
+    return report
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
+
+
+def _in_repository(root: Path) -> bool:
+    try:
+        return _git(root, "rev-parse", "--show-toplevel").returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
+    """The given files that differ from HEAD (changed, staged, or not tracked at all), by name."""
+    rel = [str(p.relative_to(root)) if p.is_relative_to(root) else str(p) for p in paths]
+    try:
+        res = _git(root, "status", "--porcelain", "--untracked-files=all", "--", *rel)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return [f"git status failed: {e}"]
+    if res.returncode != 0:
+        return [f"git status failed: {(res.stderr or '').strip().splitlines()[-1] if res.stderr else res.returncode}"]
+    return [line[3:] for line in res.stdout.splitlines() if line]
+
+
+def lines(report: dict | None, spec: dict | None) -> list[str]:
+    """What `vigil sync` prints: the tick, the last pass, one line per folder."""
+    out = []
+    if not spec:
+        out.append("off: `vigil sync on` installs the tick that applies committed job files in trusted_roots by itself")
+    else:
+        every = format_duration(spec["schedule"]["every_s"])
+        hb = state.read_heartbeat(PROJECT, JOB) or {}
+        last = hb.get("last_end")
+        out.append(f"on: every {every}, last pass {_hhmm(last) if last else 'not yet'}"
+                   + (f" ({hb['last_result']})" if last and hb.get("last_result") not in (None, "ok") else ""))
+    if report:
+        out.append(f"last report {_hhmm(report['at'])}: {len(report['folders'])} folder"
+                   f"{'s' if len(report['folders']) != 1 else ''} with a job file")
+        for f in report["folders"]:
+            out.append(f"  {_short(f['root'])}: {f['state']}" + (f", {f['detail']}" if f.get("detail") else ""))
+            for line in f.get("done") or []:
+                out.append(f"    {line}")
+    return out
+
+
+def attention(report: dict | None) -> list[dict]:
+    """Folders that need a person, as Status items for the boards."""
+    items = []
+    for f in (report or {}).get("folders") or []:
+        if f["state"] in ("conflict", "unloadable", "not a repository", "no longer consented"):
+            items.append({"label": _short(f["root"]), "state": "warn", "detail": f"{f['state']}: {f['detail']}"[:160]})
+    return items
+
+
+def _short(path: str) -> str:
+    home = str(Path.home())
+    return "~" + path[len(home):] if path.startswith(home + "/") else path
+
+
+def _hhmm(iso: str | None) -> str:
+    t = state.parse_iso(iso)
+    return t.strftime("%a %H:%M") if t else "?"

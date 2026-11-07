@@ -222,6 +222,33 @@ address and token stay in vinea's own configuration: vigil never reads or holds 
 minute, so a grey board means the feed really stopped (the Mac asleep, say). The feed job is installed by `connect`
 only: `vigil apply` of any project leaves it alone, and `vigil status` lists it like any job.
 
+## Applying by itself: the tick
+
+The whole purpose of vigil is to start unattended jobs, so a committed job file in a consented folder should run
+without anyone typing apply. `vigil sync on` installs one builtin job, `this-mac/sync`, that runs `vigil sync run`
+every five minutes:
+
+```sh
+vigil sync on          # install the tick (a launch agent); --every 5m
+vigil sync             # the last pass: one line per consented folder with a job file
+vigil sync run         # one pass now, by hand
+vigil sync off         # remove the tick; the jobs it applied stay installed
+```
+
+A pass looks in every folder of `trusted_roots` (the machine's config, see below) for `vigil/jobs.toml` and applies
+it as `vigil apply` would, without the terminal question. The gate is the commit: a job file, or a brief it names,
+that differs from the last commit (changed, staged or untracked) is left alone until it is committed, and a folder
+that is not inside a git repository is never applied. Nothing is forced: a conflict (a launcher edited by hand, a
+job installed from another folder, an agent whose session would work outside its repo) leaves the whole folder
+untouched, and the folder shows in `vigil sync`, in `vigil status` and under "Needs a look" on the boards until a
+person resolves it there with `vigil apply`. A hand-typed `vigil apply` keeps its question on a terminal; the tick is
+the unattended path. A folder taken out of `trusted_roots` keeps the jobs the tick applied; the pass reports them as
+no longer consented until someone applies or removes them by hand.
+
+What moves: a commit or a pull into a consented folder is at most five minutes from running on this Mac, where it
+used to be one `vigil apply` away, and the plan is read in the tick's run log and on the board instead of on a
+terminal. Consent stays by folder, exactly as for unattended agent sessions.
+
 ## Commands
 
 | Command | |
@@ -235,6 +262,7 @@ only: `vigil apply` of any project leaves it alone, and `vigil status` lists it 
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
 | `vigil --version` | the installed version, and whether this checkout differs. Run from a checkout that is not what runs, it also loads every installed job's file with the checkout's rules and names what the upgrade would refuse, grouped by file, so the reinstall is prepared before any job fails. |
 | `vigil fleet connect [--board ID] [--every 1m]` / `disconnect` / `feed` / `fleet` | the fleet strip: a read-only board in vinea (default `<user>/<host>/fleet`) with the count of open questions for you in AXOS (from `axos asks --json`, when the command is there) and one row per live Claude session of the default profile on this Mac (from `claude agents --json`, the default profile: name, folder, working / waiting / idle, since when, what it waits for, and the `meum tab focus` command that opens its terminal) and the jobs that are not ok. Everything normal is grey; only a waiting session or a late or failing job is coloured, and the headline counts what is lit. Fed by the builtin job `vigil/fleet-feed`, installed by `connect` like the jobs board's feed. What leaves the Mac: once a minute the feed sends each live session's name, folder, state and waiting-for text, the states of the jobs that are not ok, and the count of open questions to the vinea server you run, through the `vinea` command; nothing else, and to nobody else. |
+| `vigil sync [on [--every 5m] \| off \| run]` | the tick that applies committed job files in `trusted_roots` by itself (see above); exit 1 from `run` when a folder has a conflict or does not load |
 | `vigil cost [--days N \| --since DATE] [--project P] [--runs] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas; `--runs` adds each run with its work, its whole time and its cost. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session. A keepalive job is taken out of launchd as well, which would otherwise start it again within its restart delay; `vigil apply` loads it again. A stopped run counts as neither ok nor failed. |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
@@ -269,7 +297,8 @@ it is optional:
 
 ```toml
 usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile dir>/usage/last-usage.json
-trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions)
+trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions),
+                                                         # and whose committed job files the tick applies by itself (vigil sync on)
 ```
 
 ## Where things live

@@ -1543,6 +1543,136 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         self.assertEqual([k for k in w if k.startswith("jobs-")], [])  # no project, no list
 
 
+@unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+class SyncTests(unittest.TestCase):
+    """The tick: committed job files in trusted_roots are applied without a question; nothing else is."""
+
+    JOB = textwrap.dedent("""\
+        project = "demo"
+        [job.tick]
+        kind = "script"
+        host = "any"
+        run = ["/bin/echo", "tick"]
+        every = "1m"
+        owner = "role:dev"
+        why = "w"
+    """)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()  # the tick names folders by their real path
+        self.proj = self.tmp / "proj"
+        (self.proj / "vigil").mkdir(parents=True)
+        self.cfg = self.tmp / "config.toml"
+        self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
+        self.env = {
+            "VIGIL_STATE_DIR": str(self.tmp / "state"),
+            "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+            "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp)),
+            "VIGIL_CONFIG": str(self.cfg),
+        }
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+        self.git("init", "-q")
+        self.git("config", "user.email", "t@example.invalid")
+        self.git("config", "user.name", "t")
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", str(self.proj), *args], check=True, capture_output=True)
+
+    def commit(self, text: str):
+        (self.proj / "vigil" / "jobs.toml").write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "jobs")
+
+    def test_committed_file_is_applied_and_the_rest_is_reported(self):
+        from vigil import sync
+        from vigil.cli import main
+
+        # an uncommitted job file is left alone: the commit is the gate
+        (self.proj / "vigil" / "jobs.toml").write_text(self.JOB)
+        rep = sync.run_once()
+        self.assertEqual([(f["state"], f["done"]) for f in rep["folders"]], [("uncommitted", [])])
+        self.assertIn("vigil/jobs.toml", rep["folders"][0]["detail"])
+        self.assertIsNone(state.read_spec("demo", "tick"))
+        # committed: applied, with no terminal question, and marked as the tick's
+        self.commit(self.JOB)
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["state"], "applied")
+        self.assertEqual(rep["folders"][0]["done"], ["add       demo/tick  every 1m, owner role:dev, runs /bin/echo tick"])
+        self.assertEqual(state.read_spec("demo", "tick")["applied_by"], "sync")
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+        self.assertEqual(sync.last_report()["folders"][0]["state"], "unchanged")
+        # a hand edit of the launcher is a conflict: the folder is left alone and named
+        launcher = launchd.launcher_path("demo", "tick")
+        launcher.write_text(launcher.read_text() + "# edited\n")
+        self.commit(self.JOB.replace('"1m"', '"2m"'))
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["state"], "conflict")
+        self.assertIn("demo/tick: ", rep["folders"][0]["detail"])
+        self.assertIn("edited by hand", rep["folders"][0]["detail"])
+        self.assertEqual(state.read_spec("demo", "tick")["schedule"], {"every_s": 60})  # nothing applied
+        self.assertEqual(sync.attention(rep), [{"label": str(self.proj), "state": "warn",
+                                                "detail": f"conflict: {rep['folders'][0]['detail']}"[:160]}])
+        applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml"), force=True))  # a person resolves it
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+        # a file that does not load is reported, not applied
+        self.commit(self.JOB + "[job.bad]\nrun = 3\n")
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["state"], "unloadable")
+        # a job that left the committed file is removed
+        self.commit('project = "demo"\n')
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["done"], ["remove    demo/tick  no longer in the job file"])
+        self.assertIsNone(state.read_spec("demo", "tick"))
+        # a folder that left trusted_roots keeps what the tick applied, and the pass says so
+        self.commit(self.JOB)
+        sync.run_once()
+        self.cfg.write_text("trusted_roots = []\n")
+        rep = sync.run_once()
+        self.assertEqual([(f["root"], f["state"]) for f in rep["folders"]], [(str(self.proj), "no longer consented")])
+        self.assertIsNotNone(state.read_spec("demo", "tick"))
+        self.assertEqual(sync.attention(rep)[0]["detail"][:21], "no longer consented: ")
+        self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
+        # a folder outside any repository is never applied
+        other = self.tmp / "loose"
+        (other / "vigil").mkdir(parents=True)
+        (other / "vigil" / "jobs.toml").write_text(self.JOB.replace("demo", "loose"))
+        self.cfg.write_text(f'trusted_roots = ["{self.proj}", "{other}"]\n')
+        rep = sync.run_once()
+        self.assertEqual([f["state"] for f in rep["folders"]], ["unchanged", "not a repository"])
+        self.assertIsNone(state.read_spec("loose", "tick"))
+
+        # the tick itself: on installs the builtin job, apply anywhere checks it, status and the board show the pass
+        self.assertEqual(main(["sync"]), 0)
+        self.assertEqual(main(["sync", "on", "--every", "2m"]), 0)
+        spec = state.read_spec("this-mac", "sync")
+        self.assertTrue(spec["builtin"])
+        self.assertEqual(spec["run"][-3:], ["vigil", "sync", "run"])
+        self.assertEqual(spec["schedule"], {"every_s": 120})
+        self.assertIn("vigil.this-mac.sync", launchd.loaded_labels())
+        plan = applymod.plan(load(self.proj / "vigil" / "jobs.toml"))
+        self.assertEqual([(c.action, c.project, c.job) for c in plan.changes if c.job == "sync"],
+                         [("unchanged", "this-mac", "sync")])
+        data = statusmod.collect()
+        self.assertTrue(data["sync"]["on"])
+        self.assertEqual([f["state"] for f in data["sync"]["report"]["folders"]], ["unchanged", "not a repository"])
+        from vigil import board
+        items = board.attention_items(data["jobs"], data["sync"])
+        self.assertIn(("not a repository: the folder is not inside a git repository, so nothing counts as committed", "warn"),
+                      [(i["detail"], i["state"]) for i in items])
+        self.assertEqual(main(["sync", "run"]), 1)  # exit 1: a folder needs a person
+        self.assertEqual(main(["sync", "off"]), 0)
+        self.assertIsNone(state.read_spec("this-mac", "sync"))
+        self.assertIsNotNone(state.read_spec("demo", "tick"))  # what it applied stays
+
+
 FAKE_CLAUDE = r'''#!{python}
 """Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from VIGIL_TEST_CLAUDE_MODE."""
 import json, os, sys, pathlib
