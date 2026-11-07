@@ -1400,6 +1400,7 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(card["sub"].startswith("last ") and "next " in card["sub"] and card["sub"].endswith("every 1m"), card["sub"])
         self.assertEqual(flags["job-demo-j"][2:8], ["--section", "jobs", "--size", "s", "--order", "10"])
         self.assertEqual(flags["job-demo-j"][-2:], ["--ttl", "300"])
+        self.assertTrue(all(len(f[f.index("--why") + 1]) <= 200 for f in flags.values() if "--why" in f))  # vinea's limit
         self.assertEqual(flags["job-this-mac-board-feed"][6:8], ["--order", "20"])
         # a job that is gone loses its card on the next feed; the others are pushed again
         state.remove_spec("demo", "j")

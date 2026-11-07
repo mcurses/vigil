@@ -284,7 +284,7 @@ def job_cards(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
     for i, j in enumerate(ordered):
         made[f"job-{j['project']}-{j['job']}"] = ("Metric", _card(j, now), {
             "section": "jobs", "size": "s", "order": 10 * (i + 1),
-            "why": f"{j['project']}/{j['job']}: its state, last and next run" + (f"; {j['why']}" if j.get("why") else ""),
+            "why": (f"{j['project']}/{j['job']}: its state, last and next run" + (f"; {j['why']}" if j.get("why") else ""))[:200],
         })
     return made
 
