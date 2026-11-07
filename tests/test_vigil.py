@@ -1380,15 +1380,33 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(subprocess.run([plist["ProgramArguments"][0]], env=env).returncode, 0)
         self.assertEqual(state.read_heartbeat("this-mac", "board-feed")["last_result"], "ok")
         pushes = [c for c in self.calls() if c["argv"][0] == "push"]
-        self.assertEqual([c["argv"][1:3] for c in pushes],
-                         [["ann/mac/vigil", w["key"]] for w in d["widgets"]])
+        # every widget of the definition, plus one List per project on the Jobs tab (the feeds' own project last)
+        self.assertEqual(sorted(c["argv"][2] for c in pushes),
+                         sorted([w["key"] for w in d["widgets"]] + ["jobs-demo", "jobs-this-mac"]))
         by_key = {c["argv"][2]: json.loads(c["stdin"]) for c in pushes}
+        flags = {c["argv"][2]: c["argv"][3:] for c in pushes}
         self.assertEqual(by_key["summary"]["status"], "1 failing")
         self.assertEqual(by_key["attention"]["items"][0]["label"], "demo/j")
         rows = by_key["jobs"]["rows"]
         self.assertEqual([r["job"] for r in rows], ["j", "board-feed"])
         self.assertEqual(rows[0]["state"], {"state": "bad", "text": "failing"})
         self.assertEqual(rows[0]["_tone"], "bad")
+        self.assertEqual(flags["jobs"], ["--type", "Table", "--details"])  # the table: the fallback view, folded
+        card = by_key["jobs-demo"]["items"][0]
+        self.assertEqual((card["title"], card["state"]), ("j", "bad"))
+        self.assertTrue(card["detail"].startswith("**failing**: last run failed (exit 1)"), card["detail"])
+        self.assertEqual([m["label"] for m in card["meta"]], ["schedule", "last run", "next", "owner"])
+        self.assertEqual(flags["jobs-demo"][2:], ["--title", "demo", "--section", "jobs", "--size", "full", "--order", "10",
+                                                  "--why", "the jobs of demo: what each is for, its state, last and next run",
+                                                  "--ttl", "300"])
+        self.assertEqual(flags["jobs-this-mac"][8:10], ["--order", "20"])
+        # a project that is gone loses its list on the next feed; the others are pushed again
+        state.remove_spec("demo", "j")
+        self.assertEqual(main(["board", "feed"]), 0)
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] == "rm"], [["rm", "ann/mac/vigil", "jobs-demo"]])
+        self.assertEqual([c["argv"][2] for c in self.calls() if c["argv"][0] == "push"].count("jobs-this-mac"), 2)
+        self.assertEqual(main(["board", "feed"]), 0)
+        self.assertEqual(len([c for c in self.calls() if c["argv"][0] == "rm"]), 1)  # removed once
         self.assertEqual(sum(by_key["runs"]["series"][1]["data"]), 1)  # one failed run today
         self.assertEqual(by_key["usage"]["value"], "-")
 
@@ -1520,6 +1538,7 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         self.assertEqual(w["summary"][1]["status"], "nothing installed")
         self.assertEqual(w["attention"][1]["items"], [{"label": "nothing needs a look", "state": "ok"}])
         self.assertEqual(w["jobs"][1]["rows"], [])
+        self.assertEqual([k for k in w if k.startswith("jobs-")], [])  # no project, no list
 
 
 FAKE_CLAUDE = r'''#!{python}

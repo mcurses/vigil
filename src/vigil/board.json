@@ -1,7 +1,7 @@
 {
   "board": "vigil",
   "title": "vigil",
-  "description": "Background jobs on this Mac as vigil sees them: what needs a look, every job's state, last and next run, and what the runs cost. Fed by `vigil board feed`, a vigil job installed by `vigil board connect`.",
+  "description": "Background jobs on this Mac as vigil sees them: what needs a look, a card per job under its project with state, last and next run (and every job as one table, folded), and what the runs cost. Fed by `vigil board feed`, a vigil job installed by `vigil board connect`.",
   "sections": [
     { "id": "now", "title": "Now" },
     { "id": "jobs", "title": "Jobs" },
@@ -10,7 +10,7 @@
   "widgets": [
     { "key": "summary", "type": "Summary", "section": "now", "order": 0, "size": "s", "source": "vigil status --json" },
     { "key": "attention", "type": "Status", "title": "Needs a look", "section": "now", "order": 1, "size": "m", "source": "vigil status --json" },
-    { "key": "jobs", "type": "Table", "title": "Jobs on this Mac", "section": "jobs", "order": 0, "size": "full", "source": "vigil status --json" },
+    { "key": "jobs", "type": "Table", "title": "All jobs as a table", "section": "jobs", "order": 1000, "size": "full", "details": true, "source": "vigil status --json", "why": "the fallback view: every job in one table, when the cards above are not enough" },
     { "key": "runs", "type": "Chart", "title": "Runs per day", "section": "cost", "order": 0, "size": "l", "source": "vigil cost --json" },
     { "key": "tokens", "type": "Metric", "title": "Tokens", "section": "cost", "order": 1, "size": "s", "source": "vigil cost --json" },
     { "key": "usage", "type": "Metric", "title": "Allowance used by jobs", "section": "cost", "order": 2, "size": "s", "source": "vigil cost --json" }

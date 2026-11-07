@@ -207,19 +207,12 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
 
     rows = []
     for j in jobs:
-        st_name = j["state"]
-        if j["project"] == PROJECT and j["job"] in (JOB, KINDS["fleet"]["job"]) and st_name == "running":
-            st_name = "ok" if j.get("last_result") in ("ok", None) else "failing"  # the feed, running to write this
-        dot, word = _STATE.get(st_name, ("info", st_name))
+        dot, word = _state_of(j)
         row = {
             "project": j["project"], "job": j["job"], "state": {"state": dot, "text": word},
             "schedule": j["schedule_text"],
             "last": j["current_start"] if j["state"] == "running" else j["last_end"],
-            "result": (j["last_result"] or "-") + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else "")
-                      + (f": {j['last_error'][:60]}" if j["last_result"] == "skipped" and j.get("last_error") else ""),
-            "took": format_duration(j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"])
-                    if (j.get("last_work_s") is not None or j["last_duration_s"] is not None) else "-",
-            "next": j["next_run"], "owner": j["owner"],
+            "result": _result(j), "took": _took(j) or "-", "next": j["next_run"], "owner": j["owner"],
         }
         if j["state"] in _TONE:
             row["_tone"] = _TONE[j["state"]]
@@ -271,23 +264,94 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     else:
         usage = {"label": "weekly allowance used by jobs", "value": "-", "sub": "no usage readings from agent runs yet",
                  "tone": "muted"}
-    return {"summary": ("Summary", summary), "attention": ("Status", attention), "jobs": ("Table", table),
-            "runs": ("Chart", chart), "tokens": ("Metric", tokens), "usage": ("Metric", usage)}
+    made: dict[str, tuple] = {"summary": ("Summary", summary), "attention": ("Status", attention)}
+    made.update(project_lists(jobs, now))
+    # the table stays as the fallback view, folded at the bottom of the Jobs tab (the reader's word, 2026-11-07)
+    made["jobs"] = ("Table", table, {"details": True})
+    made.update({"runs": ("Chart", chart), "tokens": ("Metric", tokens), "usage": ("Metric", usage)})
+    return made
+
+
+def project_lists(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
+    """One List per project on the Jobs tab, a card per job: its state, what it is for, last and next run. The feeds'
+    own project (this-mac) comes last. Keys are jobs-<project>, so the feed can retire the list of a project that is
+    gone."""
+    by_project: dict[str, list[dict]] = {}
+    for j in jobs:
+        by_project.setdefault(j["project"], []).append(j)
+    made = {}
+    for i, project in enumerate(sorted(by_project, key=lambda p: (p == PROJECT, p))):
+        items = [_card(j, now) for j in by_project[project]]
+        made[f"jobs-{project}"] = ("List", {"items": items[:200]}, {
+            "title": project, "section": "jobs", "size": "full", "order": 10 * (i + 1),
+            "why": f"the jobs of {project}: what each is for, its state, last and next run",
+        })
+    return made
+
+
+def _card(j: dict, now: dt.datetime) -> dict:
+    """A job as a List item: the dot says the state, the detail opens with what is wrong (if anything) and then
+    what the job is for; the meta lines give schedule, last run, next run and owner."""
+    dot, word = _state_of(j)
+    lines = []
+    trouble = _trouble(j)
+    if trouble:
+        lines.append(f"**{word}**: {trouble}")
+    elif j["state"] == "running":
+        lines.append(f"**running** since {_hhmm(j['current_start'])}")
+    elif word != "ok":
+        lines.append(f"**{word}**")
+    if j.get("why"):
+        lines.append(j["why"])
+    meta = [{"label": "schedule", "value": j["schedule_text"][:120]}]
+    if j["last_end"]:
+        last = f"{_hhmm(j['last_end'])}, {_result(j)}"
+        took = _took(j)
+        meta.append({"label": "last run", "value": (last + (f", took {took}" if took else ""))[:120]})
+    if j["next_run"]:
+        meta.append({"label": "next", "value": f"{_hhmm(j['next_run'])}, {_in(j['next_run'], now)}"})
+    meta.append({"label": "owner", "value": (j["owner"] or "-")[:120]})
+    return {"title": j["job"][:200], "state": dot, "detail": "\n\n".join(lines)[:4000], "meta": meta}
+
+
+def _state_of(j: dict) -> tuple[str, str]:
+    """vinea's dot and the word for a job's state; the feed itself, running to write this, shows its last result."""
+    st_name = j["state"]
+    if j["project"] == PROJECT and j["job"] in (JOB, KINDS["fleet"]["job"]) and st_name == "running":
+        st_name = "ok" if j.get("last_result") in ("ok", None) else "failing"
+    return _STATE.get(st_name, ("info", st_name))
+
+
+def _result(j: dict) -> str:
+    return ((j["last_result"] or "-") + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else "")
+            + (f": {j['last_error'][:60]}" if j["last_result"] == "skipped" and j.get("last_error") else ""))
+
+
+def _took(j: dict) -> str | None:
+    secs = j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"]
+    return format_duration(secs) if secs is not None else None
+
+
+def _trouble(j: dict) -> str | None:
+    """Why a job needs a look, in one line; None when it does not."""
+    if j["state"] not in ("late", "held", "failing", "down", "unloaded", "unreadable"):
+        return None
+    return {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
+            "held": "due, but the profile's usage was over the job's limit: " + (j.get("last_error") or "")[:100],
+            "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else "")
+                       + (f": {j['last_error']}" if j.get("last_error") else ""),
+            "down": "keepalive job is not running",
+            "unloaded": "spec installed, launchd does not have it: run vigil apply",
+            "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
 
 
 def attention_items(jobs: list[dict]) -> list[dict]:
     """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable."""
     items = []
     for j in jobs:
-        if j["state"] in ("late", "held", "failing", "down", "unloaded", "unreadable"):
-            detail = {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
-                      "held": "due, but the profile's usage was over the job's limit: " + (j.get("last_error") or "")[:100],
-                      "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else "")
-                                 + (f": {j['last_error']}" if j.get("last_error") else ""),
-                      "down": "keepalive job is not running",
-                      "unloaded": "spec installed, launchd does not have it: run vigil apply",
-                      "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
-            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": detail[:160]})
+        trouble = _trouble(j)
+        if trouble:
+            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": trouble[:160]})
     return items
 
 
@@ -301,11 +365,49 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
     else:
         runs = cost.read_runs(now - dt.timedelta(days=7))
         made = widgets(data, runs, now)
+    spec = connected(kind)
+    every_s = (spec or {}).get("schedule", {}).get("every_s") or KINDS[kind]["every_s"]
     out = []
-    for key, (component, props) in made.items():
-        _vinea(["push", board_id, key, "--type", component], stdin=json.dumps(props))
+    for key, (component, props, *rest) in made.items():
+        args = ["push", board_id, key, "--type", component]
+        if rest:  # a widget the definition does not list, or one whose place the feed sets: layout on the push
+            args += _push_flags(rest[0], ttl_s=2 * every_s + 60)
+        _vinea(args, stdin=json.dumps(props))
         out.append(key)
+    if kind == "board":
+        _retire_lists(board_id, [k for k in made if k.startswith("jobs-")])
     return out
+
+
+def _push_flags(opts: dict, ttl_s: int) -> list[str]:
+    flags = []
+    for name in ("title", "section", "size", "order", "why"):
+        if name in opts:
+            flags += [f"--{name}", str(opts[name])]
+    if opts.get("details"):
+        flags.append("--details")
+    if "section" in opts:  # not in the definition: the ttl the definition's widgets have
+        flags += ["--ttl", str(ttl_s)]
+    return flags
+
+
+def _retire_lists(board_id: str, keys: list[str]) -> None:
+    """Remove the per-project lists of projects that are gone: the keys pushed last time are kept beside the feed's
+    state; a removal that fails (already gone) is reported, not fatal."""
+    path = state.job_dir(PROJECT, JOB) / "lists.json"
+    try:
+        before = json.loads(path.read_text()) if path.exists() else []
+    except (OSError, ValueError):
+        before = []
+    for key in before:
+        if key not in keys:
+            try:
+                _vinea(["rm", board_id, key])
+            except RuntimeError as e:
+                print(f"could not remove {key}: {e}", file=sys.stderr)
+    if before != keys:
+        state.ensure_dir(path.parent)
+        path.write_text(json.dumps(keys) + "\n")
 
 
 def _in(iso: str, now: dt.datetime) -> str:
