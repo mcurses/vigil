@@ -200,10 +200,18 @@ def cmd_status(args) -> int:
             elif j.get("root"):
                 print(f"  installed by a vigil command, not from a job file (state in {j['root']})")
             if j.get("interpreter"):
+                from vigil.interp import SETTINGS, kind_of
+
                 ip = j["interpreter"]
                 via = f" (launched as {ip['path']})" if ip["real"] != ip["path"] else ""
-                print(f"  runs as {ip['real']}{via}: macOS grants folder and disk access per program, so allow this one "
-                      "in System Settings > Privacy & Security when the job needs Desktop, Documents, Downloads or Full Disk Access")
+                kind = kind_of(ip["real"])
+                if kind == "granted":
+                    print(f"  runs as {ip['real']}: vigil's granted interpreter, the one to allow under {SETTINGS}")
+                elif kind == "plain":
+                    print(f"  runs as {ip['real']}: vigil's interpreter without grants (protected = true moves a job to the granted one)")
+                else:
+                    print(f"  runs as {ip['real']}{via}: macOS grants folder and disk access per program; `vigil python install` "
+                          "gives vigil interpreters of its own, so a grant never goes to this shared one")
             if j.get("error"):
                 print(f"  {j['error']}")
             if j.get("last_error") and j.get("last_result") != "ok":
@@ -366,6 +374,22 @@ def cmd_board(args) -> int:
 
 def cmd_fleet(args) -> int:
     return _board_cmd(args, "fleet")
+
+
+def cmd_python(args) -> int:
+    """`vigil python`: the interpreters macOS sees running the jobs, vigil's own two copies."""
+    from vigil import interp
+
+    if args.python_cmd == "install":
+        for line in interp.install():
+            print(line)
+        return 0
+    if args.python_cmd == "remove":
+        print(interp.remove())
+        return 0
+    for line in interp.lines():
+        print(line)
+    return 0
 
 
 def cmd_sync(args) -> int:
@@ -660,6 +684,12 @@ def main(argv: list[str] | None = None) -> int:
     bp = bsub.add_parser("feed", help="push this Mac's sessions and jobs to the fleet board once")
     bp.add_argument("--board", help="board id (default: the connected one)")
     p.set_defaults(fn=cmd_fleet)
+    p = sub.add_parser("python", help="vigil's own interpreters, the programs macOS sees running the jobs: show, install "
+                                      "(two signed copies: plain for every job, granted for jobs with protected = true), remove")
+    psub = p.add_subparsers(dest="python_cmd")
+    psub.add_parser("install", help="copy the interpreter vigil runs with twice into vigil's state and sign each copy as vigil's")
+    psub.add_parser("remove", help="remove the copies; the launchers fall back on the next apply")
+    p.set_defaults(fn=cmd_python)
     p = sub.add_parser("sync", help="the tick that applies committed job files in trusted_roots by itself: on, off, "
                                     "run once, or show the last pass")
     ssub = p.add_subparsers(dest="sync_cmd")

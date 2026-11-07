@@ -41,10 +41,12 @@ def launcher_script(spec: dict) -> str:
     """A tiny Python shim, like a console script: this very interpreter, so the installed vigil is used. `-I` keeps
     the script's own folder and PYTHON* variables out of the import path, so a `vigil/` planted beside it is not
     what runs."""
+    from vigil.interp import interpreter_for
+
     why = " ".join(str(spec.get("why", "")).split())
     pkg_root = str(Path(__file__).resolve().parents[1])  # where this vigil is installed: the one the launcher runs
     return (
-        f"#!{sys.executable} -I\n"
+        f"#!{interpreter_for(spec)} -I\n"
         f"# vigil job {spec['project']}/{spec['job']}: {why}\n"
         "# Written by `vigil apply`; launchd starts it. Edit the job file, not this.\n"
         "import sys\n"

@@ -254,7 +254,7 @@ def _within(path: str, root: str) -> bool:
     return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
 
 
-_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why", "owner"}  # what a fire runs, and whose word it takes
+_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why", "owner", "protected"}  # what a fire runs, and whose word it takes
 
 
 def _launcher_sha(spec: dict) -> str:
@@ -339,6 +339,8 @@ def spec_summary(spec: dict) -> str:
     parts = [describe(spec, "schedule"), f"owner {spec['owner']}"]
     if spec.get("run_at_load") or spec["schedule"].get("keepalive"):
         parts.append("RUNS AT LOAD")  # the first fire comes with the apply, not at the next scheduled time
+    if spec.get("protected"):
+        parts.append("PROTECTED DATA (runs on vigil's granted interpreter)")
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
     else:
@@ -394,6 +396,8 @@ def describe(spec: dict, key: str) -> str:
         return ", ".join(out)
     if key == "shell":
         return "SHELL" if v else "no shell"
+    if key == "protected":
+        return "PROTECTED DATA (runs on vigil's granted interpreter)" if v else "no protected data"
     if v is None:
         return "-"
     return str(v)

@@ -313,6 +313,13 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 signal.signal(s, h)
         log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s\n")
     _prune_logs(logdir)
+    if result == "failed" and error is None:
+        from vigil.interp import blocked_hint
+
+        try:
+            error = blocked_hint(log_path.read_text(errors="replace")[-20000:], spec)
+        except OSError:
+            pass
     return _finish(project, job, start, log_path, result, code, trigger, error=error, extra={"kind": "script"})
 
 

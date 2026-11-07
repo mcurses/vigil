@@ -1,0 +1,158 @@
+"""vigil's own interpreters: the programs macOS sees running its jobs.
+
+A privacy grant (Full Disk Access, Calendars, …) attaches to the executable launchd starts, identified by its code
+signature, and only a person in System Settings can give it. The launcher of a job is a script, so launchd starts
+its interpreter: uv's shared Python by default, which every uv tool shares. `vigil python install` copies the
+interpreter vigil runs with into vigil's state directory twice and re-signs each copy ad-hoc with an identifier of
+vigil's own, so macOS sees two programs that are vigil's and nobody else's:
+
+- plain (org.vigil.jobs): every job runs on it; it is never granted anything;
+- granted (org.vigil.jobs.granted): only a job that says `protected = true` runs on it, never an agent job; this is
+  the one program the person allows once in System Settings, so a grant covers exactly the jobs that declared the
+  need and never an unattended Claude session (the owner's ruling, 2026-11-07).
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+from vigil import state
+
+KINDS = {"plain": "org.vigil.jobs", "granted": "org.vigil.jobs.granted"}
+SETTINGS = "System Settings > Privacy & Security > Full Disk Access"
+
+
+def home() -> Path:
+    return state.state_root() / "python"
+
+
+def source_tree() -> Path:
+    """The interpreter vigil runs with, as a whole installation (bin/, lib/): the copies are made from it."""
+    env = os.environ.get("VIGIL_INTERPRETER_SOURCE")
+    if env:
+        return Path(env)
+    exe = Path(sys.executable).resolve()
+    tree = exe.parents[1]
+    if not (tree / "lib").is_dir():
+        raise RuntimeError(f"{exe} is not inside an installation with a lib/ folder; vigil cannot copy it")
+    return tree
+
+
+def _codesign() -> str:
+    return os.environ.get("VIGIL_CODESIGN") or shutil.which("codesign") or "/usr/bin/codesign"
+
+
+def binary(kind: str) -> Path | None:
+    """The real executable of a copy, when installed."""
+    bindir = home() / kind / "bin"
+    for name in ("python3", "python"):
+        p = bindir / name
+        if p.exists():
+            return p.resolve()
+    return None
+
+
+def installed() -> dict[str, Path]:
+    return {k: b for k in KINDS if (b := binary(k))}
+
+
+def identity(path: Path) -> str | None:
+    """The identifier the copy is signed with, from codesign."""
+    try:
+        res = subprocess.run([_codesign(), "-d", "--verbose=2", str(path)], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in (res.stderr + res.stdout).splitlines():
+        if line.startswith("Identifier="):
+            return line.split("=", 1)[1].strip()
+    return None
+
+
+def install() -> list[str]:
+    """Both copies, from the interpreter vigil runs with, each re-signed with its identifier; idempotent."""
+    src = source_tree()
+    out = []
+    state.ensure_dir(home())
+    for kind, ident in KINDS.items():
+        dest = home() / kind
+        tmp = home() / f".{kind}.tmp"
+        if tmp.exists():
+            shutil.rmtree(tmp)
+        shutil.copytree(src, tmp, symlinks=True)
+        if dest.exists():
+            shutil.rmtree(dest)
+        os.replace(tmp, dest)
+        exe = binary(kind)
+        if not exe:
+            raise RuntimeError(f"the copy at {dest} has no bin/python3")
+        res = subprocess.run([_codesign(), "-s", "-", "-f", "--identifier", ident, str(exe)],
+                             capture_output=True, text=True, timeout=120)
+        if res.returncode != 0:
+            raise RuntimeError(f"codesign failed for {exe}: {(res.stderr or res.stdout).strip().splitlines()[-1:]}")
+        out.append(f"{kind}: {exe} signed as {ident}")
+    out.append("run `vigil apply` in each project (or wait for the tick): the launchers then start these")
+    out.append(f"grant: add {binary('granted')} under {SETTINGS}; it covers the jobs with protected = true, no other")
+    return out
+
+
+def remove() -> str:
+    if not home().exists():
+        return "no interpreters of vigil's installed"
+    shutil.rmtree(home())
+    return "removed vigil's interpreters; run `vigil apply` in each project so the launchers fall back to the interpreter vigil runs with"
+
+
+def interpreter_for(spec: dict) -> str:
+    """What a job's launcher starts with: the granted copy for a protected job, the plain copy for any other, the
+    interpreter vigil runs with when no copies are installed."""
+    have = installed()
+    if spec.get("protected") and "granted" in have:
+        return str(have["granted"])
+    if "plain" in have:
+        return str(have["plain"])
+    return sys.executable
+
+
+def kind_of(path: str) -> str | None:
+    """plain or granted when the path is one of vigil's copies."""
+    try:
+        real = Path(path).resolve()
+    except OSError:
+        return None
+    for kind, exe in installed().items():
+        if exe == real:
+            return kind
+    return None
+
+
+def blocked_hint(log_text: str, spec: dict) -> str | None:
+    """When a failed run was refused a protected folder by macOS, the one line that says what to do."""
+    if "Operation not permitted" not in log_text:
+        return None
+    granted = binary("granted")
+    if not spec.get("protected"):
+        return ("macOS blocked a protected folder (Operation not permitted): set protected = true on the job so it "
+                f"runs on vigil's granted interpreter, and allow that one under {SETTINGS}")
+    if not granted:
+        return ("macOS blocked a protected folder (Operation not permitted): `vigil python install` makes vigil's "
+                f"granted interpreter, then allow it under {SETTINGS}")
+    return f"macOS blocked a protected folder (Operation not permitted): allow {granted} under {SETTINGS}"
+
+
+def lines() -> list[str]:
+    have = installed()
+    if not have:
+        return [f"none: `vigil python install` copies the interpreter vigil runs with ({sys.executable}) twice into "
+                f"{home()}, signed as {KINDS['plain']} (every job) and {KINDS['granted']} (jobs with protected = true)",
+                f"until then launchd starts the jobs with {sys.executable}, shared with everything else that uses it"]
+    out = []
+    for kind, exe in have.items():
+        ident = identity(exe) or "unsigned?"
+        what = "every job without protected = true; never granted anything" if kind == "plain" \
+            else f"jobs with protected = true; allow this one under {SETTINGS}"
+        out.append(f"{kind}: {exe} (signed as {ident}): {what}")
+    return out

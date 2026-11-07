@@ -90,6 +90,7 @@ why       = "keeps the bridge to the app running"
 | `once` | `true` with `at = "YYYY-MM-DD HH:MM"` (local time): a one-off, see below |
 | `host`, `owner`, `why` | required |
 | `run` | a string (split like a shell would split it), or a list. With `shell = true`, the string goes to `/bin/sh -c`. |
+| `protected` | `true` when the job reads macOS-protected data (the Calendar, Mail or Messages databases, Desktop, Documents, Downloads, …): it then runs on vigil's granted interpreter, the one program you allow once under System Settings > Privacy & Security (see "macOS privacy grants"). Refused for an agent job: an unattended Claude session never runs with the machine's grants. Shown on the apply line as PROTECTED DATA. |
 | `cwd` | the working directory, relative to the job file's root, or absolute (default: the root). An agent job whose `cwd` leaves its repo is a conflict at apply until `--force` says once that it is meant: the session edits and runs there, and `acceptEdits` accepts edits under it unasked. Such a session gets the job's own root as an additional working directory (`--add-dir`; the spec records it as `add_dirs`, the plan and `status -v` show it), because its brief, settings and reports live there and a session that must ask about every read and write in its own repo is half a job. Only the root, nothing else. |
 | `timeout` | stops the run's whole process group: SIGTERM, then SIGKILL after 10 s. The heartbeat records `timeout`. |
 | retired | `grace`, `env`, `overlap` (and for agent jobs `account`, `channel`, `when_done`) were retired in 0.6.0 on the leanness critic's finding that no job used them and they carried most of the security findings; a file that names one is refused with the reason. Late is the timeout plus the interval; a run that finds the previous one going is skipped; a script reads its settings itself. |
@@ -230,6 +231,29 @@ address and token stay in vinea's own configuration: vigil never reads or holds 
 minute, so a grey board means the feed really stopped (the Mac asleep, say). The feed job is installed by `connect`
 only: `vigil apply` of any project leaves it alone, and `vigil status` lists it like any job.
 
+## macOS privacy grants
+
+A privacy grant (Full Disk Access, Calendars, …) attaches to the program launchd starts, and only a person in System
+Settings can give it. A job's launcher is a script, so that program is its interpreter: by default the one vigil runs
+with, which every other uv tool shares, and a grant to it would cover all of them. `vigil python install` copies that
+interpreter twice into vigil's state directory and re-signs each copy ad-hoc with an identifier of vigil's own, so
+macOS sees two programs that are vigil's and nobody else's:
+
+- plain (`org.vigil.jobs`): every job runs on it; it is never granted anything;
+- granted (`org.vigil.jobs.granted`): only a job with `protected = true` runs on it, never an agent job.
+
+```sh
+vigil python              # which copies exist, signed as what, and which one to allow
+vigil python install      # the two copies; then `vigil apply` in each project (or the tick) rewrites the launchers
+vigil python remove       # back to the interpreter vigil runs with, on the next apply
+```
+
+Your one step, once per Mac: add the granted copy under System Settings > Privacy & Security > Full Disk Access
+(`vigil python` and `vigil status -v` print its path). The grant then covers exactly the jobs that declared the need,
+survives a reinstall of vigil (the copies live in vigil's state, not in the tool), and never an unattended Claude
+session. A run that macOS refused ("Operation not permitted" in its log) fails with the one line that says what to
+do, in `vigil status`, on the jobs board and in `vigil logs`.
+
 ## Applying by itself: the tick
 
 The whole purpose of vigil is to start unattended jobs, so a committed job file in a consented folder should run
@@ -272,6 +296,7 @@ terminal. Consent stays by folder, exactly as for unattended agent sessions.
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
 | `vigil --version` | the installed version, and whether this checkout differs. Run from a checkout that is not what runs, it also loads every installed job's file with the checkout's rules and names what the upgrade would refuse, grouped by file, so the reinstall is prepared before any job fails. |
 | `vigil fleet connect [--board ID] [--every 1m]` / `disconnect` / `feed` / `fleet` | the fleet strip: a read-only board in vinea (default `<user>/<host>/fleet`) with the count of open questions for you in AXOS (from `axos asks --json`, when the command is there) and one row per live Claude session of the default profile on this Mac (from `claude agents --json`, the default profile: name, folder, working / waiting / idle, since when, what it waits for, and the `meum tab focus` command that opens its terminal) and the jobs that are not ok. Everything normal is grey; only a waiting session or a late or failing job is coloured, and the headline counts what is lit. Fed by the builtin job `vigil/fleet-feed`, installed by `connect` like the jobs board's feed. What leaves the Mac: once a minute the feed sends each live session's name, folder, state and waiting-for text, the states of the jobs that are not ok, and the count of open questions to the vinea server you run, through the `vinea` command; nothing else, and to nobody else. |
+| `vigil python [install \| remove]` | vigil's own two interpreters, the programs macOS sees running the jobs (see "macOS privacy grants") |
 | `vigil sync [on [--every 5m] \| off \| run]` | the tick that applies committed job files in `trusted_roots` by itself (see above); exit 1 from `run` when a folder has a conflict or does not load |
 | `vigil cost [--days N \| --since DATE] [--project P] [--runs] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time, tokens, and each profile's usage-% deltas; `--runs` adds each run with its work, its whole time and its cost. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session. A keepalive job is taken out of launchd as well, which would otherwise start it again within its restart delay; `vigil apply` loads it again. A stopped run counts as neither ok nor failed. |

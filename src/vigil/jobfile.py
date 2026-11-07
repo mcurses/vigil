@@ -21,7 +21,7 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
-    "timeout", "run_at_load", "restart_delay", "precheck",
+    "timeout", "run_at_load", "restart_delay", "precheck", "protected",
     # agent jobs
     "brief", "prompt", "profile", "model", "permission", "role", "max_usage", "linger", "bell",
 }
@@ -65,6 +65,7 @@ class Job:
     restart_delay: int = 10
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
+    protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
@@ -112,6 +113,7 @@ class Job:
             "restart_delay_s": self.restart_delay,
             "agent": self._agent_spec(),
             "precheck": self.precheck,
+            "protected": self.protected,
             **({"builtin": True, "board": self.board} if self.builtin else {}),
         }
 
@@ -245,6 +247,10 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if kind == "agent" and shell and precheck is None:
         raise JobFileError("agent jobs take shell only for a precheck")
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
+    protected = bool(raw.get("protected", False))
+    if protected and kind == "agent":
+        raise JobFileError("protected = true is refused for an agent job: an unattended Claude session never "
+                           "runs with the machine's privacy grants; give the protected read to a script job")
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
@@ -269,6 +275,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
         precheck=precheck,
+        protected=protected,
         warnings=warnings,
     )
 

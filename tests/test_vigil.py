@@ -1761,6 +1761,101 @@ class AddDirTests(unittest.TestCase):
         self.assertIn("agent add_dirs: - -> also works in", applymod.changed_fields(old, new))
 
 
+class InterpTests(unittest.TestCase):
+    """vigil's two interpreters: the programs macOS sees running the jobs, and which job runs on which."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        src = self.tmp / "src"
+        (src / "bin").mkdir(parents=True)
+        (src / "lib").mkdir()
+        (src / "bin" / "python3.12").write_text("#!/bin/sh\nexec /bin/sh \"$@\"\n")
+        (src / "bin" / "python3.12").chmod(0o755)
+        (src / "bin" / "python3").symlink_to("python3.12")
+        fake = self.tmp / "codesign"
+        fake.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import sys, json, pathlib
+            log = pathlib.Path({str(self.tmp / "codesign.log")!r})
+            args = sys.argv[1:]
+            if args[0] == "-d":
+                p = pathlib.Path(args[-1] + ".ident")
+                print("Identifier=" + (p.read_text() if p.exists() else "-"), file=sys.stderr)
+            else:
+                pathlib.Path(args[-1] + ".ident").write_text(args[args.index("--identifier") + 1])
+                log.open("a").write(json.dumps(args) + "\\n")
+        """))
+        fake.chmod(0o755)
+        self.env = {"VIGIL_STATE_DIR": str(self.tmp / "state"), "VIGIL_INTERPRETER_SOURCE": str(src),
+                    "VIGIL_CODESIGN": str(fake), "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+                    "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp))}
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_two_copies_and_who_runs_on_which(self):
+        from vigil import interp
+        from vigil.cli import main
+        from vigil.jobfile import load
+
+        script = {"project": "demo", "job": "s", "label": "vigil.demo.s", "kind": "script", "schedule": {"every_s": 60},
+                  "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/echo", "x"],
+                  "shell": False, "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+                  "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": False}
+        self.assertEqual(interp.interpreter_for(script), sys.executable)  # nothing installed: as before
+        self.assertTrue(launchd.launcher_script(script).startswith(f"#!{sys.executable} -I\n"))
+        self.assertEqual(main(["python"]), 0)
+        lines = interp.install()
+        self.assertEqual(interp.identity(interp.binary("plain")), "org.vigil.jobs")
+        self.assertEqual(interp.identity(interp.binary("granted")), "org.vigil.jobs.granted")
+        self.assertTrue(lines[0].startswith("plain: ") and "signed as org.vigil.jobs" in lines[0], lines)
+        self.assertIn("Full Disk Access", lines[-1])
+        signed = [json.loads(l) for l in (self.tmp / "codesign.log").read_text().splitlines()]
+        self.assertEqual([a[:4] for a in signed], [["-s", "-", "-f", "--identifier"]] * 2)
+        # a plain job runs on the plain copy, a protected one on the granted copy; the launcher says so
+        self.assertEqual(interp.interpreter_for(script), str(interp.binary("plain")))
+        self.assertEqual(interp.interpreter_for(dict(script, protected=True)), str(interp.binary("granted")))
+        self.assertTrue(launchd.launcher_script(dict(script, protected=True)).startswith(f"#!{interp.binary('granted')} -I\n"))
+        self.assertEqual(interp.kind_of(str(interp.binary("granted"))), "granted")
+        self.assertIsNone(interp.kind_of(sys.executable))
+        self.assertTrue(interp.install())  # idempotent
+        self.assertEqual(main(["python"]), 0)
+        # the job file: protected is a field, refused for an agent job; the plan line shouts it
+        (self.tmp / "vigil").mkdir()
+        f = self.tmp / "vigil" / "jobs.toml"
+        f.write_text('project = "demo"\n[job.cal]\nkind = "script"\nhost = "any"\nrun = ["/bin/echo", "x"]\n'
+                     'every = "15m"\nowner = "role:dev"\nwhy = "w"\nprotected = true\n')
+        job = load(f).jobs[0]
+        self.assertTrue(job.protected and job.to_spec()["protected"])
+        self.assertIn("PROTECTED DATA (runs on vigil's granted interpreter)", applymod.spec_summary(job.to_spec()))
+        self.assertIn("protected", applymod.changed_keys(dict(job.to_spec(), protected=False), job.to_spec()))
+        (self.tmp / "b.md").write_text("x\n")
+        f.write_text('project = "demo"\n[job.c]\nkind = "agent"\nhost = "any"\nbrief = "b.md"\npermission = "acceptEdits"\n'
+                     'every = "1h"\nowner = "role:dev"\nwhy = "w"\nprotected = true\n')
+        with self.assertRaisesRegex(JobFileError, "protected = true is refused for an agent job"):
+            load(f)
+        # a run macOS refused fails with the line that says what to do
+        refused = dict(script, run=["/bin/sh", "-c", "echo 'PermissionError: [Errno 1] Operation not permitted: x' >&2; exit 1"])
+        state.write_spec(refused)
+        runner.run_job(refused, "manual")
+        hb = state.read_heartbeat("demo", "s")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertTrue(hb["last_error"].startswith("macOS blocked a protected folder (Operation not permitted): set protected = true"), hb["last_error"])
+        state.write_spec(dict(refused, protected=True))
+        runner.run_job(dict(refused, protected=True), "manual")
+        self.assertEqual(state.read_heartbeat("demo", "s")["last_error"],
+                         f"macOS blocked a protected folder (Operation not permitted): allow {interp.binary('granted')} under {interp.SETTINGS}")
+        self.assertEqual(main(["python", "remove"]), 0)
+        self.assertEqual(interp.installed(), {})
+        self.assertEqual(interp.interpreter_for(script), sys.executable)
+
+
 FAKE_CLAUDE = r'''#!{python}
 """Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from VIGIL_TEST_CLAUDE_MODE."""
 import json, os, sys, pathlib
