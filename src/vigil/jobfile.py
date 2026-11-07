@@ -80,6 +80,15 @@ class Job:
     def effective_grace(self) -> int:
         return self.grace if self.grace is not None else self.schedule.default_grace(self.timeout)
 
+    def _agent_spec(self) -> dict:
+        """The agent table as the spec stores it. A session whose cwd is another folder gets the job's own root as an
+        additional working directory (add_dirs): its brief, settings and reports live there, and a session that must
+        ask about every read and write in its own repo is half a job (owner's go, 2026-11-07). Only the root; a change
+        to it is a settings change the gate sees."""
+        if self.kind != "agent" or not self.cwd or self.cwd == self.root:
+            return self.agent
+        return dict(self.agent, add_dirs=[self.root])
+
     def to_spec(self) -> dict:
         """What the run wrapper needs, stored in the state directory at apply time."""
         return {
@@ -101,7 +110,7 @@ class Job:
             "overlap": self.overlap,
             "run_at_load": self.run_at_load,
             "restart_delay_s": self.restart_delay,
-            "agent": self.agent,
+            "agent": self._agent_spec(),
             "precheck": self.precheck,
             **({"builtin": True, "board": self.board} if self.builtin else {}),
         }

@@ -177,6 +177,8 @@ def start_argv(spec: dict, prompt: str) -> list[str]:
         argv += ["--model", a["model"]]
     if a.get("permission"):
         argv += ["--permission-mode", a["permission"]]
+    for d in a.get("add_dirs") or []:  # the job's own root, when the session works elsewhere
+        argv += ["--add-dir", d]
     argv.append(prompt)
     return argv
 

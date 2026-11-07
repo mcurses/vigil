@@ -211,6 +211,8 @@ def cmd_status(args) -> int:
                 print(f"  {which} {j['last_result']}: {j['last_error']}")
             if j.get("brief_changed"):
                 print(f"  brief changed since apply: the next run reads it as it is now; `vigil apply` records it")
+            if j.get("add_dirs"):
+                print(f"  its session also works in {', '.join(j['add_dirs'])}: the job's own repo (brief, settings, reports)")
             if j["session_id"]:
                 words = j.get("session_text") or j["agent_state"] or "state unknown"
                 if j["state"] == "running":

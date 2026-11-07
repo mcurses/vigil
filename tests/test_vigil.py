@@ -1719,6 +1719,48 @@ class SyncTests(unittest.TestCase):
         self.assertIsNotNone(state.read_spec("demo", "tick"))  # what it applied stays
 
 
+class AddDirTests(unittest.TestCase):
+    """An agent session that works outside its job's root gets the root as an additional working directory."""
+
+    def test_root_is_added_when_cwd_differs(self):
+        from vigil import agent as agentmod
+        from vigil.jobfile import load
+
+        tmp = Path(tempfile.mkdtemp()).resolve()
+        (tmp / "repo" / "vigil").mkdir(parents=True)
+        (tmp / "repo" / "brief.md").write_text("read\n")
+        (tmp / "elsewhere").mkdir()
+        text = textwrap.dedent(f"""\
+            project = "demo"
+            [job.critic]
+            kind = "agent"
+            host = "any"
+            brief = "brief.md"
+            permission = "acceptEdits"
+            every = "1h"
+            owner = "role:dev"
+            why = "w"
+            {{cwd}}
+        """)
+        (tmp / "repo" / "vigil" / "jobs.toml").write_text(text.format(cwd=f'cwd = "{tmp / "elsewhere"}"'))
+        spec = load(tmp / "repo" / "vigil" / "jobs.toml").jobs[0].to_spec()
+        self.assertEqual(spec["agent"]["add_dirs"], [str(tmp / "repo")])
+        argv = agentmod.start_argv(spec, "go")
+        self.assertEqual(argv[argv.index("--add-dir") + 1], str(tmp / "repo"))
+        self.assertEqual(argv.count("--add-dir"), 1)
+        self.assertIn(f"also works in {tmp / 'repo'}", applymod.describe(spec, "agent"))
+        # the same job working in its root adds nothing
+        (tmp / "repo" / "vigil" / "jobs.toml").write_text(text.format(cwd=""))
+        spec = load(tmp / "repo" / "vigil" / "jobs.toml").jobs[0].to_spec()
+        self.assertNotIn("add_dirs", spec["agent"])
+        self.assertNotIn("--add-dir", agentmod.start_argv(spec, "go"))
+        # an installed spec without it gets a settings change: the gate sees the new folder
+        old = dict(spec, cwd=str(tmp / "elsewhere"))
+        (tmp / "repo" / "vigil" / "jobs.toml").write_text(text.format(cwd=f'cwd = "{tmp / "elsewhere"}"'))
+        new = load(tmp / "repo" / "vigil" / "jobs.toml").jobs[0].to_spec()
+        self.assertIn("agent add_dirs: - -> also works in", applymod.changed_fields(old, new))
+
+
 FAKE_CLAUDE = r'''#!{python}
 """Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from VIGIL_TEST_CLAUDE_MODE."""
 import json, os, sys, pathlib

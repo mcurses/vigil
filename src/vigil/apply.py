@@ -88,6 +88,8 @@ def _agent_field(a: dict, sub: str) -> str:
         return f"brief {v} (content not recorded; apply records it)"
     if sub == "prompt":
         return f"prompt {v!r}"
+    if sub == "add_dirs":
+        return "also works in " + ", ".join(v)
     if sub == "folder_settings":
         if v.get("unreadable"):
             return f"the folder's own Claude settings are not valid JSON (sha {v['sha']})"
@@ -382,6 +384,8 @@ def describe(spec: dict, key: str) -> str:
             out.append(_agent_field(a, "prompt"))
         if a.get("folder_settings"):
             out.append(_agent_field(a, "folder_settings"))
+        if a.get("add_dirs"):
+            out.append(_agent_field(a, "add_dirs"))
         for k in ("model", "role"):
             if a.get(k):
                 out.append(f"{k} {a[k]}")

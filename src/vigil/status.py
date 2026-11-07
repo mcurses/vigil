@@ -32,6 +32,7 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
     try:
         row = _job_status(spec, loaded, now)
         row["interpreter"] = interpreter(project, job)
+        row["add_dirs"] = (spec.get("agent") or {}).get("add_dirs") if isinstance(spec.get("agent"), dict) else None
         return row
     except (KeyError, TypeError, ValueError) as e:
         return _blank(project, job, "unreadable", label=spec.get("label"), kind=spec.get("kind"),
@@ -147,7 +148,7 @@ _FIELDS = (
     "last_work_s", "last_turns", "brief_changed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
-    "done_at", "error", "interpreter",
+    "done_at", "error", "interpreter", "add_dirs",
 )
 
 
