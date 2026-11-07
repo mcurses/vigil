@@ -1863,6 +1863,11 @@ class AddDirTests(unittest.TestCase):
         argv = agentmod.start_argv(spec, "go")
         self.assertEqual(argv[argv.index("--add-dir") + 1], str(tmp / "repo"))
         self.assertEqual(argv.count("--add-dir"), 1)
+        # --add-dir takes a list: an option must follow its directory, and the prompt is last (2026-11-07: the
+        # prompt became a directory and the critic sessions started idle)
+        self.assertTrue(argv[argv.index("--add-dir") + 2].startswith("-"), argv)
+        self.assertEqual(argv[-1], "go")
+        self.assertNotEqual(argv[-2], "--add-dir")
         self.assertIn(f"also works in {tmp / 'repo'}", applymod.describe(spec, "agent"))
         # the same job working in its root adds nothing
         (tmp / "repo" / "vigil" / "jobs.toml").write_text(text.format(cwd=""))

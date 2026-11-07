@@ -171,14 +171,18 @@ def _ending(spec: dict, axos: bool = True) -> str:
 
 
 def start_argv(spec: dict, prompt: str) -> list[str]:
+    """`claude --bg` with the job's options and the prompt last. `--add-dir` takes a list of directories and eats
+    every argument up to the next option, so it comes first and `-n` closes it: with it last, the prompt became a
+    directory and the session started idle with nothing to do (the meum and vigil critics, 2026-11-07)."""
     a = spec["agent"]
-    argv = [claude_bin(), "--bg", "-n", f"vigil {spec['project']}/{spec['job']}"]
+    argv = [claude_bin(), "--bg"]
+    for d in a.get("add_dirs") or []:  # the job's own root, when the session works elsewhere
+        argv += ["--add-dir", d]
+    argv += ["-n", f"vigil {spec['project']}/{spec['job']}"]
     if a.get("model"):
         argv += ["--model", a["model"]]
     if a.get("permission"):
         argv += ["--permission-mode", a["permission"]]
-    for d in a.get("add_dirs") or []:  # the job's own root, when the session works elsewhere
-        argv += ["--add-dir", d]
     argv.append(prompt)
     return argv
 
