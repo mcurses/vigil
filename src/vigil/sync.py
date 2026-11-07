@@ -153,14 +153,15 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
     """The given files that are not exactly what their repository's HEAD holds, by name with the reason. Committed is
     defined positively: the file is in HEAD and identical to it. A file HEAD does not have (untracked, or ignored by
     .gitignore, which `git status` would not show) is uncommitted; so is a symlink, whose target git does not gate.
-    A file outside the job file's repository (an agent job's settings in the folder it works in) is checked against
-    the repository it lives in; outside any repository it is uncommitted."""
+    Every file is checked against the repository it lives in, by its path from that repository's top (the job file's
+    root may be a subfolder of it, and an agent job's settings may be in the folder it works in); outside any
+    repository it is uncommitted."""
     out = []
     for p in paths:
         if p.is_symlink():
             out.append(f"{_name(p, root)}: a symlink; the committed file must be the file itself")
             continue
-        repo = root if p.is_relative_to(root) else _repository_of(p.parent)
+        repo = _repository_of(p.parent)  # the job file's root may be a subfolder of its repository
         if repo is None:
             out.append(f"{p}: outside any git repository, so nothing counts as committed")
             continue

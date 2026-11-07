@@ -121,7 +121,8 @@ class LauncherTests(unittest.TestCase):
             planted.mkdir()
             (planted / "__init__.py").write_text("")
             (planted / "cli.py").write_text("def main():\n    print('HIJACKED')\n")
-            env = dict(os.environ, VIGIL_STATE_DIR=tmp, PYTHONPATH=tmp)  # the folder beside it, and through the environment
+            os.environ["VIGIL_STATE_DIR"] = tmp  # not this Mac's state: vigil's own interpreter copies may live there
+            env = dict(os.environ, PYTHONPATH=tmp)  # the folder beside it, and through the environment
             res = subprocess.run([str(launcher), "_run", "p/j"], capture_output=True, text=True, env=env)
             self.assertNotIn("HIJACKED", res.stdout + res.stderr)
             self.assertTrue(launchd.launcher_script(spec).startswith(f"#!{sys.executable} -I\n"))
@@ -1700,6 +1701,23 @@ class SyncTests(unittest.TestCase):
         self.assertIsNotNone(state.read_spec("demo", "tick"))
         self.assertEqual(sync.attention(rep)[0]["detail"][:21], "no longer consented: ")
         self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
+        # a job file in a subfolder of its repository: committed means committed there (the owner's folders, 2026-11-07)
+        sub = self.proj / "tools" / "sub"
+        (sub / "vigil").mkdir(parents=True)
+        (sub / "vigil" / "jobs.toml").write_text(self.JOB.replace('"demo"', '"subdemo"'))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "sub")
+        self.cfg.write_text(f'trusted_roots = ["{self.proj}", "{sub}"]\n')
+        rep = sync.run_once()
+        self.assertEqual([(f["root"], f["state"]) for f in rep["folders"]], [(str(self.proj), "unchanged"), (str(sub), "applied")])
+        self.assertIsNotNone(state.read_spec("subdemo", "tick"))
+        (sub / "vigil" / "jobs.toml").write_text(self.JOB.replace('"demo"', '"subdemo"').replace('"1m"', '"3m"'))
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][1]["state"], "uncommitted")
+        self.assertIn("vigil/jobs.toml: differs from the last commit", rep["folders"][1]["detail"])
+        self.git("checkout", "--", "tools/sub/vigil/jobs.toml")
+        self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
+        state.remove_spec("subdemo", "tick")  # else the pass reports it as no longer consented, rightly
         # a folder outside any repository is never applied
         other = self.tmp / "loose"
         (other / "vigil").mkdir(parents=True)
