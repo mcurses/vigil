@@ -1,3 +1,3 @@
 """vigil: per-project background jobs with a run wrapper and heartbeats."""
 
-__version__ = "0.6.6"
+__version__ = "0.6.7"
