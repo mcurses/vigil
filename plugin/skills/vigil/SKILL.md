@@ -63,6 +63,15 @@ short form.
 - `vigil cost` sums tokens and the weekly allowance the agent runs used; `vigil board` shows the jobs board in vinea.
 - `vigil stop <project>/<job>` stops a running one; `vigil apply` after removing the entry uninstalls it.
 
+## The guard
+
+The plugin carries a hook on Bash that refuses a command loading or writing a launchd agent (`launchctl load`,
+`bootstrap`, `kickstart` and the like; a plist written into `~/Library/LaunchAgents`) or editing a crontab, with
+the sentence that background jobs go through vigil. Reading (`launchctl list`, `crontab -l`, `ls`) passes. It is
+a pattern match on the command text: no network, no state. A person who means the raw command types it in their
+own terminal. Off for one install: `VIGIL_GUARD=off` in that profile's environment (the `env` block of its
+`settings.json`, or the shell that starts Claude).
+
 ## What not to do
 
 - No `launchctl load`, no plist under `~/Library/LaunchAgents`, no crontab, no `nohup` loop, no `while true; do

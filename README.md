@@ -26,8 +26,11 @@ checkout, so a `git pull` changes no job until you reinstall; `vigil --version` 
 is not what runs. To try the checkout itself, `uv run vigil …` there (or `PYTHONPATH=src python3 -m vigil …`).
 
 The repo is also a Claude Code plugin: one line at session start saying that this Mac's background jobs go through
-vigil, and a skill (`plugin/skills/vigil/SKILL.md`) on how to give it one instead of writing a launchd plist, a cron
-line or a nohup loop by hand. No MCP server, no token, no state. Once per machine:
+vigil, a skill (`plugin/skills/vigil/SKILL.md`) on how to give it one instead of writing a launchd plist, a cron
+line or a nohup loop by hand, and a guard (`plugin/hooks/guard.sh`, a hook on Bash) that refuses a command loading or
+writing a launchd agent or editing a crontab with that sentence at the moment of the act; reading commands pass, and
+`VIGIL_GUARD=off` in a profile's environment turns the guard off for that install ("opt-out per install", the owner's
+word, 2026-11-07). No MCP server, no token, no state. Once per machine (per Claude profile):
 
 ```sh
 claude plugin marketplace add ~/code/vigil && claude plugin install vigil@vigil

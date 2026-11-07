@@ -1,6 +1,8 @@
 {
   "name": "vigil",
-  "version": "0.1.0",
-  "description": "One line at session start saying that vigil runs this Mac's scheduled and always-on jobs, and a skill on how to give it one instead of writing a launchd plist, a cron line or a loop by hand. No MCP server, no token, no state.",
-  "author": { "name": "Max Studanski" }
+  "version": "0.2.0",
+  "description": "One line at session start saying that vigil runs this Mac's scheduled and always-on jobs, a skill on how to give it one instead of writing a launchd plist, a cron line or a loop by hand, and a guard that refuses such a command with that sentence at the moment of the act (off for this install with VIGIL_GUARD=off). No MCP server, no token, no state.",
+  "author": {
+    "name": "Max Studanski"
+  }
 }

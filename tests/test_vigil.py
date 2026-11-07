@@ -3045,5 +3045,34 @@ class RunnerTests(unittest.TestCase):
             os.environ.pop("VIGIL_LAUNCHCTL", None)
 
 
+
+class GuardTests(unittest.TestCase):
+    """The plugin's guard hook: a launchd agent or a crontab written by hand is refused with the sentence; reading
+    passes; VIGIL_GUARD=off turns it off for the install."""
+
+    SCRIPT = Path(__file__).resolve().parents[1] / "plugin" / "hooks" / "guard.sh"
+
+    def run_guard(self, command: str, env: dict | None = None) -> dict | None:
+        res = subprocess.run(["/bin/sh", str(self.SCRIPT)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}),
+                             capture_output=True, text=True, env={**os.environ, **(env or {})}, timeout=10)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return json.loads(res.stdout) if res.stdout.strip() else None
+
+    def test_refuses_writing_passes_reading(self):
+        for cmd in ("launchctl load ~/Library/LaunchAgents/com.x.plist", "launchctl bootstrap gui/501 x.plist",
+                    "launchctl kickstart -k gui/501/com.x", "cat > ~/Library/LaunchAgents/com.x.plist <<EOF\n<plist/>\nEOF",
+                    "cp x.plist ~/Library/LaunchAgents/", "crontab -e", "(crontab -l; echo '* * * * * x') | crontab -", "crontab new"):
+            out = self.run_guard(cmd)
+            self.assertIsNotNone(out, cmd)
+            self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny", cmd)
+            self.assertIn("background jobs on this Mac go through vigil", out["hookSpecificOutput"]["permissionDecisionReason"])
+        for cmd in ("launchctl list", "launchctl print gui/501/com.x", "ls ~/Library/LaunchAgents", "crontab -l",
+                    "man crontab", "vigil apply", "echo 'the crontabs of old'", "git log"):
+            self.assertIsNone(self.run_guard(cmd), cmd)
+
+    def test_off_per_install(self):
+        self.assertIsNone(self.run_guard("crontab -e", {"VIGIL_GUARD": "off"}))
+        self.assertIsNotNone(self.run_guard("crontab -e", {"VIGIL_GUARD": "on"}))
+
 if __name__ == "__main__":
     unittest.main()
