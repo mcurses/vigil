@@ -1380,9 +1380,9 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(subprocess.run([plist["ProgramArguments"][0]], env=env).returncode, 0)
         self.assertEqual(state.read_heartbeat("this-mac", "board-feed")["last_result"], "ok")
         pushes = [c for c in self.calls() if c["argv"][0] == "push"]
-        # every widget of the definition, plus one List per project on the Jobs tab (the feeds' own project last)
+        # every widget of the definition, plus one small card per job on the Jobs tab (the feeds' own project last)
         self.assertEqual(sorted(c["argv"][2] for c in pushes),
-                         sorted([w["key"] for w in d["widgets"]] + ["jobs-demo", "jobs-this-mac"]))
+                         sorted([w["key"] for w in d["widgets"]] + ["job-demo-j", "job-this-mac-board-feed"]))
         by_key = {c["argv"][2]: json.loads(c["stdin"]) for c in pushes}
         flags = {c["argv"][2]: c["argv"][3:] for c in pushes}
         self.assertEqual(by_key["summary"]["status"], "1 failing")
@@ -1394,19 +1394,18 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(flags["jobs"][2:10], ["--title", "All jobs as a table", "--section", "jobs", "--size", "full",
                                                "--order", "1000"])  # the table: the fallback view, folded
         self.assertIn("--details", flags["jobs"])
-        card = by_key["jobs-demo"]["items"][0]
-        self.assertEqual((card["title"], card["state"]), ("j", "bad"))
-        self.assertTrue(card["detail"].startswith("**failing**: last run failed (exit 1)"), card["detail"])
-        self.assertEqual([m["label"] for m in card["meta"]], ["schedule", "last run", "next", "owner"])
-        self.assertEqual(flags["jobs-demo"][2:], ["--title", "demo", "--section", "jobs", "--size", "full", "--order", "10",
-                                                  "--why", "the jobs of demo: what each is for, its state, last and next run",
-                                                  "--ttl", "300"])
-        self.assertEqual(flags["jobs-this-mac"][8:10], ["--order", "20"])
-        # a project that is gone loses its list on the next feed; the others are pushed again
+        card = by_key["job-demo-j"]
+        self.assertEqual((card["label"], card["value"], card["tone"]), ("demo / j", "failing", "bad"))
+        self.assertTrue(card["reason"].startswith("last run failed (exit 1)"), card["reason"])
+        self.assertTrue(card["sub"].startswith("last ") and "next " in card["sub"] and card["sub"].endswith("every 1m"), card["sub"])
+        self.assertEqual(flags["job-demo-j"][2:8], ["--section", "jobs", "--size", "s", "--order", "10"])
+        self.assertEqual(flags["job-demo-j"][-2:], ["--ttl", "300"])
+        self.assertEqual(flags["job-this-mac-board-feed"][6:8], ["--order", "20"])
+        # a job that is gone loses its card on the next feed; the others are pushed again
         state.remove_spec("demo", "j")
         self.assertEqual(main(["board", "feed"]), 0)
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] == "rm"], [["rm", "ann/mac/vigil", "jobs-demo"]])
-        self.assertEqual([c["argv"][2] for c in self.calls() if c["argv"][0] == "push"].count("jobs-this-mac"), 2)
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] == "rm"], [["rm", "ann/mac/vigil", "job-demo-j"]])
+        self.assertEqual([c["argv"][2] for c in self.calls() if c["argv"][0] == "push"].count("job-this-mac-board-feed"), 2)
         self.assertEqual(main(["board", "feed"]), 0)
         self.assertEqual(len([c for c in self.calls() if c["argv"][0] == "rm"]), 1)  # removed once
         self.assertEqual(sum(by_key["runs"]["series"][1]["data"]), 1)  # one failed run today
@@ -1540,7 +1539,7 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         self.assertEqual(w["summary"][1]["status"], "nothing installed")
         self.assertEqual(w["attention"][1]["items"], [{"label": "nothing needs a look", "state": "ok"}])
         self.assertEqual(w["jobs"][1]["rows"], [])
-        self.assertEqual([k for k in w if k.startswith("jobs-")], [])  # no project, no list
+        self.assertEqual([k for k in w if k.startswith("job-")], [])  # no job, no card
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")

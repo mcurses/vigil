@@ -2,7 +2,7 @@
   "board": "vigil",
   "title": "vigil",
   "question": "Does any background job on this Mac need you, and did the runs stay within the allowance?",
-  "description": "Background jobs on this Mac as vigil sees them: what needs a look, a card per job under its project with state, last and next run (and every job as one table, folded), and what the runs cost. Fed by `vigil board feed`, a vigil job installed by `vigil board connect`.",
+  "description": "Background jobs on this Mac as vigil sees them: what needs a look, a small card per job with state, last and next run (and every job as one table, folded), and what the runs cost. Fed by `vigil board feed`, a vigil job installed by `vigil board connect`.",
   "sections": [
     { "id": "now", "title": "Now" },
     { "id": "jobs", "title": "Jobs" },

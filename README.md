@@ -198,9 +198,9 @@ fails with that reason. What vigil relies on in the Claude CLI is written down i
 
 ## vigil's board in vinea
 
-vigil can show itself on a [vinea](../vinea) board: what needs a look, every job on this Mac as a card under its
-project (state, what it is for, last and next run; the same as one table, folded, as the fallback view), and what
-the runs cost over seven days. The board belongs to the installed vigil on this machine, not
+vigil can show itself on a [vinea](../vinea) board: what needs a look, every job on this Mac as a small card (four
+to a row, a project's cards together: state, last and next run, why when something is wrong; the same as one table,
+folded, as the fallback view), and what the runs cost over seven days. The board belongs to the installed vigil on this machine, not
 to any repo, so its id names the machine: `<owner>/<machine>/vigil`.
 
 ```sh

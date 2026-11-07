@@ -265,7 +265,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         usage = {"label": "weekly allowance used by jobs", "value": "-", "sub": "no usage readings from agent runs yet",
                  "tone": "muted"}
     made: dict[str, tuple] = {"summary": ("Summary", summary), "attention": ("Status", attention)}
-    made.update(project_lists(jobs, now))
+    made.update(job_cards(jobs, now))
     # the table stays as the fallback view, folded at the bottom of the Jobs tab (the reader's word, 2026-11-07)
     made["jobs"] = ("Table", table, {"title": "All jobs as a table", "section": "jobs", "size": "full", "order": 1000,
                                      "details": True,
@@ -274,50 +274,46 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     return made
 
 
-def project_lists(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
-    """One List per project on the Jobs tab, a card per job: its state, what it is for, last and next run. The feeds'
-    own project (this-mac) comes last. Keys are jobs-<project>, so the feed can retire the list of a project that is
-    gone."""
-    by_project: dict[str, list[dict]] = {}
-    for j in jobs:
-        by_project.setdefault(j["project"], []).append(j)
+def job_cards(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
+    """One small card per job on the Jobs tab, four to a row, ordered by project so a project's cards sit together
+    (the reader's word, 2026-11-07: cards, not rows). The label names project and job, the value is the state, the
+    line below gives last and next run, and a warn or bad card says why. Keys are job-<project>-<job>, so the feed
+    can retire the card of a job that is gone."""
     made = {}
-    for i, project in enumerate(sorted(by_project, key=lambda p: (p == PROJECT, p))):
-        items = [_card(j, now) for j in by_project[project]]
-        made[f"jobs-{project}"] = ("List", {"items": items[:200]}, {
-            "title": project, "section": "jobs", "size": "full", "order": 10 * (i + 1),
-            "why": f"the jobs of {project}: what each is for, its state, last and next run",
+    ordered = sorted(jobs, key=lambda j: (j["project"] == PROJECT, j["project"], j["job"]))
+    for i, j in enumerate(ordered):
+        made[f"job-{j['project']}-{j['job']}"] = ("Metric", _card(j, now), {
+            "section": "jobs", "size": "s", "order": 10 * (i + 1),
+            "why": f"{j['project']}/{j['job']}: its state, last and next run" + (f"; {j['why']}" if j.get("why") else ""),
         })
     return made
 
 
 def _card(j: dict, now: dt.datetime) -> dict:
-    """A job as a List item: the dot says the state, the detail opens with what is wrong (if anything) and then
-    what the job is for; the meta lines give schedule, last run, next run and owner."""
     dot, word = _state_of(j)
-    lines = []
-    trouble = _trouble(j)
-    if trouble:
-        lines.append(f"**{word}**: {trouble}")
-    elif j["state"] == "running":
-        lines.append(f"**running** since {_hhmm(j['current_start'])}")
-    elif word != "ok":  # skipped, stopped, done, waiting…: the reason, when the last run left one
-        lines.append(f"**{word}**" + (f": {j['last_error'][:300]}" if j.get("last_error") else ""))
-    if j.get("why"):
-        lines.append(j["why"])
-    meta = [{"label": "schedule", "value": j["schedule_text"][:120]}]
-    if j["last_end"]:
-        last = f"{_hhmm(j['last_end'])}, {j['last_result'] or '-'}"
+    tone = {"ok": "muted", "running": "info", "waiting": "muted", "warn": "warn", "bad": "bad", "muted": "muted",
+            "info": "info"}.get(dot, "muted")
+    parts = []
+    if j["state"] == "running":
+        parts.append(f"since {_hhmm(j['current_start'])}")
+    elif j["last_end"]:
+        last = f"last {_hhmm(j['last_end'])} {j['last_result'] or '-'}"
         if j["last_result"] and j["last_exit"]:
-            last += f" (exit {j['last_exit']})"
+            last += f" ({j['last_exit']})"
         took = _took(j)
         if took and j["last_result"] != "skipped":
-            last += f", took {took}"
-        meta.append({"label": "last run", "value": last[:120]})
+            last += f", {took}"
+        parts.append(last)
     if j["next_run"]:
-        meta.append({"label": "next", "value": f"{_hhmm(j['next_run'])}, {_in(j['next_run'], now)}"})
-    meta.append({"label": "owner", "value": (j["owner"] or "-")[:120]})
-    return {"title": j["job"][:200], "state": dot, "detail": "\n\n".join(lines)[:4000], "meta": meta}
+        parts.append(f"next {_hhmm(j['next_run'])}")
+    parts.append(j["schedule_text"])
+    card = {"label": f"{j['project']} / {j['job']}"[:80], "value": word[:40], "tone": tone, "sub": " · ".join(parts)[:120]}
+    trouble = _trouble(j)
+    if trouble:
+        card["reason"] = trouble[:160]
+    elif word == "skipped" and j.get("last_error"):
+        card["reason"] = j["last_error"][:160]
+    return card
 
 
 def _state_of(j: dict) -> tuple[str, str]:
@@ -386,7 +382,7 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
         _vinea(args, stdin=json.dumps(props))
         out.append(key)
     if kind == "board":
-        _retire_lists(board_id, [k for k in made if k.startswith("jobs-")])
+        _retire_cards(board_id, [k for k in made if k.startswith("job-")])
     return out
 
 
@@ -402,9 +398,9 @@ def _push_flags(opts: dict, ttl_s: int) -> list[str]:
     return flags
 
 
-def _retire_lists(board_id: str, keys: list[str]) -> None:
-    """Remove the per-project lists of projects that are gone: the keys pushed last time are kept beside the feed's
-    state; a removal that fails (already gone) is reported, not fatal."""
+def _retire_cards(board_id: str, keys: list[str]) -> None:
+    """Remove the cards of jobs that are gone (and the per-project lists of 0.6.3): the keys pushed last time are
+    kept beside the feed's state; a removal that fails (already gone) is reported, not fatal."""
     path = state.job_dir(PROJECT, JOB) / "lists.json"
     try:
         before = json.loads(path.read_text()) if path.exists() else []
