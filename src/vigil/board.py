@@ -299,15 +299,19 @@ def _card(j: dict, now: dt.datetime) -> dict:
         lines.append(f"**{word}**: {trouble}")
     elif j["state"] == "running":
         lines.append(f"**running** since {_hhmm(j['current_start'])}")
-    elif word != "ok":
-        lines.append(f"**{word}**")
+    elif word != "ok":  # skipped, stopped, done, waiting…: the reason, when the last run left one
+        lines.append(f"**{word}**" + (f": {j['last_error'][:300]}" if j.get("last_error") else ""))
     if j.get("why"):
         lines.append(j["why"])
     meta = [{"label": "schedule", "value": j["schedule_text"][:120]}]
     if j["last_end"]:
-        last = f"{_hhmm(j['last_end'])}, {_result(j)}"
+        last = f"{_hhmm(j['last_end'])}, {j['last_result'] or '-'}"
+        if j["last_result"] and j["last_exit"]:
+            last += f" (exit {j['last_exit']})"
         took = _took(j)
-        meta.append({"label": "last run", "value": (last + (f", took {took}" if took else ""))[:120]})
+        if took and j["last_result"] != "skipped":
+            last += f", took {took}"
+        meta.append({"label": "last run", "value": last[:120]})
     if j["next_run"]:
         meta.append({"label": "next", "value": f"{_hhmm(j['next_run'])}, {_in(j['next_run'], now)}"})
     meta.append({"label": "owner", "value": (j["owner"] or "-")[:120]})
