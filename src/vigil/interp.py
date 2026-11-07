@@ -47,9 +47,10 @@ def _codesign() -> str:
 
 
 def binary(kind: str) -> Path | None:
-    """The real executable of a copy, when installed."""
+    """The real executable of a copy, when installed: bin/vigil-<kind>, so System Settings, which shows nothing but
+    the file name, says what it is instead of python3.12 (the word from the privacy list, 2026-11-07: "100 pythons with full disk access")."""
     bindir = home() / kind / "bin"
-    for name in ("python3", "python"):
+    for name in (f"vigil-{kind}", "python3", "python"):
         p = bindir / name
         if p.exists():
             return p.resolve()
@@ -86,7 +87,7 @@ def install() -> list[str]:
         if dest.exists():
             shutil.rmtree(dest)
         os.replace(tmp, dest)
-        exe = binary(kind)
+        exe = _rename(dest / "bin", f"vigil-{kind}")
         if not exe:
             raise RuntimeError(f"the copy at {dest} has no bin/python3")
         res = subprocess.run([_codesign(), "-s", "-", "-f", "--identifier", ident, str(exe)],
@@ -95,8 +96,30 @@ def install() -> list[str]:
             raise RuntimeError(f"codesign failed for {exe}: {(res.stderr or res.stdout).strip().splitlines()[-1:]}")
         out.append(f"{kind}: {exe} signed as {ident}")
     out.append("run `vigil apply` in each project (or wait for the tick): the launchers then start these")
-    out.append(f"grant: add {binary('granted')} under {SETTINGS}; it covers the jobs with protected = true, no other")
+    out.append(f"grant: add {binary('granted')} under {SETTINGS} (it shows there as vigil-granted); it covers the jobs with "
+               "protected = true, no other")
     return out
+
+
+def _rename(bindir: Path, name: str) -> Path | None:
+    """The copy's real interpreter becomes bin/<name>; python3 and its versioned name stay as links to it, so the
+    copy is still a whole Python for anything that looks for one."""
+    real = None
+    for cand in ("python3", "python"):
+        p = bindir / cand
+        if p.exists():
+            real = p.resolve()
+            break
+    if real is None or not real.is_file():
+        return None
+    target = bindir / name
+    if real != target:
+        os.replace(real, target)
+        for link in (real, bindir / "python3", bindir / "python"):
+            if link.is_symlink() or link.exists():
+                link.unlink()
+            link.symlink_to(name)
+    return target
 
 
 def remove() -> str:

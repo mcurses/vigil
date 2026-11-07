@@ -249,7 +249,8 @@ vigil python remove       # back to the interpreter vigil runs with, on the next
 ```
 
 Your one step, once per Mac: add the granted copy under System Settings > Privacy & Security > Full Disk Access
-(`vigil python` and `vigil status -v` print its path). The grant then covers exactly the jobs that declared the need,
+(`vigil python` and `vigil status -v` print its path; the list there shows file names only, so the copies are named
+`vigil-granted` and `vigil-plain`, not `python3.12`). The grant then covers exactly the jobs that declared the need,
 survives a reinstall of vigil (the copies live in vigil's state, not in the tool), and never an unattended Claude
 session. A run that macOS refused ("Operation not permitted" in its log) fails with the one line that says what to
 do, in `vigil status`, on the jobs board and in `vigil logs`.

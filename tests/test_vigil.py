@@ -1847,6 +1847,8 @@ class InterpTests(unittest.TestCase):
         self.assertTrue(launchd.launcher_script(script).startswith(f"#!{sys.executable} -I\n"))
         self.assertEqual(main(["python"]), 0)
         lines = interp.install()
+        self.assertEqual([interp.binary(k).name for k in ("plain", "granted")], ["vigil-plain", "vigil-granted"])
+        self.assertEqual((self.tmp / "state" / "python" / "granted" / "bin" / "python3").resolve(), interp.binary("granted"))
         self.assertEqual(interp.identity(interp.binary("plain")), "org.vigil.jobs")
         self.assertEqual(interp.identity(interp.binary("granted")), "org.vigil.jobs.granted")
         self.assertTrue(lines[0].startswith("plain: ") and "signed as org.vigil.jobs" in lines[0], lines)
