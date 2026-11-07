@@ -244,9 +244,11 @@ vigil sync off         # remove the tick; the jobs it applied stay installed
 ```
 
 A pass looks in every folder of `trusted_roots` (the machine's config, see below) for `vigil/jobs.toml` and applies
-it as `vigil apply` would, without the terminal question. The gate is the commit: a job file, or a brief it names,
-that differs from the last commit (changed, staged or untracked) is left alone until it is committed, and a folder
-that is not inside a git repository is never applied. Nothing is forced: a conflict (a launcher edited by hand, a
+it as `vigil apply` would, without the terminal question. The gate is the commit, defined positively: the job file,
+every brief it names and the `.claude/settings.json` of an agent job's folder must be in the last commit and identical
+to it. A file that is not (changed, staged, untracked, or ignored by `.gitignore`, which `git status` would hide), a
+symlink (git does not gate its target), and a folder that is not inside a git repository are left alone, and the
+pass says so. Nothing is forced: a conflict (a launcher edited by hand, a
 job installed from another folder, an agent whose session would work outside its repo) leaves the whole folder
 untouched, and the folder shows in `vigil sync`, in `vigil status` and under "Needs a look" on the boards until a
 person resolves it there with `vigil apply`. A hand-typed `vigil apply` keeps its question on a terminal; the tick is
@@ -295,8 +297,10 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 | `unreadable` | its `spec.json` can't be read by this version (`-v` says why); the other jobs are unaffected |
 
 `vigil status --json` is the one source for anything that shows jobs elsewhere: a board feeder, a sidebar. Its shape
-is `{"schema": 1, "host", "generated_at", "launchctl": "ok" | "unavailable", "jobs": [...]}`, every job row with
-every field (see `_FIELDS` in `src/vigil/status.py`), and the states above are the whole vocabulary.
+is `{"schema": 1, "host", "generated_at", "launchctl": "ok" | "unavailable", "jobs": [...], "sync": {"on", "report"}}`,
+every job row with every field (see `_FIELDS` in `src/vigil/status.py`; `interpreter` names the program macOS sees
+running the job, the one to grant folder or disk access to), and the states above are the whole vocabulary. `sync`
+is the tick: whether it is on, and its last pass (`report`, one entry per consented folder with a job file).
 
 ## Local config
 

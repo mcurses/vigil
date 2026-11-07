@@ -101,9 +101,14 @@ def run_once() -> dict:
             entry.update(state="unloadable", detail=str(e).splitlines()[0][:300])
             continue
         paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
+        for j in project.jobs:  # the folder's own Claude settings shape an agent run (hooks, allow rules): gated too
+            if j.kind == "agent":
+                settings = Path(j.cwd or j.root) / ".claude" / "settings.json"
+                if settings.exists() and settings not in paths:
+                    paths.append(settings)
         dirty = _uncommitted(root, paths)
         if dirty:
-            entry.update(state="uncommitted", detail="differs from the last commit: " + ", ".join(dirty)[:300])
+            entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
             continue
         plan = applymod.plan(project)
         conflicts = [c for c in plan.changes if c.action == "conflict"]
@@ -145,15 +150,29 @@ def _in_repository(root: Path) -> bool:
 
 
 def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
-    """The given files that differ from HEAD (changed, staged, or not tracked at all), by name."""
-    rel = [str(p.relative_to(root)) if p.is_relative_to(root) else str(p) for p in paths]
-    try:
-        res = _git(root, "status", "--porcelain", "--untracked-files=all", "--", *rel)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        return [f"git status failed: {e}"]
-    if res.returncode != 0:
-        return [f"git status failed: {(res.stderr or '').strip().splitlines()[-1] if res.stderr else res.returncode}"]
-    return [line[3:] for line in res.stdout.splitlines() if line]
+    """The given files that are not exactly what HEAD holds, by name with the reason. Committed is defined
+    positively: the file is in HEAD and identical to it. A file HEAD does not have (untracked, or ignored by
+    .gitignore, which `git status` would not show) is uncommitted; so is a symlink, whose target git does not gate."""
+    out = []
+    for p in paths:
+        rel = str(p.relative_to(root)) if p.is_relative_to(root) else None
+        if rel is None:
+            out.append(f"{p}: outside the folder")
+            continue
+        if p.is_symlink():
+            out.append(f"{rel}: a symlink; the committed file must be the file itself")
+            continue
+        try:
+            in_head = _git(root, "cat-file", "-e", f"HEAD:{rel}").returncode == 0
+            same = in_head and _git(root, "diff", "--quiet", "HEAD", "--", rel).returncode == 0
+        except (OSError, subprocess.TimeoutExpired) as e:
+            out.append(f"{rel}: git failed: {e}")
+            continue
+        if not in_head:
+            out.append(f"{rel}: not in the last commit")
+        elif not same:
+            out.append(f"{rel}: differs from the last commit")
+    return out
 
 
 def lines(report: dict | None, spec: dict | None) -> list[str]:

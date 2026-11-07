@@ -147,7 +147,7 @@ _FIELDS = (
     "last_work_s", "last_turns", "brief_changed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
-    "done_at", "error",
+    "done_at", "error", "interpreter",
 )
 
 

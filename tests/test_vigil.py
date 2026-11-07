@@ -1598,8 +1598,29 @@ class SyncTests(unittest.TestCase):
         (self.proj / "vigil" / "jobs.toml").write_text(self.JOB)
         rep = sync.run_once()
         self.assertEqual([(f["state"], f["done"]) for f in rep["folders"]], [("uncommitted", [])])
-        self.assertIn("vigil/jobs.toml", rep["folders"][0]["detail"])
+        self.assertIn("vigil/jobs.toml: not in the last commit", rep["folders"][0]["detail"])
         self.assertIsNone(state.read_spec("demo", "tick"))
+        # an ignored job file is not committed either, whatever git status shows (critic 2026-11-07, finding 1)
+        (self.proj / ".gitignore").write_text("vigil/\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore")
+        self.assertEqual(subprocess.run(["git", "-C", str(self.proj), "status", "--porcelain"], capture_output=True,
+                                        text=True).stdout, "")
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "uncommitted")
+        self.assertIsNone(state.read_spec("demo", "tick"))
+        (self.proj / ".gitignore").unlink()
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "unignore")
+        # a committed symlink would let the target change behind the commit: not applied
+        (self.proj / "vigil" / "jobs.toml").unlink()
+        (self.tmp / "elsewhere.toml").write_text(self.JOB)
+        (self.proj / "vigil" / "jobs.toml").symlink_to(self.tmp / "elsewhere.toml")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "link")
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["state"], "uncommitted")
+        self.assertIn("a symlink", rep["folders"][0]["detail"])
+        (self.proj / "vigil" / "jobs.toml").unlink()
         # committed: applied, with no terminal question, and marked as the tick's
         self.commit(self.JOB)
         rep = sync.run_once()
@@ -1621,6 +1642,28 @@ class SyncTests(unittest.TestCase):
                                                 "detail": f"conflict: {rep['folders'][0]['detail']}"[:160]}])
         applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml"), force=True))  # a person resolves it
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+        # the folder's own Claude settings shape an agent run: uncommitted, they hold the folder (finding 2)
+        agent = self.JOB + textwrap.dedent("""\
+            [job.critic]
+            kind = "agent"
+            host = "any"
+            brief = "brief.md"
+            permission = "acceptEdits"
+            every = "1h"
+            owner = "role:dev"
+            why = "w"
+        """)
+        (self.proj / "brief.md").write_text("read the code\n")
+        self.git("add", "-A")
+        self.commit(agent)
+        (self.proj / ".claude").mkdir()
+        (self.proj / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(rm:*)"]}}')
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["state"], "uncommitted")
+        self.assertIn(".claude/settings.json: not in the last commit", rep["folders"][0]["detail"])
+        self.assertIsNone(state.read_spec("demo", "critic"))
+        (self.proj / ".claude" / "settings.json").unlink()
+        (self.proj / ".claude").rmdir()
         # a file that does not load is reported, not applied
         self.commit(self.JOB + "[job.bad]\nrun = 3\n")
         rep = sync.run_once()
