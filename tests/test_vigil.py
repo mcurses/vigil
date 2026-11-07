@@ -1665,6 +1665,23 @@ class SyncTests(unittest.TestCase):
         self.assertIsNone(state.read_spec("demo", "critic"))
         (self.proj / ".claude" / "settings.json").unlink()
         (self.proj / ".claude").rmdir()
+        # an agent job working in another repository: that folder's settings are gated against that repository
+        other_repo = self.tmp / "other"
+        (other_repo / ".claude").mkdir(parents=True)
+        subprocess.run(["git", "-C", str(other_repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(other_repo), "config", "user.email", "t@example.invalid"], check=True)
+        subprocess.run(["git", "-C", str(other_repo), "config", "user.name", "t"], check=True)
+        (other_repo / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
+        self.commit(agent.replace('brief = "brief.md"', f'brief = "brief.md"\ncwd = "{other_repo}"'))
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["state"], "uncommitted")
+        self.assertIn(f"{other_repo / '.claude' / 'settings.json'}: not in the last commit", rep["folders"][0]["detail"])
+        subprocess.run(["git", "-C", str(other_repo), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(other_repo), "commit", "-q", "-m", "settings"], check=True)
+        rep = sync.run_once()
+        self.assertEqual(rep["folders"][0]["state"], "conflict")  # committed there: the gate passes; apply's own
+        self.assertIn("outside the repo", rep["folders"][0]["detail"])  # cwd-outside-root check speaks (--force once)
+        self.commit(agent)
         # a file that does not load is reported, not applied
         self.commit(self.JOB + "[job.bad]\nrun = 3\n")
         rep = sync.run_once()
@@ -1835,6 +1852,8 @@ class InterpTests(unittest.TestCase):
         self.assertTrue(job.protected and job.to_spec()["protected"])
         self.assertIn("PROTECTED DATA (runs on vigil's granted interpreter)", applymod.spec_summary(job.to_spec()))
         self.assertIn("protected", applymod.changed_keys(dict(job.to_spec(), protected=False), job.to_spec()))
+        older = {k: v for k, v in job.to_spec().items() if k != "protected"}  # installed before 0.6.6: no key
+        self.assertEqual(applymod.changed_keys(older, dict(job.to_spec(), protected=False)), [])
         (self.tmp / "b.md").write_text("x\n")
         f.write_text('project = "demo"\n[job.c]\nkind = "agent"\nhost = "any"\nbrief = "b.md"\npermission = "acceptEdits"\n'
                      'every = "1h"\nowner = "role:dev"\nwhy = "w"\nprotected = true\n')

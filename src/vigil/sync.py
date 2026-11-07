@@ -150,29 +150,44 @@ def _in_repository(root: Path) -> bool:
 
 
 def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
-    """The given files that are not exactly what HEAD holds, by name with the reason. Committed is defined
-    positively: the file is in HEAD and identical to it. A file HEAD does not have (untracked, or ignored by
-    .gitignore, which `git status` would not show) is uncommitted; so is a symlink, whose target git does not gate."""
+    """The given files that are not exactly what their repository's HEAD holds, by name with the reason. Committed is
+    defined positively: the file is in HEAD and identical to it. A file HEAD does not have (untracked, or ignored by
+    .gitignore, which `git status` would not show) is uncommitted; so is a symlink, whose target git does not gate.
+    A file outside the job file's repository (an agent job's settings in the folder it works in) is checked against
+    the repository it lives in; outside any repository it is uncommitted."""
     out = []
     for p in paths:
-        rel = str(p.relative_to(root)) if p.is_relative_to(root) else None
-        if rel is None:
-            out.append(f"{p}: outside the folder")
-            continue
         if p.is_symlink():
-            out.append(f"{rel}: a symlink; the committed file must be the file itself")
+            out.append(f"{_name(p, root)}: a symlink; the committed file must be the file itself")
             continue
+        repo = root if p.is_relative_to(root) else _repository_of(p.parent)
+        if repo is None:
+            out.append(f"{p}: outside any git repository, so nothing counts as committed")
+            continue
+        rel = str(p.relative_to(repo))
         try:
-            in_head = _git(root, "cat-file", "-e", f"HEAD:{rel}").returncode == 0
-            same = in_head and _git(root, "diff", "--quiet", "HEAD", "--", rel).returncode == 0
+            in_head = _git(repo, "cat-file", "-e", f"HEAD:{rel}").returncode == 0
+            same = in_head and _git(repo, "diff", "--quiet", "HEAD", "--", rel).returncode == 0
         except (OSError, subprocess.TimeoutExpired) as e:
-            out.append(f"{rel}: git failed: {e}")
+            out.append(f"{_name(p, root)}: git failed: {e}")
             continue
         if not in_head:
-            out.append(f"{rel}: not in the last commit")
+            out.append(f"{_name(p, root)}: not in the last commit")
         elif not same:
-            out.append(f"{rel}: differs from the last commit")
+            out.append(f"{_name(p, root)}: differs from the last commit")
     return out
+
+
+def _repository_of(folder: Path) -> Path | None:
+    try:
+        res = _git(folder, "rev-parse", "--show-toplevel")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return Path(res.stdout.strip()).resolve() if res.returncode == 0 and res.stdout.strip() else None
+
+
+def _name(p: Path, root: Path) -> str:
+    return str(p.relative_to(root)) if p.is_relative_to(root) else str(p)
 
 
 def lines(report: dict | None, spec: dict | None) -> list[str]:

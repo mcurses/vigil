@@ -41,6 +41,7 @@ def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
     out = {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by")}
+    out["protected"] = bool(out.get("protected"))  # a spec from before 0.6.6 has no key: not a change
     if isinstance(out.get("agent"), dict):  # a spec installed before the cleanup still carries the retired keys
         out["agent"] = {k: v for k, v in out["agent"].items() if k not in _GONE_AGENT_KEYS}
     return out
