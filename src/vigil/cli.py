@@ -199,6 +199,11 @@ def cmd_status(args) -> int:
                 print(f"  from {j['file']}")
             elif j.get("root"):
                 print(f"  installed by a vigil command, not from a job file (state in {j['root']})")
+            if j.get("interpreter"):
+                ip = j["interpreter"]
+                via = f" (launched as {ip['path']})" if ip["real"] != ip["path"] else ""
+                print(f"  runs as {ip['real']}{via}: macOS grants folder and disk access per program, so allow this one "
+                      "in System Settings > Privacy & Security when the job needs Desktop, Documents, Downloads or Full Disk Access")
             if j.get("error"):
                 print(f"  {j['error']}")
             if j.get("last_error") and j.get("last_result") != "ok":

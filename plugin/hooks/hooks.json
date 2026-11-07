@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo 'vigil runs this Mac'\"'\"'s background jobs: anything scheduled or always-on (a listener, a watcher, a daily run, an agent session on a timer) is an entry in the repo'\"'\"'s vigil/jobs.toml plus `vigil apply`, never a hand-written launchd plist, cron line or nohup loop. The vigil skill says how.'",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

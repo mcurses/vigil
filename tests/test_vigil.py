@@ -1661,6 +1661,9 @@ class SyncTests(unittest.TestCase):
                          [("unchanged", "this-mac", "sync")])
         data = statusmod.collect()
         self.assertTrue(data["sync"]["on"])
+        tick = next(j for j in data["jobs"] if j["job"] == "tick")
+        self.assertEqual(tick["interpreter"]["path"], sys.executable)  # what macOS grants folder access to
+        self.assertEqual(tick["interpreter"]["real"], os.path.realpath(sys.executable))
         self.assertEqual([f["state"] for f in data["sync"]["report"]["folders"]], ["unchanged", "not a repository"])
         from vigil import board
         items = board.attention_items(data["jobs"], data["sync"])

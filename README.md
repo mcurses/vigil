@@ -25,6 +25,14 @@ Python 3.11 or newer; no dependencies outside the standard library. launchd runs
 checkout, so a `git pull` changes no job until you reinstall; `vigil --version` says when the checkout you stand in
 is not what runs. To try the checkout itself, `uv run vigil …` there (or `PYTHONPATH=src python3 -m vigil …`).
 
+The repo is also a Claude Code plugin: one line at session start saying that this Mac's background jobs go through
+vigil, and a skill (`plugin/skills/vigil/SKILL.md`) on how to give it one instead of writing a launchd plist, a cron
+line or a nohup loop by hand. No MCP server, no token, no state. Once per machine:
+
+```sh
+claude plugin marketplace add ~/code/vigil && claude plugin install vigil@vigil
+```
+
 ## The job file
 
 `vigil init` writes an annotated `vigil/jobs.toml` to start from: every field on a commented line, nothing active

@@ -1,0 +1,72 @@
+---
+name: vigil
+description: Give this Mac a background job through vigil instead of writing it by hand. Use whenever something must run on a schedule or stay running after the session ends - a daemon, listener, watcher, bridge, sync, daily or weekly run, a Claude session on a timer - or when the words launchd, plist, LaunchAgent, cron, crontab, nohup, "keep running", "always on", "every N minutes" or "in the background" come up. Also for seeing what runs (vigil status), why a job failed, or what it cost.
+---
+
+# Background jobs on this Mac go through vigil
+
+vigil is the one place this Mac's background work is declared, installed and watched. It renders launchd agents
+from a job file in the repo, keeps every run's record and log, shows what is late or failing, and sums what agent
+runs cost. A plist, a crontab line or a `nohup … &` written by hand is invisible to it and to the person who owns
+the machine: do not write one. `vigil --help` and the README (the vigil repo) are the reference; this page is the
+short form.
+
+## Give it a job
+
+1. In the repo that owns the work: `vigil init` writes an annotated `vigil/jobs.toml` once. Add an entry:
+
+   ```toml
+   project = "myrepo"
+
+   [job.listener]                      # always on: launchd restarts it when it exits
+   kind = "script"
+   run = ["uv", "run", "python", "-m", "myrepo.listen"]
+   keepalive = true
+   host = "mac"
+   owner = "role:maintainer"           # who answers for it (an AXOS role, or human:<name>)
+   why = "takes the app's events while nobody is at the keyboard"
+
+   [job.nightly]                       # on a schedule
+   kind = "script"
+   run = ["uv", "run", "python", "-m", "myrepo.rebuild"]
+   at = "02:30"                        # or every = "10m", or calendar = "Mon 09:00"
+   host = "mac"
+   owner = "role:maintainer"
+   why = "the index is fresh every morning"
+
+   [job.critic]                        # a Claude session on a timer
+   kind = "agent"
+   brief = "docs/critic.md"            # a file in the repo: the session's instructions
+   calendar = "Mon 09:00"
+   model = "opus"
+   permission = "acceptEdits"          # auto or bypassPermissions need the folder in trusted_roots
+   max_usage = 90                      # skip when the profile's 7-day window is above this
+   host = "mac"
+   owner = "role:maintainer"
+   why = "a weekly read of the code against its docs"
+   ```
+
+   `kind`, `host`, `owner` and `why` are required: a job without a reason and an owner is refused.
+
+2. `vigil diff` shows what apply would do; `vigil apply` installs it. Apply prints the plan first and, on a
+   terminal, asks before loading a job that would run new code. Installing a job is persistence on the person's
+   machine: when you are a session acting for someone, say what you are about to install and why, and let them
+   type apply or say yes.
+
+3. Commit the job file. In a folder listed in `trusted_roots` (the machine's config) the tick, `vigil sync`, applies
+   the committed file by itself within five minutes; elsewhere someone types apply.
+
+## See what runs
+
+- `vigil status` (`-v` for the why, the last error, the agent session, the interpreter macOS grants access to).
+- `vigil run <project>/<job>` runs one by hand now; `vigil logs <project>/<job>` shows the last run's output.
+- `vigil cost` sums tokens and the weekly allowance the agent runs used; `vigil board` shows the jobs board in vinea.
+- `vigil stop <project>/<job>` stops a running one; `vigil apply` after removing the entry uninstalls it.
+
+## What not to do
+
+- No `launchctl load`, no plist under `~/Library/LaunchAgents`, no crontab, no `nohup` loop, no `while true; do
+  …; sleep` in a terminal that must survive the session. All of it is a job entry.
+- No secrets in the job file: it is in the repo. A job reads its token from the tool's own config, as the tool
+  does when a person runs it.
+- No job without an owner who will see it fail.

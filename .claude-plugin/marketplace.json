@@ -1,0 +1,7 @@
+{
+  "name": "vigil",
+  "owner": { "name": "Max Studanski" },
+  "plugins": [
+    { "name": "vigil", "source": "./plugin", "description": "Tells every Claude Code session that vigil runs this Mac's background jobs, and how to give it one." }
+  ]
+}

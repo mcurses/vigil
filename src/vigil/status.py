@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import os
 from pathlib import Path
 
 from vigil import launchd, state
@@ -29,10 +30,29 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
     if spec.get("unreadable"):
         return _blank(project, job, "unreadable", error=spec["unreadable"])
     try:
-        return _job_status(spec, loaded, now)
+        row = _job_status(spec, loaded, now)
+        row["interpreter"] = interpreter(project, job)
+        return row
     except (KeyError, TypeError, ValueError) as e:
         return _blank(project, job, "unreadable", label=spec.get("label"), kind=spec.get("kind"),
                       error=f"spec.json: {type(e).__name__}: {e}")
+
+
+def interpreter(project: str, job: str) -> dict | None:
+    """The program macOS sees running the job: the launcher's interpreter (its shebang), and what that resolves to.
+    Folder and disk access (TCC) is granted per program, so this is the one to allow when a job needs it."""
+    try:
+        first = launchd.launcher_path(project, job).read_text().splitlines()[0]
+    except (OSError, IndexError):
+        return None
+    if not first.startswith("#!"):
+        return None
+    path = first[2:].split()[0]
+    try:
+        real = os.path.realpath(path)
+    except OSError:
+        real = path
+    return {"path": path, "real": real}
 
 
 def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetime) -> dict:
