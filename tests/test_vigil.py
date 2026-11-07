@@ -1391,7 +1391,9 @@ class BoardTests(unittest.TestCase):
         self.assertEqual([r["job"] for r in rows], ["j", "board-feed"])
         self.assertEqual(rows[0]["state"], {"state": "bad", "text": "failing"})
         self.assertEqual(rows[0]["_tone"], "bad")
-        self.assertEqual(flags["jobs"], ["--type", "Table", "--details"])  # the table: the fallback view, folded
+        self.assertEqual(flags["jobs"][2:10], ["--title", "All jobs as a table", "--section", "jobs", "--size", "full",
+                                               "--order", "1000"])  # the table: the fallback view, folded
+        self.assertIn("--details", flags["jobs"])
         card = by_key["jobs-demo"]["items"][0]
         self.assertEqual((card["title"], card["state"]), ("j", "bad"))
         self.assertTrue(card["detail"].startswith("**failing**: last run failed (exit 1)"), card["detail"])

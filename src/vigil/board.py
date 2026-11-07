@@ -267,7 +267,9 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     made: dict[str, tuple] = {"summary": ("Summary", summary), "attention": ("Status", attention)}
     made.update(project_lists(jobs, now))
     # the table stays as the fallback view, folded at the bottom of the Jobs tab (the reader's word, 2026-11-07)
-    made["jobs"] = ("Table", table, {"details": True})
+    made["jobs"] = ("Table", table, {"title": "All jobs as a table", "section": "jobs", "size": "full", "order": 1000,
+                                     "details": True,
+                                     "why": "the fallback view: every job in one table, when the cards above are not enough"})
     made.update({"runs": ("Chart", chart), "tokens": ("Metric", tokens), "usage": ("Metric", usage)})
     return made
 
