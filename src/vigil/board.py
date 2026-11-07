@@ -265,6 +265,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         usage = {"label": "weekly allowance used by jobs", "value": "-", "sub": "no usage readings from agent runs yet",
                  "tone": "muted"}
     made: dict[str, tuple] = {"summary": ("Summary", summary), "attention": ("Status", attention)}
+    made["week"] = week_card(jobs, runs, now)  # the week grid above the cards (the reader's word, 2026-11-07)
     made.update(job_cards(jobs, now))
     # the table stays as the fallback view, folded at the bottom of the Jobs tab (the reader's word, 2026-11-07)
     made["jobs"] = ("Table", table, {"title": "All jobs as a table", "section": "jobs", "size": "full", "order": 1000,
@@ -345,6 +346,71 @@ def _trouble(j: dict) -> str | None:
             "down": "keepalive job is not running",
             "unloaded": "spec installed, launchd does not have it: run vigil apply",
             "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
+
+
+FREQUENT_S = 6 * 3600  # a job that runs more often than this is one all-day line on the week, not a block per run
+BLOCK_MIN_S = 15 * 60  # the shortest block the week draws: a one-second run is still a thing that happened
+
+
+def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime) -> tuple:
+    """The Jobs tab's "This week": this Mac's scheduled runs as a calendar week, Monday to Sunday (the reader's word,
+    2026-11-07). Runs that happened are drawn as they were (ok, failed, skipped), the run in progress to now, runs
+    still to come at their scheduled time with the job's last duration; a job that runs more often than every six
+    hours, and one that is always on, is an all-day line, because a grid of two thousand five-minute blocks says
+    nothing. A job that is unloaded or done keeps its past runs and gets no future ones."""
+    monday = now.date() - dt.timedelta(days=now.weekday())
+    week_start = dt.datetime.combine(monday, dt.time(0, 0), tzinfo=now.tzinfo)
+    week_end = week_start + dt.timedelta(days=7)
+    all_day, timed = [], []
+    summarized: set[tuple[str, str]] = set()
+    for j in jobs:
+        if j["state"] in ("unreadable",) or not j.get("schedule"):
+            continue
+        key = (j["project"], j["job"])
+        name = f"{j['project']}/{j['job']}"[:120]
+        sched = Schedule.from_dict(j["schedule"])
+        bad = j["state"] in ("failing", "down")
+        if sched.keepalive or (sched.every is not None and sched.every < FREQUENT_S):
+            summarized.add(key)
+            tag = "always on" if sched.keepalive else sched.describe()
+            all_day.append({"title": name, "start": monday.isoformat(), "end": (monday + dt.timedelta(days=6)).isoformat(),
+                            "tag": tag[:30], "tone": "bad" if bad else "muted"})
+            continue
+        if j["state"] == "running" and j.get("current_start"):
+            timed.append({"title": name, "start": j["current_start"], "end": state.iso(now), "tone": "info", "tag": "running"})
+        if not j.get("next_run"):
+            continue  # unloaded, done, or never applied: nothing to come
+        last_start, applied = state.parse_iso(j.get("last_start")), state.parse_iso(j.get("applied_at")) or now
+        expect = max(float(j.get("last_duration_s") or 0), BLOCK_MIN_S)
+        cursor, fires = now, 0
+        while fires < 50:
+            t = sched.next_run(cursor, last_start, applied)
+            if t is None or t >= week_end:
+                break
+            timed.append({"title": name, "start": state.iso(t), "end": state.iso(t + dt.timedelta(seconds=expect)),
+                          "tag": (j.get("kind") or "")[:30]})
+            cursor, fires = t, fires + 1
+    for r in runs:
+        start = state.parse_iso(r.get("start"))
+        if not start or start < week_start or (r["project"], r["job"]) in summarized:
+            continue
+        end = state.parse_iso(r.get("end")) or start + dt.timedelta(seconds=float(r.get("duration_s") or 0))
+        end = max(end, start + dt.timedelta(seconds=BLOCK_MIN_S))
+        res = r.get("result") or "?"
+        tone = {"ok": "ok", "failed": "bad", "timeout": "bad", "skipped": "muted", "stopped": "warn"}.get(res, "warn")
+        timed.append({"title": f"{r['project']}/{r['job']}"[:120], "start": state.iso(start), "end": state.iso(end),
+                      "tone": tone, "tag": (res + (f" ({r['exit']})" if res == "failed" and r.get("exit") else ""))[:30]})
+    # vinea takes 200 entries: the lines on top and what is still to come are the plan and stay; of the runs that
+    # happened, the oldest go first when the week is full (a critic run by hand ten times is ten blocks)
+    coming = [e for e in timed if "tone" not in e]
+    past = sorted((e for e in timed if "tone" in e), key=lambda e: e["start"], reverse=True)
+    entries = (all_day + coming + past)[:200]
+    entries.sort(key=lambda e: e["start"])
+    props = {"start": monday.isoformat(), "entries": entries}
+    opts = {"title": "This week", "section": "jobs", "size": "full", "order": 0,
+            "why": "when each job ran and runs this week: past runs as they ended (failed red, skipped grey), runs to "
+                   "come at their time; always-on and frequent jobs as one line on top"}
+    return "Week", props, opts
 
 
 def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:

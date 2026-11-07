@@ -1543,6 +1543,56 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         self.assertEqual(w["jobs"][1]["rows"], [])
         self.assertEqual([k for k in w if k.startswith("job-")], [])  # no job, no card
 
+    def test_week_card(self):
+        """The week grid: a calendar job's runs to come at their time, a run that happened as it ended, a frequent
+        job and a keepalive as all-day lines, an unloaded job with no future."""
+        from vigil import board
+        now = dt.datetime(2026, 11, 4, 12, 0, tzinfo=dt.timezone(dt.timedelta(hours=1)))  # a Wednesday
+        base = {"state": "ok", "last_start": None, "applied_at": "2026-11-01T00:00:00+01:00", "last_duration_s": 120,
+                "current_start": None, "kind": "script"}
+        jobs = [
+            {**base, "project": "p", "job": "daily", "schedule": {"calendar": [{"Hour": 9, "Minute": 0}]},
+             "next_run": "2026-11-05T09:00:00+01:00"},
+            {**base, "project": "p", "job": "feed", "schedule": {"every_s": 300}, "next_run": "2026-11-04T12:05:00+01:00"},
+            {**base, "project": "p", "job": "server", "schedule": {"keepalive": True}, "next_run": None, "state": "down"},
+            {**base, "project": "p", "job": "gone", "schedule": {"calendar": [{"Hour": 9, "Minute": 0}]},
+             "next_run": None, "state": "unloaded"},
+        ]
+        runs = [
+            {"project": "p", "job": "daily", "start": "2026-11-03T09:00:00+01:00", "end": "2026-11-03T09:00:30+01:00",
+             "result": "failed", "exit": 2},
+            {"project": "p", "job": "feed", "start": "2026-11-03T10:00:00+01:00", "end": "2026-11-03T10:00:01+01:00", "result": "ok"},
+            {"project": "p", "job": "daily", "start": "2026-10-27T09:00:00+01:00", "end": "2026-10-27T09:01:00+01:00", "result": "ok"},
+        ]
+        component, props, opts = board.week_card(jobs, runs, now)
+        self.assertEqual(component, "Week")
+        self.assertEqual(props["start"], "2026-11-02")
+        self.assertEqual(opts["section"], "jobs")
+        self.assertEqual(opts["size"], "full")
+        by = {}
+        for e in props["entries"]:
+            by.setdefault(e["title"], []).append(e)
+        # all-day lines: the keepalive (down, so bad) and the five-minute job; their runs are not drawn
+        self.assertEqual(by["p/server"], [{"title": "p/server", "start": "2026-11-02", "end": "2026-11-08", "tag": "always on", "tone": "bad"}])
+        self.assertEqual(by["p/feed"][0]["tag"], "every 5m")
+        self.assertEqual(len(by["p/feed"]), 1)
+        # the daily job: Thursday to Sunday to come (the week ends Sunday), Tuesday's failed run as it was, last week's not
+        daily = by["p/daily"]
+        coming = [e for e in daily if "tone" not in e]
+        self.assertEqual([e["start"] for e in coming], [f"2026-11-0{d}T09:00:00+01:00" for d in (5, 6, 7, 8)])
+        self.assertEqual(coming[0]["end"], "2026-11-05T09:15:00+01:00")  # the last duration, at least fifteen minutes
+        self.assertEqual(daily[0]["start"], "2026-11-03T09:00:00+01:00")  # entries in time order
+        failed = [e for e in daily if e.get("tone") == "bad"]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["start"], "2026-11-03T09:00:00+01:00")
+        self.assertEqual(failed[0]["tag"], "failed (2)")
+        self.assertEqual(failed[0]["end"], "2026-11-03T09:15:00+01:00")
+        self.assertNotIn("p/gone", by)
+        # the feed carries it with its place
+        w = board.widgets({"host": "mac", "jobs": []}, [], now)
+        self.assertEqual(w["week"][0], "Week")
+        self.assertEqual(w["week"][1]["entries"], [])
+
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
 class SyncTests(unittest.TestCase):
