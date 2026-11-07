@@ -1544,50 +1544,80 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         self.assertEqual([k for k in w if k.startswith("job-")], [])  # no job, no card
 
     def test_week_card(self):
-        """The week grid: a calendar job's runs to come at their time, a run that happened as it ended, a frequent
-        job and a keepalive as all-day lines, an unloaded job with no future."""
+        """The week grid: a calendar job's runs to come at their time, a run that happened as long as it took, a
+        frequent job and a keepalive as lines on top with the week's counts (their ok runs not drawn, their failures
+        drawn), a job that ran seven times on one day as a line too, an unloaded job with no future, and the plan
+        and the exceptions kept ahead of ok runs when vinea's 200 are full."""
         from vigil import board
         now = dt.datetime(2026, 11, 4, 12, 0, tzinfo=dt.timezone(dt.timedelta(hours=1)))  # a Wednesday
         base = {"state": "ok", "last_start": None, "applied_at": "2026-11-01T00:00:00+01:00", "last_duration_s": 120,
-                "current_start": None, "kind": "script"}
+                "current_start": None, "last_end": None, "kind": "script"}
         jobs = [
             {**base, "project": "p", "job": "daily", "schedule": {"calendar": [{"Hour": 9, "Minute": 0}]},
              "next_run": "2026-11-05T09:00:00+01:00"},
             {**base, "project": "p", "job": "feed", "schedule": {"every_s": 300}, "next_run": "2026-11-04T12:05:00+01:00"},
-            {**base, "project": "p", "job": "server", "schedule": {"keepalive": True}, "next_run": None, "state": "down"},
+            {**base, "project": "p", "job": "server", "schedule": {"keepalive": True}, "next_run": None, "state": "down",
+             "last_end": "2026-11-03T14:03:00+01:00"},
             {**base, "project": "p", "job": "gone", "schedule": {"calendar": [{"Hour": 9, "Minute": 0}]},
              "next_run": None, "state": "unloaded"},
+            {**base, "project": "p", "job": "critic", "schedule": {"calendar": [{"Hour": 11, "Minute": 0}]},
+             "next_run": "2026-11-05T11:00:00+01:00"},
         ]
         runs = [
             {"project": "p", "job": "daily", "start": "2026-11-03T09:00:00+01:00", "end": "2026-11-03T09:00:30+01:00",
              "result": "failed", "exit": 2},
+            {"project": "p", "job": "daily", "start": "2026-11-02T09:00:00+01:00", "end": "2026-11-02T10:00:00+01:00",
+             "result": "ok", "trigger": "manual"},
             {"project": "p", "job": "feed", "start": "2026-11-03T10:00:00+01:00", "end": "2026-11-03T10:00:01+01:00", "result": "ok"},
+            {"project": "p", "job": "feed", "start": "2026-11-03T10:05:00+01:00", "end": "2026-11-03T10:05:01+01:00", "result": "failed", "exit": 1},
             {"project": "p", "job": "daily", "start": "2026-10-27T09:00:00+01:00", "end": "2026-10-27T09:01:00+01:00", "result": "ok"},
+            # a job renamed since: seven runs on Tuesday under the old name
+            *[{"project": "old", "job": "feed", "start": f"2026-11-03T1{i}:00:00+01:00", "end": f"2026-11-03T1{i}:00:05+01:00",
+               "result": "ok"} for i in range(7)],
+            # the critic, run by hand seven times on Tuesday: a line, and its timeout drawn
+            *[{"project": "p", "job": "critic", "start": f"2026-11-03T0{i}:00:00+01:00", "end": f"2026-11-03T0{i}:30:00+01:00",
+               "result": "ok", "trigger": "manual"} for i in range(1, 8)],
+            {"project": "p", "job": "critic", "start": "2026-11-03T08:00:00+01:00", "end": "2026-11-03T10:00:00+01:00", "result": "timeout"},
         ]
         component, props, opts = board.week_card(jobs, runs, now)
         self.assertEqual(component, "Week")
         self.assertEqual(props["start"], "2026-11-02")
         self.assertEqual(opts["section"], "jobs")
         self.assertEqual(opts["size"], "full")
+        lines = {e["title"]: e for e in props["entries"] if "T" not in e["start"]}
+        self.assertEqual(lines["p/server · down since Tue 14:03"],
+                         {"title": "p/server · down since Tue 14:03", "start": "2026-11-02", "end": "2026-11-08", "tag": "always on", "tone": "bad"})
+        self.assertEqual(lines["p/feed · 1 ok, 1 failed"]["tag"], "every 5m")
+        self.assertEqual(lines["old/feed · 7 ok"]["tag"], "no job now")
+        self.assertEqual(lines["p/critic · 7 ok, 1 timeout"]["tag"], "11:00")
+        self.assertEqual(len(lines), 4)
+        blocks = [e for e in props["entries"] if "T" in e["start"]]
         by = {}
-        for e in props["entries"]:
+        for e in blocks:
             by.setdefault(e["title"], []).append(e)
-        # all-day lines: the keepalive (down, so bad) and the five-minute job; their runs are not drawn
-        self.assertEqual(by["p/server"], [{"title": "p/server", "start": "2026-11-02", "end": "2026-11-08", "tag": "always on", "tone": "bad"}])
-        self.assertEqual(by["p/feed"][0]["tag"], "every 5m")
-        self.assertEqual(len(by["p/feed"]), 1)
-        # the daily job: Thursday to Sunday to come (the week ends Sunday), Tuesday's failed run as it was, last week's not
+        self.assertNotIn("old/feed", by)  # its ok runs are its line
+        self.assertEqual([(e["start"][11:16], e["tag"]) for e in by["p/feed"]], [("10:05", "failed (1)")])  # the exception, drawn
+        self.assertEqual([(e["start"][11:16], e["tag"], e["end"][11:16]) for e in by["p/critic"]], [("08:00", "timeout", "10:00")])
+        self.assertNotIn("p/critic", [e["title"] for e in blocks if "tone" not in e])  # a frequent job's plan is its line
+        # the daily job: Thursday to Sunday to come, Tuesday's failed run and Monday's run by hand as they were
         daily = by["p/daily"]
         coming = [e for e in daily if "tone" not in e]
         self.assertEqual([e["start"] for e in coming], [f"2026-11-0{d}T09:00:00+01:00" for d in (5, 6, 7, 8)])
-        self.assertEqual(coming[0]["end"], "2026-11-05T09:15:00+01:00")  # the last duration, at least fifteen minutes
-        self.assertEqual(daily[0]["start"], "2026-11-03T09:00:00+01:00")  # entries in time order
-        failed = [e for e in daily if e.get("tone") == "bad"]
-        self.assertEqual(len(failed), 1)
-        self.assertEqual(failed[0]["start"], "2026-11-03T09:00:00+01:00")
-        self.assertEqual(failed[0]["tag"], "failed (2)")
-        self.assertEqual(failed[0]["end"], "2026-11-03T09:15:00+01:00")
+        self.assertEqual(coming[0]["end"], "2026-11-05T09:10:00+01:00")  # the last duration, at least ten minutes
+        self.assertEqual([(e["start"][:16], e["end"][11:16], e["tone"], e["tag"]) for e in daily if "tone" in e],
+                         [("2026-11-02T09:00", "10:00", "ok", "ok, by hand"), ("2026-11-03T09:00", "09:10", "bad", "failed (2)")])
         self.assertNotIn("p/gone", by)
+        self.assertEqual(blocks, sorted(blocks, key=lambda e: e["start"]))  # in time order
+        # 300 ok runs of sixty other jobs on Monday: the lines, the plan and the failures stay, the oldest ok runs fall off
+        many = runs + [{"project": "q", "job": f"j{k % 60}", "start": f"2026-11-02T{k * 4 // 60:02d}:{k * 4 % 60:02d}:00+01:00",
+                        "result": "ok"} for k in range(300)]
+        _, props2, _ = board.week_card(jobs, many, now)
+        self.assertEqual(len(props2["entries"]), 200)
+        self.assertEqual(sum(1 for e in props2["entries"] if "T" not in e["start"]), 4)
+        self.assertEqual(sum(1 for e in props2["entries"] if e["title"] == "p/daily" and "tone" not in e), 4)
+        self.assertEqual(sorted(e["tag"] for e in props2["entries"] if e.get("tone") == "bad" and "T" in e["start"]), ["failed (1)", "failed (2)", "timeout"])
+        self.assertEqual(min(e["start"] for e in props2["entries"] if e.get("tone") == "ok")[:16], "2026-11-02T07:28")  # 301 ok runs, 189 kept
+        self.assertIn("2026-11-02T09:00:00+01:00", [e["start"] for e in props2["entries"] if e["title"] == "p/daily"])
         # the feed carries it with its place
         w = board.widgets({"host": "mac", "jobs": []}, [], now)
         self.assertEqual(w["week"][0], "Week")

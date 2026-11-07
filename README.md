@@ -207,9 +207,10 @@ fails with that reason. What vigil relies on in the Claude CLI is written down i
 
 ## vigil's board in vinea
 
-vigil can show itself on a [vinea](../vinea) board: what needs a look; the week as a calendar grid (runs that
-happened as they ended, failed in red and skipped in grey, runs to come at their time with the job's last duration;
-always-on jobs and ones that run more often than every six hours as one line on top); every job on this Mac as a
+vigil can show itself on a [vinea](../vinea) board: what needs a look; the week as a calendar grid (runs to come
+at their time with the job's last duration, runs that happened as long as they took, every run that failed or was
+skipped; always-on jobs and frequent ones, scheduled under six hours apart or more than six runs on one day, as one
+line on top with the week's counts, their ok runs not drawn); every job on this Mac as a
 small card (four to a row, a project's cards together: state, last and next run, why when something is wrong; the
 same as one table, folded, as the fallback view); and what the runs cost over seven days. The board belongs to the installed vigil on this machine, not
 to any repo, so its id names the machine: `<owner>/<machine>/vigil`.
