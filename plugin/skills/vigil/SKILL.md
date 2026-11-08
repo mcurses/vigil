@@ -62,7 +62,9 @@ A tool installed on this Mac (an app, a CLI) that needs a job kept alive or run 
 in a folder of its own that the person can read (its state folder, say), and in its own setup step runs
 `vigil trust <that folder>`: on a terminal vigil asks the person once with the jobs named; an app without a terminal
 asks in its own window with the words `vigil trust <folder> --print` gives, then runs `vigil trust <folder> --yes`
-and says so. `--yes` covers script jobs and attended modes only. The tool never writes under vigil's config or state.
+and says so. `--yes` covers script jobs and attended modes only: a job that would act as the person without a prompt,
+one with `protected = true` (the Full Disk Access interpreter) or a folder whose Claude files run commands (a hook, an
+MCP server) is the person's yes on a terminal. The tool never writes under vigil's config or state.
 
 `vigil setup` is the person's command, once per machine (it trusts folders, turns the tick on, makes vigil's
 interpreters): do not run it for them; name it.
@@ -79,8 +81,8 @@ interpreters): do not run it for them; name it.
 The plugin carries a hook on Bash that refuses a command loading or writing a launchd agent (`launchctl load`,
 `bootstrap`, `kickstart` and the like; a plist written into `~/Library/LaunchAgents`) or editing a crontab, with
 the sentence that background jobs go through vigil. Reading (`launchctl list`, `crontab -l`, `ls`) passes. It is
-a pattern match on the command text: no network, no state. A person who means the raw command types it in their
-own terminal. Off for one install: `VIGIL_GUARD=off` in that profile's environment (the `env` block of its
+a pattern match on the command text: no network, no state; a reminder, not a wall (a quoted or variable spelling
+passes it). A person who means the raw command types it in their own terminal. Off for one install: `VIGIL_GUARD=off` in that profile's environment (the `env` block of its
 `settings.json`, or the shell that starts Claude).
 
 ## What not to do

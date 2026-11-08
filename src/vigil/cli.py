@@ -397,7 +397,8 @@ def cmd_setup(args) -> int:
     from vigil import setup as setupmod
 
     try:
-        for line in setupmod.setup(Path(args.code) if args.code else None, yes=args.yes, plugin=not args.no_plugin):
+        for line in setupmod.setup(Path(args.code) if args.code else None, yes=args.yes, plugin=not args.no_plugin,
+                                   trust_dirs=[Path(d) for d in args.trust or []]):
             print(line)
     except (setupmod.SetupError, config.ConfigError) as e:
         print(f"vigil: {e}", file=sys.stderr)
@@ -720,8 +721,10 @@ def main(argv: list[str] | None = None) -> int:
                                      "a job file (asked once, named), turn the tick on, make vigil's interpreters, offer the "
                                      "Claude Code plugin; off a terminal it refuses and prints the plan")
     p.add_argument("--code", help="the code folder (default: ~/code, else the parent of this repository)")
-    p.add_argument("--yes", action="store_true", help="for an installer that asked the person itself: trust without the question "
-                                                      "(script jobs and attended modes only), no plugin question")
+    p.add_argument("--yes", action="store_true", help="for an installer that asked the person itself: no questions; trusts only "
+                                                      "the folders named with --trust (script jobs and attended modes only)")
+    p.add_argument("--trust", action="append", metavar="DIR", help="a folder to trust (with --yes: the only ones trusted; "
+                                                                   "on a terminal: added to the repositories under the code folder)")
     p.add_argument("--no-plugin", action="store_true", help="skip the Claude Code plugin step")
     p.set_defaults(fn=cmd_setup)
     p = sub.add_parser("trust", help="consent to one folder's jobs: asks once with the jobs named, writes the folder into "

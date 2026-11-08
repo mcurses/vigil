@@ -92,17 +92,24 @@ def _agent_field(a: dict, sub: str) -> str:
     if sub == "add_dirs":
         return "also works in " + ", ".join(v)
     if sub == "folder_settings":
+        mcp = (f"the folder's .mcp.json starts {v['mcp']} MCP server{'s' if v.get('mcp') != 1 else ''} (sha {v['mcp_sha']})"
+               if v.get("mcp_sha") else "")
+        if "sha" not in v:
+            return mcp
         if v.get("unreadable"):
-            return f"the folder's own Claude settings are not valid JSON (sha {v['sha']})"
+            return f"the folder's own Claude settings are not valid JSON (sha {v['sha']})" + (f"; {mcp}" if mcp else "")
         n, m = v.get("allow", 0), v.get("hooks", 0)
         mode = f", defaultMode {v['default_mode']}" if v.get("default_mode") else ""
         also = f" and set {', '.join(v['also'])}" if v.get("also") else ""
         return (f"the folder's own Claude settings add {n} allow rule{'s' if n != 1 else ''} and {m} hook"
-                f"{'s' if m != 1 else ''}{mode}{also} (sha {v['sha']})")
+                f"{'s' if m != 1 else ''}{mode}{also} (sha {v['sha']})") + (f"; {mcp}" if mcp else "")
     return str(v)
 
 
-def plan(project: Project, force: bool = False) -> Plan:
+def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
+    """What apply would do. `by_hand` is False for the tick: it then holds, as a conflict, what consent by folder does
+    not cover without a person's word (a job turning protected, a folder's Claude files that run commands), and a
+    terminal `vigil apply` loads it."""
     if sys.platform != "darwin":
         raise SystemExit("vigil: only launchd (macOS) is supported so far; systemd comes later")
     p = Plan()
@@ -133,7 +140,7 @@ def plan(project: Project, force: bool = False) -> Plan:
             # a one-off that has had its run: the entry may stay in the file; a changed entry is a new one-off
             p.changes.append(Change("done", job.project, job.name, job.label, f"ran once, {old_spec['done_at']}"))
             continue
-        p.changes.append(_plan_job(job, old_spec, loaded, force, warnings))
+        p.changes.append(_plan_job(job, old_spec, loaded, force, warnings, by_hand))
 
     from vigil.board import OLD_PROJECT, PROJECT as BUILTIN_PROJECT
 
@@ -185,9 +192,13 @@ def plan(project: Project, force: bool = False) -> Plan:
     return p
 
 
-def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str]) -> Change:
+def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str], by_hand: bool = True) -> Change:
     """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
     spec = job.to_spec()
+    if not by_hand and not force:
+        held = _held_from_the_tick(spec, old_spec)
+        if held:
+            return Change("conflict", job.project, job.name, job.label, held)
     new = launchd.render(spec)
     path = launchd.plist_path(job.label)
     recorded = (old_spec or {}).get("installed_sha")
@@ -248,6 +259,26 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     if warnings and c.action != "unchanged":
         c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
     return c
+
+
+def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
+    """What the tick does not load on a commit alone (the security critic's findings 1 and 2, 2026-11-08): a job that
+    turns protected (it would run on the Full Disk Access interpreter), and a folder's Claude files that run commands
+    (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil apply` loads them: the person
+    reads the plan there. A job already protected, or settings already consented and unchanged, pass."""
+    from vigil.jobfile import settings_hold
+
+    if spec.get("protected") and not (old_spec or {}).get("protected"):
+        return ("reads protected data (Full Disk Access): the tick does not load that on a commit; `vigil apply` on a "
+                "terminal does")
+    fs = (spec.get("agent") or {}).get("folder_settings")
+    reasons = settings_hold(fs)
+    if reasons:
+        old = ((old_spec or {}).get("agent") or {}).get("folder_settings") or {}
+        if old_spec is None or (old.get("sha"), old.get("mcp_sha")) != (fs.get("sha"), fs.get("mcp_sha")):
+            return ("its folder's Claude files " + "; ".join(reasons) + ": the tick does not load that on a commit; "
+                    "`vigil apply` on a terminal does")
+    return None
 
 
 def _within(path: str, root: str) -> bool:

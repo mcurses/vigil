@@ -314,37 +314,77 @@ def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
 
 
 def folder_settings(folder: Path) -> dict | None:
-    """What the folder's own committed Claude Code settings add to a session there: `.claude/settings.json` applies
-    once the folder is trusted, and its allow rules and hooks widen what the job's permission mode lets through.
-    vigil only reads and reports it (never enforces): the count of allow rules and hooks, and the file's sha, so the
-    apply line shows them and a change to the file shows as a settings change. None when there is no such file."""
+    """What the folder's own committed Claude Code files add to a session there: `.claude/settings.json` applies once
+    the folder is trusted (allow rules widen what the job's permission mode lets through; a hook is a command Claude
+    Code runs without a prompt in any mode; the `also` keys change the session's environment), and `.mcp.json` names
+    servers started at session start. vigil reads and reports them: the counts and each file's sha, so the apply line
+    shows them and a change shows as a settings change. For consent they count as unattended (`settings_hold`): a hook,
+    an `also` key or an MCP server makes an attended mode "run commands as you", so the trust question names them,
+    `--yes` refuses them and the tick holds a change in them (the security critic's finding 2, 2026-11-08, the fourth
+    report of it; the owner's verdict: close it). None when neither file exists."""
     import hashlib
     import json
 
+    out: dict = {}
     path = folder / ".claude" / "settings.json"
     try:
         data = path.read_bytes()
     except OSError:
-        return None
-    out: dict = {"sha": hashlib.sha256(data).hexdigest()[:12]}
+        data = None
+    if data is not None:
+        out["sha"] = hashlib.sha256(data).hexdigest()[:12]
+        try:
+            cfg = json.loads(data)
+            perms = cfg.get("permissions") or {}
+            out["allow"] = len(perms.get("allow") or [])
+            hooks = cfg.get("hooks") or {}
+            out["hooks"] = sum(len(m.get("hooks") or []) if isinstance(m, dict) else 1
+                               for event in hooks.values() if isinstance(event, list) for m in event)
+            if perms.get("defaultMode"):
+                out["default_mode"] = str(perms["defaultMode"])
+            also = [k for k in ("env", "apiKeyHelper", "additionalDirectories", "enableAllProjectMcpServers",
+                                "enabledMcpjsonServers", "forceLoginMethod", "sandbox") if cfg.get(k)]
+            if perms.get("additionalDirectories"):
+                also.append("permissions.additionalDirectories")
+            if also:
+                out["also"] = also
+        except (ValueError, AttributeError, TypeError):
+            out["unreadable"] = True
+    mcp = folder / ".mcp.json"
     try:
-        cfg = json.loads(data)
-        perms = cfg.get("permissions") or {}
-        out["allow"] = len(perms.get("allow") or [])
-        hooks = cfg.get("hooks") or {}
-        out["hooks"] = sum(len(m.get("hooks") or []) if isinstance(m, dict) else 1
-                           for event in hooks.values() if isinstance(event, list) for m in event)
-        if perms.get("defaultMode"):
-            out["default_mode"] = str(perms["defaultMode"])
-        also = [k for k in ("env", "apiKeyHelper", "additionalDirectories", "enableAllProjectMcpServers",
-                            "enabledMcpjsonServers", "forceLoginMethod", "sandbox") if cfg.get(k)]
-        if perms.get("additionalDirectories"):
-            also.append("permissions.additionalDirectories")
-        if also:
-            out["also"] = also
-    except (ValueError, AttributeError, TypeError):
-        out["unreadable"] = True
+        mdata = mcp.read_bytes()
+    except OSError:
+        mdata = None
+    if mdata is not None:
+        out["mcp_sha"] = hashlib.sha256(mdata).hexdigest()[:12]
+        try:
+            servers = json.loads(mdata).get("mcpServers") or {}
+            out["mcp"] = len(servers) if isinstance(servers, dict) else 0
+        except (ValueError, AttributeError, TypeError):
+            out["mcp"] = 0
+            out["unreadable"] = True
+    return out or None
+
+
+def settings_hold(fs: dict | None) -> list[str]:
+    """Why a folder's Claude files make a job count as unattended for consent, in words; empty when they do not."""
+    if not fs:
+        return []
+    out = []
+    if fs.get("hooks"):
+        out.append(f"runs {fs['hooks']} hook{'s' if fs['hooks'] != 1 else ''} from the folder's Claude settings without a prompt")
+    if fs.get("also"):
+        out.append(f"sets {', '.join(fs['also'])} in the folder's Claude settings")
+    if fs.get("mcp"):
+        out.append(f"starts {fs['mcp']} MCP server{'s' if fs['mcp'] != 1 else ''} from the folder's .mcp.json")
+    if fs.get("unreadable"):
+        out.append("has Claude settings that are not valid JSON")
     return out
+
+
+# vigil's own framing of a session's prompt (agent.build_prompt): a job's prompt may not contain these lines, or a
+# reader of the session could not tell vigil's words from the job's (the security critic's finding 3, 2026-11-08)
+FRAMING = ("You are running unattended as the background job", "Your human is this job's owner")
 
 
 def brief_digest(path: Path) -> tuple[str, int]:
@@ -380,7 +420,12 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         # status can say "brief changed since apply"
         agent["brief_sha"], agent["brief_lines"] = brief_digest(root / brief)
     if raw.get("prompt"):
-        agent["prompt"] = str(raw["prompt"])
+        prompt = str(raw["prompt"])
+        hit = next((f for f in FRAMING if f in prompt), None)
+        if hit:
+            raise JobFileError(f"prompt contains vigil's own framing line ({hit!r}): the session must be able to tell vigil's "
+                               "words from the job's, so a prompt may not repeat them")
+        agent["prompt"] = prompt
     folder = folder_settings(Path(cwd) if cwd else root)
     if folder:
         agent["folder_settings"] = folder  # shown on the apply line; a change to the file is a settings change

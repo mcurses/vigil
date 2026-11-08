@@ -156,10 +156,12 @@ def _proc_start(pid: int) -> str | None:
 
 
 def _same_process(pid: int | None, start: str | None) -> bool:
-    """Alive, and the process whose start was recorded (an older heartbeat without a start falls back to alive)."""
-    if not pid or not _alive(pid):
+    """Alive, and the process whose start was recorded. A heartbeat without a start time (one an older vigil wrote,
+    or one edited by hand) is never this job's process: a reused pid would be signalled otherwise (the security
+    critic, 2026-11-05 and 2026-11-08)."""
+    if not pid or not start or not _alive(pid):
         return False
-    return True if not start else _proc_start(pid) == start
+    return _proc_start(pid) == start
 
 
 def _reap_orphan(spec: dict) -> None:
@@ -540,6 +542,10 @@ def _stop_wrapper(spec: dict) -> str:
     wpid, pid = hb.get("wrapper_pid"), hb.get("pid")
     if hb.get("state") != "running" or not wpid:
         return "not running"
+    if not hb.get("wrapper_start") and _alive(wpid):
+        return (f"not stopped: the heartbeat records no start time for pid {wpid} (an older vigil wrote it), so the pid "
+                "may be another process by now; remove the stale heartbeat in "
+                f"{state.job_dir(spec['project'], spec['job'])} by hand")
     if not _same_process(wpid, hb.get("wrapper_start")):
         if spec["kind"] == "agent":
             what = _stop_agent_leftovers(spec, hb)

@@ -6,6 +6,10 @@ without the terminal question: a committed job in a consented folder runs withou
 2026-11-07: the whole purpose of vigil is to start unattended jobs; consent by folder). The gate is the commit: a
 file, or a brief it names, that differs from HEAD is left alone until committed. Nothing is ever forced: a conflict
 is reported (vigil sync, vigil status, the board's "Needs a look"), and a person resolves it with vigil apply there.
+Two things a commit alone does not load, because consent by folder never named them: a job turning `protected = true`
+(the Full Disk Access interpreter) and a folder's Claude files that run commands (a hook, an `also` key, an MCP
+server) when they are new or changed; the tick reports them as conflicts and a terminal `vigil apply` loads them (the
+security critic's findings 1 and 2, 2026-11-08).
 """
 
 from __future__ import annotations
@@ -102,16 +106,16 @@ def run_once() -> dict:
         as_is = not _in_repository(root)
         if not as_is:
             paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
-            for j in project.jobs:  # the folder's own Claude settings shape an agent run (hooks, allow rules): gated too
+            for j in project.jobs:  # the folder's own Claude files shape an agent run (hooks, allow rules, MCP servers): gated too
                 if j.kind == "agent":
-                    settings = Path(j.cwd or j.root) / ".claude" / "settings.json"
-                    if settings.exists() and settings not in paths:
-                        paths.append(settings)
+                    for f in (Path(j.cwd or j.root) / ".claude" / "settings.json", Path(j.cwd or j.root) / ".mcp.json"):
+                        if f.exists() and f not in paths:
+                            paths.append(f)
             dirty = _uncommitted(root, paths)
             if dirty:
                 entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
                 continue
-        plan = applymod.plan(project)
+        plan = applymod.plan(project, by_hand=False)  # a job turning protected, or Claude files that run commands, wait for a terminal apply
         conflicts = [c for c in plan.changes if c.action == "conflict"]
         if conflicts:
             entry.update(state="conflict", detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])

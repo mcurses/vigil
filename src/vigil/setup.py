@@ -21,10 +21,11 @@ import tomllib
 from pathlib import Path
 
 from vigil import config, state
-from vigil.jobfile import JOB_FILE, JobFileError, load
+from vigil.jobfile import JOB_FILE, JobFileError, folder_settings, load, settings_hold
 
 MODE_WORDS = {"auto": "may act as you without a prompt (a classifier decides)",
               "bypassPermissions": "may act as you without a prompt (nobody decides)"}
+PROTECTED_WORDS = "reads your protected data (Full Disk Access)"
 
 
 class SetupError(RuntimeError):
@@ -33,11 +34,14 @@ class SetupError(RuntimeError):
 
 def preview(file: Path) -> list[dict]:
     """The jobs a job file names, before consent: load() refuses an unattended job in an unconsented folder, and the
-    question must name it. Name, kind, schedule in words, and the mode's words when it acts without a prompt."""
+    question must name it. Name, kind, schedule in words, the mode's words when it acts without a prompt, and `hold`:
+    the reasons the yes must be the person's own on a terminal (an unattended mode; `protected = true`, the Full Disk
+    Access interpreter; the folder's Claude files that run commands), each in words."""
     try:
         raw = tomllib.loads(file.read_text())
     except (OSError, tomllib.TOMLDecodeError) as e:
         raise SetupError(f"{file}: {e}") from None
+    root = file.parent.parent if file.parent.name == "vigil" else file.parent
     jobs = []
     for name, j in (raw.get("job") or {}).items():
         if not isinstance(j, dict):
@@ -53,8 +57,18 @@ def preview(file: Path) -> list[dict]:
         else:
             when = "unscheduled"
         mode = j.get("permission") if j.get("kind") == "agent" else None
+        hold = []
+        if mode in config.UNATTENDED_MODES:
+            hold.append("would act as you without a prompt")
+        if j.get("protected"):
+            hold.append(PROTECTED_WORDS)
+        if j.get("kind") == "agent":
+            cwd = j.get("cwd")
+            folder = (root / os.path.expanduser(str(cwd))).resolve() if cwd else root
+            hold += settings_hold(folder_settings(folder))
         jobs.append({"name": name, "kind": j.get("kind") or "?", "when": when, "mode": mode,
-                     "unattended": mode in config.UNATTENDED_MODES, "why": j.get("why") or ""})
+                     "unattended": mode in config.UNATTENDED_MODES, "protected": bool(j.get("protected")),
+                     "hold": hold, "why": j.get("why") or ""})
     return jobs
 
 
@@ -75,12 +89,22 @@ def question(folder: Path, jobs: list[dict]) -> str:
         line = f"  {name}/{j['name']}: {j['kind']}, {j['when']}"
         if j["mode"]:
             line += "; " + MODE_WORDS.get(j["mode"], f"asks before it acts ({j['mode']})")
+        for reason in j["hold"]:
+            if not reason.startswith("would act as you"):  # the mode's words say it already
+                line += f"; {reason}"
         if j["why"]:
             line += f" — {j['why']}"
-        lines.append(line[:200])
+        lines.append(line[:300])
+    marked = []
+    if any(j["unattended"] for j in jobs):
+        marked.append("act as you without a prompt")
+    if any(j["protected"] for j in jobs):
+        marked.append("read your protected data")
+    if any(r for j in jobs for r in j["hold"] if not r.startswith(("would act", "reads your protected"))):
+        marked.append("run commands from the folder's Claude files without a prompt")
     lines.append("Allow? Consent goes by folder: every job in this folder, now and later, is loaded within five minutes of "
                  "its commit without a question (new ones are reported, not asked)"
-                 + ("; the jobs marked so may act as you without a prompt." if any(j["unattended"] for j in jobs) else "."))
+                 + (f"; the jobs marked so may {', '.join(marked)}." if marked else "."))
     return "\n".join(lines)
 
 
@@ -97,11 +121,11 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     if print_only:
         return text.splitlines()
     tty = sys.stdin.isatty() if tty is None else tty
-    unattended = [j["name"] for j in jobs if j["unattended"]]
     if yes:
-        if unattended:
-            raise SetupError(f"{', '.join(unattended)} would act as the person without a prompt: that yes is theirs, on a "
-                             f"terminal: `vigil trust {config.short(folder)}`; --yes covers script jobs and attended modes only")
+        held = [j for j in jobs if j["hold"]]
+        if held:
+            raise SetupError(held_words(held) + f": that yes is theirs, on a terminal: `vigil trust {config.short(folder)}`; "
+                             "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands")
     elif not tty:
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
                          f"words (`vigil trust --print` gives the words; script jobs and attended modes only).\n{text}")
@@ -116,6 +140,11 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     out = [config.add_trusted(folder)]
     out += apply_now(folder, applied_by="trust")
     return out
+
+
+def held_words(held: list[dict]) -> str:
+    """The jobs whose yes is the person's own, each with its reasons, as `--yes` refuses them."""
+    return "; ".join(f"{j['name']} " + " and ".join(j["hold"]) for j in held)
 
 
 def apply_now(folder: Path, applied_by: str) -> list[str]:
@@ -162,11 +191,21 @@ def repositories_with_jobs(code: Path) -> list[Path]:
     return [d.resolve() for d in kids if (d / JOB_FILE).is_file()]
 
 
-def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, ask=input, plugin: bool = True) -> list[str]:
-    """Once per machine; every step says what it did; a second run finds everything done."""
+def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, ask=input, plugin: bool = True,
+          trust_dirs: list[Path] | None = None) -> list[str]:
+    """Once per machine; every step says what it did; a second run finds everything done. On a terminal the
+    repositories under the code folder that hold a job file are the candidates, named in one question (plus any
+    `--trust` folder). With `--yes` (an installer, nobody reads the output first) only the `--trust` folders are
+    trusted, and only when no job there needs the person's own word; every other repository stays "new" in the
+    tick's report (the security critic's finding 4, 2026-11-08: a cloned stranger's job file must not ride on
+    another tool's installer)."""
     from vigil import interp, sync
 
     tty = sys.stdin.isatty() if tty is None else tty
+    trust_dirs = [d.expanduser().resolve() for d in (trust_dirs or [])]
+    for d in trust_dirs:
+        if not (d / JOB_FILE).is_file():
+            raise SetupError(f"--trust {config.short(d)}: no {JOB_FILE} there")
     code = (code.expanduser().resolve() if code else None) or config.code_root() or default_code_root()
     if code is None:
         raise SetupError("no code folder: ~/code does not exist and this is not a repository; say `vigil setup --code <folder>`")
@@ -186,12 +225,20 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     except RuntimeError as e:
         out.append(f"interpreters not made: {e}")
     # 2. the repositories to trust
-    candidates = [d for d in repositories_with_jobs(code) if not config.consented(d)]
+    under = repositories_with_jobs(code)
+    pool = trust_dirs if yes else list(dict.fromkeys(under + trust_dirs))
+    candidates = [d for d in pool if not config.consented(d)]
     held = []
+    if yes:
+        others = [d for d in under if not config.consented(d) and d not in trust_dirs]
+        if others:
+            out.append(f"{len(others)} repositor{'ies' if len(others) != 1 else 'y'} under {config.short(code)} hold a job file "
+                       "and are not trusted (--yes trusts only --trust folders): " + ", ".join(config.short(d) for d in others)
+                       + "; the tick reports them, `vigil trust <folder>` loads one")
     if candidates:
         previews = {d: preview(d / JOB_FILE) for d in candidates}
         if yes:
-            held = [d for d in candidates if any(j["unattended"] for j in previews[d])]
+            held = [d for d in candidates if any(j["hold"] for j in previews[d])]
             candidates = [d for d in candidates if d not in held]
         if candidates:
             lines = [f"trust these {len(candidates)} folder{'s' if len(candidates) != 1 else ''}? Agent jobs there may act "
@@ -199,9 +246,9 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                      "minutes without anyone typing apply:"]
             for d in candidates:
                 js = previews[d]
-                marks = sum(1 for j in js if j["unattended"])
+                marks = sorted({r for j in js for r in j["hold"]})
                 lines.append(f"  {config.short(d)}: {len(js)} job{'s' if len(js) != 1 else ''}"
-                             + (f", {marks} without a prompt" if marks else ""))
+                             + (f"; {', '.join(marks)}" if marks else ""))
             if yes:
                 out += lines
                 agreed = True
@@ -218,10 +265,10 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             else:
                 out.append("nothing trusted; `vigil trust <folder>` does one folder later")
         for d in held:
-            out.append(f"{config.short(d)} has a job that would act as you without a prompt: that yes is yours, on a "
+            out.append(f"{config.short(d)}: {held_words([j for j in previews[d] if j['hold']])}: that yes is yours, on a "
                        f"terminal: `vigil trust {config.short(d)}`")
-    else:
-        out.append("every repository under the code folder with a job file is trusted already" if repositories_with_jobs(code)
+    elif not yes:
+        out.append("every repository under the code folder with a job file is trusted already" if under
                    else "no repository under the code folder holds a vigil/jobs.toml yet; the tick reports one when it appears")
     out.append(config.set_code_root(code))
     # 3. the tick
