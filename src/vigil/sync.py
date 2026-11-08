@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from vigil import config, launchd, state
-from vigil.jobfile import RESERVED_PROJECT, Job, JobFileError, load, this_host
+from vigil.jobfile import RESERVED_PROJECT, Job, JobFileError, claude_files, load, this_host
 from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = RESERVED_PROJECT, "sync"
@@ -108,7 +108,8 @@ def run_once() -> dict:
             paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
             for j in project.jobs:  # the folder's own Claude files shape an agent run (hooks, allow rules, MCP servers): gated too
                 if j.kind == "agent":
-                    for f in (Path(j.cwd or j.root) / ".claude" / "settings.json", Path(j.cwd or j.root) / ".mcp.json"):
+                    here = Path(j.cwd or j.root)
+                    for f in [here / ".claude" / "settings.json", here / ".mcp.json", *claude_files(here)]:
                         if f.exists() and f not in paths:
                             paths.append(f)
             dirty = _uncommitted(root, paths)

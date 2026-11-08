@@ -8,7 +8,7 @@ import stat
 import sys
 from dataclasses import dataclass, field
 
-from vigil import launchd, state
+from vigil import config, launchd, state
 from vigil.jobfile import Project, host_matches, this_host
 
 
@@ -97,6 +97,10 @@ def _agent_field(a: dict, sub: str) -> str:
             parts.append(_settings_words("the folder's own Claude settings", v))
         if v.get("local"):
             parts.append(_settings_words("the folder's local Claude settings", v["local"]))
+        if v.get("files"):
+            f = v["files"]
+            parts.append(f"the folder's Claude skills, agents and commands: {f['n']} file{'s' if f['n'] != 1 else ''}, "
+                         f"{f['hooks']} hook{'s' if f['hooks'] != 1 else ''} or shell line{'s' if f['hooks'] != 1 else ''} (sha {f['sha']})")
         if v.get("mcp_sha"):
             parts.append(f"the folder's .mcp.json starts {v['mcp']} MCP server{'s' if v.get('mcp') != 1 else ''} (sha {v['mcp_sha']})")
         return "; ".join(parts)
@@ -209,12 +213,14 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         # silently take a job over
         return Change("conflict", job.project, job.name, job.label,
                       f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
-    if spec["kind"] == "agent" and not _within(spec["cwd"], spec["root"]) and not force \
+    if spec.get("cwd") and not _within(spec["cwd"], spec["root"]) and not force \
             and (old_spec is None or old_spec.get("cwd") != spec["cwd"]):
-        # the session edits and runs under cwd, and acceptEdits auto-accepts edits there: a repo may not point its
-        # session at another folder without the person at this machine saying so once
+        # the session edits and runs under cwd, and acceptEdits auto-accepts edits there; a script's relative run
+        # resolves there, outside what the commit gate sees: a repo may not point a job at another folder without the
+        # person at this machine saying so once
+        what = "its session would work in" if spec["kind"] == "agent" else "it would run in"
         return Change("conflict", job.project, job.name, job.label,
-                      f"its session would work in {spec['cwd']}, outside the repo {spec['root']}; pass --force if that is meant")
+                      f"{what} {spec['cwd']}, outside the repo {spec['root']}; pass --force if that is meant")
     once_at = state.parse_iso(spec["schedule"].get("once_at"))
     if once_at and once_at <= state.now() and not force:
         return Change("conflict", job.project, job.name, job.label,
@@ -272,18 +278,27 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
     turns protected (it would run on the Full Disk Access interpreter), and a folder's Claude files that run commands
     (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil apply` loads them: the person
     reads the plan there. A job already protected, or settings already consented and unchanged, pass."""
-    from vigil.jobfile import settings_hold
+    from vigil.jobfile import HOLD_PARTS, settings_hold, settings_sha
 
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return ("reads protected data (Full Disk Access): the tick does not load that on a commit; `vigil apply` on a "
                 "terminal does")
+    mode = (spec.get("agent") or {}).get("permission")
+    if mode in config.UNATTENDED_MODES and ((old_spec or {}).get("agent") or {}).get("permission") not in config.UNATTENDED_MODES:
+        # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt
+        # (the security critic's third run, 2026-11-08): a mode turning unattended is the person's apply
+        return (f"would act as you without a prompt ({mode}): the tick does not load that on a commit; `vigil apply` on a "
+                "terminal does")
     fs = (spec.get("agent") or {}).get("folder_settings")
-    reasons = settings_hold(fs)
+    old = ((old_spec or {}).get("agent") or {}).get("folder_settings")
+    # per file (the settings, .mcp.json, the skills, agents and commands): a reason to hold, and that file new or
+    # changed since the recorded apply; a file that gives no reason (skills without a hook) never holds, and a
+    # recording from an older vigil that did not know a file holds only when that file gives a reason
+    reasons = [r for part in HOLD_PARTS if old_spec is None or settings_sha(old, part) != settings_sha(fs, part)
+               for r in settings_hold(fs, part)]
     if reasons:
-        old = ((old_spec or {}).get("agent") or {}).get("folder_settings") or {}
-        if old_spec is None or (old.get("sha"), old.get("mcp_sha")) != (fs.get("sha"), fs.get("mcp_sha")):
-            return ("its folder's Claude files " + "; ".join(reasons) + ": the tick does not load that on a commit; "
-                    "`vigil apply` on a terminal does")
+        return ("its folder's Claude files " + "; ".join(reasons) + ": the tick does not load that on a commit; "
+                "`vigil apply` on a terminal does")
     return None
 
 
@@ -292,7 +307,9 @@ def _within(path: str, root: str) -> bool:
     return real == top or real.startswith(top.rstrip(os.sep) + os.sep)
 
 
-_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why", "owner", "protected"}  # what a fire runs, and whose word it takes
+# what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
+# firing at load, is asked about like a new command (the security critic's third run, 2026-11-08)
+_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
 
 
 def _launcher_sha(spec: dict) -> str:

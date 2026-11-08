@@ -340,6 +340,9 @@ def folder_settings(folder: Path) -> dict | None:
     local = _read_settings(folder / ".claude" / "settings.local.json")
     if local:
         out["local"] = local  # untracked, so the commit gate cannot see it: reported, never a reason to hold
+    files = _read_claude_files(folder)
+    if files:
+        out["files"] = files
     mcp = folder / ".mcp.json"
     try:
         mdata = mcp.read_bytes()
@@ -365,6 +368,40 @@ _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "them
                    "alwaysThinkingEnabled", "effortLevel", "respectGitignore", "showTurnDuration", "disableAllHooks",
                    "skipDangerousModePermissionPrompt", "messageIdleNotifThresholdMs", "autoCompactEnabled",
                    "diffTool", "editorMode", "prefersReducedMotion", "showTurnDuration", "terminalProgressBarEnabled"}
+
+
+def claude_files(folder: Path) -> list[Path]:
+    """The folder's committed Claude files that can carry a command besides the settings: a skill's or a subagent's
+    frontmatter may define hooks, and a command file runs shell through its `!` lines (the security critic's third run,
+    2026-11-08). Sorted, so their sha is stable."""
+    base = folder / ".claude"
+    out = []
+    for pattern in ("agents/*.md", "skills/*/SKILL.md", "commands/*.md"):
+        out += [p for p in base.glob(pattern) if p.is_file()]
+    return sorted(out)
+
+
+def _read_claude_files(folder: Path) -> dict | None:
+    """Their count, the hooks blocks and `!` lines they hold, and one sha over all of them; None when there are none."""
+    import hashlib
+
+    files = claude_files(folder)
+    if not files:
+        return None
+    h = hashlib.sha256()
+    hooks = 0
+    for p in files:
+        try:
+            data = p.read_bytes()
+        except OSError:
+            data = b"?"
+        h.update(str(p.relative_to(folder)).encode() + b"\0" + data + b"\0")
+        text = data.decode("utf-8", "replace")
+        front = text.split("---", 2)[1] if text.startswith("---") and text.count("---") >= 2 else ""
+        hooks += sum(1 for line in front.splitlines() if re.match(r"^hooks\s*:", line))
+        if p.parent.name == "commands":
+            hooks += sum(1 for line in text.splitlines() if line.startswith("!"))
+    return {"n": len(files), "hooks": hooks, "sha": h.hexdigest()[:12]}
 
 
 def _read_settings(path: Path) -> dict | None:
@@ -406,20 +443,33 @@ def _read_settings(path: Path) -> dict | None:
     return out
 
 
-def settings_hold(fs: dict | None) -> list[str]:
-    """Why a folder's Claude files make a job count as unattended for consent, in words; empty when they do not."""
+HOLD_PARTS = ("settings", "mcp", "files")  # each with its own sha: the tick holds on the part that gives a reason and changed
+
+
+def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
+    """Why a folder's Claude files make a job count as unattended for consent, in words; empty when they do not. With
+    `part`, the reasons of that file alone (the settings, .mcp.json, or the skills, agents and commands)."""
     if not fs:
         return []
     out = []
-    if fs.get("hooks"):
-        out.append(f"runs {fs['hooks']} hook{'s' if fs['hooks'] != 1 else ''} from the folder's Claude settings without a prompt")
-    if fs.get("also"):
-        out.append(f"sets {', '.join(fs['also'])} in the folder's Claude settings")
-    if fs.get("mcp"):
+    if part in (None, "settings"):
+        if fs.get("hooks"):
+            out.append(f"runs {fs['hooks']} hook{'s' if fs['hooks'] != 1 else ''} from the folder's Claude settings without a prompt")
+        if fs.get("also"):
+            out.append(f"sets {', '.join(fs['also'])} in the folder's Claude settings")
+        if fs.get("unreadable"):
+            out.append("has Claude settings that cannot be read (not valid JSON, or hooks of unknown shape)")
+    if part in (None, "mcp") and fs.get("mcp"):
         out.append(f"starts {fs['mcp']} MCP server{'s' if fs['mcp'] != 1 else ''} from the folder's .mcp.json")
-    if fs.get("unreadable"):
-        out.append("has Claude settings that are not valid JSON")
+    if part in (None, "files") and (fs.get("files") or {}).get("hooks"):
+        n = fs["files"]["hooks"]
+        out.append(f"runs {n} hook{'s' if n != 1 else ''} or shell line{'s' if n != 1 else ''} from the folder's Claude skills, agents or commands")
     return out
+
+
+def settings_sha(fs: dict | None, part: str) -> str | None:
+    fs = fs or {}
+    return {"settings": fs.get("sha"), "mcp": fs.get("mcp_sha"), "files": (fs.get("files") or {}).get("sha")}[part]
 
 
 # vigil's own framing of a session's prompt (agent.build_prompt): a job's prompt may not contain these lines, or a

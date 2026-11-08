@@ -116,12 +116,18 @@ def folder_settings_changed(spec: dict) -> str | None:
     changed), else None."""
     from vigil.jobfile import folder_settings
 
-    recorded = ((spec.get("agent") or {}).get("folder_settings") or {}).get("sha")
-    now = (folder_settings(Path(spec["cwd"])) or {}).get("sha") if spec.get("cwd") else None
-    if recorded == now:
-        return None
-    what = "appeared" if recorded is None else "is gone" if now is None else "changed"
-    return f"the folder's own Claude settings file {what} since apply (recorded sha {recorded or '-'}, now {now or '-'})"
+    recorded = (spec.get("agent") or {}).get("folder_settings") or {}
+    now = (folder_settings(Path(spec["cwd"])) or {}) if spec.get("cwd") else {}
+    parts = []
+    for name, get in (("the folder's own Claude settings file", lambda d: d.get("sha")),
+                      ("the folder's local Claude settings file", lambda d: (d.get("local") or {}).get("sha")),
+                      ("the folder's .mcp.json", lambda d: d.get("mcp_sha")),
+                      ("the folder's Claude skills, agents or commands", lambda d: (d.get("files") or {}).get("sha"))):
+        was, is_ = get(recorded), get(now)
+        if was != is_:
+            what = "appeared" if was is None else "is gone" if is_ is None else "changed"
+            parts.append(f"{name} {what} since apply (recorded sha {was or '-'}, now {is_ or '-'})")
+    return "; ".join(parts) or None
 
 
 def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:

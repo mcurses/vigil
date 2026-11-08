@@ -160,6 +160,10 @@ def _toml_str(s: str) -> str:
 
 
 def _write(p: Path, text: str) -> None:
+    from vigil.state import private_open
+
     p.parent.mkdir(parents=True, exist_ok=True)
     tomllib.loads(text)  # never leave a file vigil cannot read back
-    p.write_text(text)
+    with private_open(p, "w") as f:  # the consent list: the owner's to read, like the rest of vigil's files
+        f.write(text)
+    os.chmod(p, 0o600)  # a file that existed before keeps its mode otherwise

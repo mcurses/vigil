@@ -520,7 +520,8 @@ def _retire_cards(board_id: str, keys: list[str]) -> None:
                 print(f"could not remove {key}: {e}", file=sys.stderr)
     if before != keys:
         state.ensure_dir(path.parent)
-        path.write_text(json.dumps(keys) + "\n")
+        with state.private_open(path, "w") as f:
+            f.write(json.dumps(keys) + "\n")
 
 
 def _in(iso: str, now: dt.datetime) -> str:

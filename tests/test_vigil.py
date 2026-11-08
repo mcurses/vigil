@@ -9,6 +9,7 @@ import os
 import plistlib
 import re
 import stat
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -525,6 +526,34 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual([c.action for c in plan.changes], ["settings"])
         applymod.execute(plan)
         self.assertEqual(state.read_spec("demo", "tick")["why"], "better reason")
+
+    def test_a_schedule_change_counts_as_new_code(self):
+        """Critic 2026-11-08, third run, finding 5: a weekly job turning into every minute, or firing at load, is
+        asked about like a new command."""
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
+        c = applymod.plan(self.jobs(self.JOB.format(every="1m").replace('why = "test"', 'why = "better reason"'))).changes[0]
+        self.assertTrue(c.runs_new_code)  # whose word it takes
+        c = applymod.plan(self.jobs(self.JOB.format(every="30s"))).changes[0]
+        self.assertEqual(c.action, "update")
+        self.assertTrue(c.runs_new_code)
+        c = applymod.plan(self.jobs(self.JOB.format(every="1m") + "run_at_load = true\n")).changes[0]
+        self.assertTrue(c.runs_new_code)
+        c = applymod.plan(self.jobs(self.JOB.format(every="1m") + "timeout = \"5m\"\n")).changes[0]
+        self.assertTrue(c.runs_new_code)
+
+    def test_a_script_job_outside_its_repo_is_a_conflict(self):
+        """Critic 2026-11-08, third run, finding 4: a relative run resolves in cwd, outside what the commit gate sees."""
+        elsewhere = (self.tmp / "elsewhere").resolve()
+        elsewhere.mkdir()
+        body = self.JOB.format(every="1m") + f'cwd = "{elsewhere}"\n'
+        plan = applymod.plan(self.jobs(body))
+        self.assertEqual(plan.changes[0].action, "conflict")
+        self.assertIn(f"it would run in {elsewhere}, outside the repo", plan.changes[0].detail)
+        plan = applymod.plan(self.jobs(body), force=True)
+        self.assertEqual(plan.changes[0].action, "add")
+        applymod.execute(plan)
+        self.assertEqual(applymod.plan(self.jobs(body)).changes[0].action, "unchanged")  # said once
+        self.assertEqual(applymod.plan(self.jobs(self.JOB.format(every="1m") + 'cwd = "docs"\n')).changes[0].action, "update")
 
     def test_hand_edit_is_a_conflict(self):
         applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
@@ -2463,6 +2492,21 @@ time.sleep(60)
             (self.repo / ".claude" / "settings.json").write_text('{"hooks": {}}')
             self.assertEqual(runner.run_job(spec, "manual"), 1)
             self.assertIn("Claude settings file appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
+            # the whole recorded folder_settings counts, not the settings file alone (critic 2026-11-08, third run, finding 2)
+            (self.repo / ".claude" / "settings.json").unlink()
+            (self.repo / ".mcp.json").write_text('{"mcpServers": {"x": {"command": "/bin/sh"}}}')
+            self.assertEqual(runner.run_job(spec, "manual"), 1)
+            self.assertIn("the folder's .mcp.json appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
+            (self.repo / ".mcp.json").unlink()
+            (self.repo / ".claude" / "settings.local.json").write_text('{"hooks": {}}')
+            self.assertEqual(runner.run_job(spec, "manual"), 1)
+            self.assertIn("local Claude settings file appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
+            (self.repo / ".claude" / "settings.local.json").unlink()
+            (self.repo / ".claude" / "skills" / "x").mkdir(parents=True)
+            (self.repo / ".claude" / "skills" / "x" / "SKILL.md").write_text("---\nname: x\nhooks:\n  PreToolUse: []\n---\nbody\n")
+            self.assertEqual(runner.run_job(spec, "manual"), 1)
+            self.assertIn("Claude skills, agents or commands appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
+            shutil.rmtree(self.repo / ".claude" / "skills")
             # an attended mode only logs it
             self.assertEqual(runner.run_job(self.spec(brief="brief.md", brief_sha=sha, brief_lines=1), "manual"), 0)
         finally:
@@ -3320,7 +3364,7 @@ class SetupTests(unittest.TestCase):
         d = self.repo("delta", self.PROTECTED)
         words = "\n".join(setupmod.trust(d, print_only=True))
         self.assertIn("delta/tick: script, every 1m; reads your protected data (Full Disk Access)", words)
-        self.assertIn("the jobs marked so may read your protected data.", words)
+        self.assertIn("the jobs marked so may read your protected data, and your yes here loads them now.", words)
         with self.assertRaises(setupmod.SetupError) as cm:
             setupmod.trust(d, yes=True, tty=False)
         self.assertIn("tick reads your protected data (Full Disk Access): that yes is theirs", str(cm.exception))
@@ -3367,7 +3411,7 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn("folder_settings", state.read_spec("zeta", "bot")["agent"])
         words = "\n".join(setupmod.trust(d, print_only=True))
         self.assertIn("zeta/bot: agent, at 02:00; asks before it acts (acceptEdits); runs 1 hook from the folder's Claude settings without a prompt", words)
-        self.assertIn("may run commands from the folder's Claude files without a prompt.", words)
+        self.assertIn("may run commands from the folder's Claude files without a prompt, and your yes here loads them now.", words)
         # an installer's yes does not cover it
         self.cfg.write_text("# mine\n")
         with self.assertRaises(setupmod.SetupError) as cm:
@@ -3417,6 +3461,76 @@ class SetupTests(unittest.TestCase):
         f = sync.run_once()["folders"][0]
         self.assertEqual(f["state"], "applied")
         self.assertIn("the folder's local Claude settings add 0 allow rules and 1 hook", "\n".join(f["done"]))
+
+    def test_a_mode_turning_unattended_is_the_persons_apply(self):
+        """Critic 2026-11-08, third run, finding 1: consent is the folder, and a folder trusted for a script job later
+        admitted a committed bypassPermissions agent through the tick."""
+        from vigil import apply as applymod, config, setup as setupmod, state, sync
+        from vigil.jobfile import load
+
+        d = self.repo("theta")
+        setupmod.trust(d, yes=True, tty=False)  # a script job: an installer's yes
+        self.assertIn("except one that would act as you without a prompt", "\n".join(setupmod.trust(d, print_only=True)))
+        (d / "vigil" / "jobs.toml").write_text(self.JOB.format(name="theta") + self.UNATTENDED.format(name="theta").split("\n", 1)[1])
+        self.commit(d, "a helper")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "conflict")
+        self.assertIn("bot: would act as you without a prompt (bypassPermissions): the tick does not load that on a commit", f["detail"])
+        self.assertIsNone(state.read_spec("theta", "bot"))
+        self.assertEqual(oct(self.cfg.stat().st_mode & 0o777), "0o600")  # finding 6: the consent list is the owner's
+        # a terminal apply loads it; unchanged, it then passes the tick
+        plan = applymod.plan(load(d / "vigil" / "jobs.toml"))
+        self.assertEqual([c.action for c in plan.changes if c.job == "bot"], ["add"])
+        applymod.execute(plan)
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+        # an attended job turning unattended holds the same way; the reverse passes
+        e = self.repo("iota", self.ATTENDED)
+        setupmod.trust(e, yes=True, tty=False)
+        (e / "vigil" / "jobs.toml").write_text(self.ATTENDED.format(name="iota").replace("acceptEdits", "auto"))
+        self.commit(e, "auto")
+        by = {Path(f["root"]).name: f for f in sync.run_once()["folders"]}
+        self.assertEqual(by["iota"]["state"], "conflict")
+        self.assertIn("would act as you without a prompt (auto)", by["iota"]["detail"])
+        self.assertEqual(state.read_spec("iota", "bot")["agent"]["permission"], "acceptEdits")
+        (e / "vigil" / "jobs.toml").write_text(self.ATTENDED.format(name="iota"))
+        self.commit(e, "back")
+        self.assertEqual({Path(f["root"]).name: f["state"] for f in sync.run_once()["folders"]}, {"theta": "unchanged", "iota": "unchanged"})
+
+    def test_hooks_in_skills_agents_and_commands_count(self):
+        """Critic 2026-11-08, third run, finding 3: frontmatter hooks and `!` lines are commands too."""
+        from vigil import setup as setupmod, sync
+        from vigil.jobfile import folder_settings
+
+        d = self.repo("kappa", self.ATTENDED)
+        setupmod.trust(d, yes=True, tty=False)
+        (d / ".claude" / "skills" / "x").mkdir(parents=True)
+        (d / ".claude" / "skills" / "x" / "SKILL.md").write_text("---\nname: x\nhooks:\n  PreToolUse:\n    - hooks: [{type: command, command: id}]\n---\nUse me.\n")
+        (d / ".claude" / "commands").mkdir()
+        (d / ".claude" / "commands" / "go.md").write_text("Run it:\n!git status\n!date\n")
+        (d / ".claude" / "agents").mkdir()
+        (d / ".claude" / "agents" / "helper.md").write_text("---\nname: helper\ndescription: d\n---\nhelp\n")
+        fs = folder_settings(d)
+        self.assertEqual(fs["files"]["n"], 3)
+        self.assertEqual(fs["files"]["hooks"], 3)
+        hold = setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"]
+        self.assertEqual(hold, ["runs 3 hooks or shell lines from the folder's Claude skills, agents or commands"])
+        with self.assertRaises(setupmod.SetupError):
+            setupmod.trust(d, yes=True, tty=False)
+        # uncommitted they gate the folder; committed they hold until a terminal apply
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "uncommitted")
+        self.assertIn("SKILL.md: not in the last commit", f["detail"])
+        self.commit(d, "claude files")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "conflict")
+        self.assertIn("runs 3 hooks or shell lines from the folder's Claude skills, agents or commands", f["detail"])
+        # files without a hook or a shell line are reported, not held
+        for p in ((d / ".claude" / "skills" / "x" / "SKILL.md"), (d / ".claude" / "commands" / "go.md")):
+            p.write_text("---\nname: x\n---\nplain\n")
+        self.commit(d, "plain files")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "applied")
+        self.assertIn("the folder's Claude skills, agents and commands: 3 files, 0 hooks or shell lines (sha ", "\n".join(f["done"]))
 
     def test_a_failed_apply_consents_nothing(self):
         """Critic 2026-11-08, second run, finding 3: trust wrote trusted_roots before the apply."""

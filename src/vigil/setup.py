@@ -102,9 +102,10 @@ def question(folder: Path, jobs: list[dict]) -> str:
         marked.append("read your protected data")
     if any(r for j in jobs for r in j["hold"] if not r.startswith(("would act", "reads your protected"))):
         marked.append("run commands from the folder's Claude files without a prompt")
-    lines.append("Allow? Consent goes by folder: every job in this folder, now and later, is loaded within five minutes of "
-                 "its commit without a question (new ones are reported, not asked)"
-                 + (f"; the jobs marked so may {', '.join(marked)}." if marked else "."))
+    lines.append("Allow? Consent goes by folder: a committed job in this folder, now and later, is loaded within five minutes "
+                 "without a question, except one that would act as you without a prompt, read your protected data or run "
+                 "commands from the folder's Claude files: that waits for your `vigil apply` on a terminal"
+                 + (f"; the jobs marked so may {', '.join(marked)}, and your yes here loads them now." if marked else "."))
     return "\n".join(lines)
 
 
