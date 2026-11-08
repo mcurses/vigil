@@ -24,6 +24,9 @@ uv tool install .                # what launchd runs; after a version bump: uv t
 Then, once per machine, `vigil setup` (see "Commands"): it trusts the repositories under your code folder that hold a
 job file, turns the tick on, makes vigil's two interpreters and offers the plugin, each step saying what it did.
 
+A release is `scripts/release.sh <version>` on a clean main with `docs/releases/<version>.md` committed: it checks those
+and reinstalls.
+
 Python 3.11 or newer; no dependencies outside the standard library. launchd runs the installed copy, never a
 checkout, so a `git pull` changes no job until you reinstall; `vigil --version` says when the checkout you stand in
 is not what runs. To try the checkout itself, `uv run vigil …` there (or `PYTHONPATH=src python3 -m vigil …`).
