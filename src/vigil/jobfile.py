@@ -206,6 +206,13 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     for k in ("owner", "why", "model", "role", "brief", "profile", "account"):
         if isinstance(raw.get(k), str) and _CONTROL.search(raw[k]):
             raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
+    for k in ("owner", "why", "role", "prompt"):
+        hit = next((f for f in FRAMING if isinstance(raw.get(k), str) and f in raw[k]), None)
+        if hit:
+            raise JobFileError(f"{k} contains vigil's own framing line ({hit!r}): the session must be able to tell vigil's "
+                               "words from the job's, so a job file may not repeat them")
+    if isinstance(raw.get("prompt"), str) and _PROMPT_CONTROL.search(raw["prompt"]):
+        raise JobFileError("prompt may hold newlines and tabs, no other control characters or Unicode line separators")
     missing = [k for k in ("kind", "host", "owner", "why") if not raw.get(k)]
     if missing:
         raise JobFileError(f"missing required fields: {', '.join(missing)}")
@@ -283,7 +290,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
 _RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_CONFIG_DIR", "NODE_OPTIONS",
                  "VIGIL_STATE_DIR", "VIGIL_CONFIG", "VIGIL_CLAUDE", "VIGIL_LAUNCHCTL", "VIGIL_USAGE_COMMAND"}
 _RESERVED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "DYLD_", "LD_", "VIGIL_")
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+# control characters, and Unicode's own line separators (U+0085, U+2028, U+2029): str.splitlines() and most renderers
+# break a line there, so a one-line field could render as several above the prompt's fence (the security critic,
+# 2026-11-08, second run)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
+_PROMPT_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u0085\u2028\u2029]")  # a prompt may hold newlines and tabs
 def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
     """'run' is a string or a list. With shell = true the string goes to /bin/sh -c as is.
 
@@ -325,31 +336,10 @@ def folder_settings(folder: Path) -> dict | None:
     import hashlib
     import json
 
-    out: dict = {}
-    path = folder / ".claude" / "settings.json"
-    try:
-        data = path.read_bytes()
-    except OSError:
-        data = None
-    if data is not None:
-        out["sha"] = hashlib.sha256(data).hexdigest()[:12]
-        try:
-            cfg = json.loads(data)
-            perms = cfg.get("permissions") or {}
-            out["allow"] = len(perms.get("allow") or [])
-            hooks = cfg.get("hooks") or {}
-            out["hooks"] = sum(len(m.get("hooks") or []) if isinstance(m, dict) else 1
-                               for event in hooks.values() if isinstance(event, list) for m in event)
-            if perms.get("defaultMode"):
-                out["default_mode"] = str(perms["defaultMode"])
-            also = [k for k in ("env", "apiKeyHelper", "additionalDirectories", "enableAllProjectMcpServers",
-                                "enabledMcpjsonServers", "forceLoginMethod", "sandbox") if cfg.get(k)]
-            if perms.get("additionalDirectories"):
-                also.append("permissions.additionalDirectories")
-            if also:
-                out["also"] = also
-        except (ValueError, AttributeError, TypeError):
-            out["unreadable"] = True
+    out: dict = _read_settings(folder / ".claude" / "settings.json") or {}
+    local = _read_settings(folder / ".claude" / "settings.local.json")
+    if local:
+        out["local"] = local  # untracked, so the commit gate cannot see it: reported, never a reason to hold
     mcp = folder / ".mcp.json"
     try:
         mdata = mcp.read_bytes()
@@ -364,6 +354,56 @@ def folder_settings(folder: Path) -> dict | None:
             out["mcp"] = 0
             out["unreadable"] = True
     return out or None
+
+
+# the settings keys known to change nothing about what a session runs: every other key holds for consent and is named,
+# because Claude Code runs a command from more keys than any list of them knows (statusLine, otelHeadersHelper,
+# awsAuthRefresh, awsCredentialExport, enabledPlugins with extraKnownMarketplaces, and whatever comes next; the
+# security critic's second run, 2026-11-08). `hooks` and `permissions` are read apart.
+_INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "theme", "cleanupPeriodDays", "includeCoAuthoredBy",
+                   "outputStyle", "autoUpdates", "preferredNotifChannel", "verbose", "spinnerTipsEnabled",
+                   "alwaysThinkingEnabled", "effortLevel", "respectGitignore", "showTurnDuration", "disableAllHooks",
+                   "skipDangerousModePermissionPrompt", "messageIdleNotifThresholdMs", "autoCompactEnabled",
+                   "diffTool", "editorMode", "prefersReducedMotion", "showTurnDuration", "terminalProgressBarEnabled"}
+
+
+def _read_settings(path: Path) -> dict | None:
+    """One Claude Code settings file: its sha, the allow-rule and hook counts, defaultMode, and `also`, the keys that
+    are not known to be inert; `unreadable` when the JSON or the hooks' shape cannot be read (a hold, not a 0)."""
+    import hashlib
+    import json
+
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    out: dict = {"sha": hashlib.sha256(data).hexdigest()[:12]}
+    try:
+        cfg = json.loads(data)
+        if not isinstance(cfg, dict):
+            raise TypeError("not an object")
+        perms = cfg.get("permissions") or {}
+        out["allow"] = len(perms.get("allow") or [])
+        hooks = cfg.get("hooks") or {}
+        n = 0
+        for event, matchers in hooks.items():
+            if not isinstance(matchers, list):
+                raise TypeError(f"hooks.{event} is not a list")
+            for m in matchers:
+                if not isinstance(m, dict) or not isinstance(m.get("hooks"), list):
+                    raise TypeError(f"hooks.{event} holds an entry of unknown shape")
+                n += len(m["hooks"])
+        out["hooks"] = n
+        if perms.get("defaultMode"):
+            out["default_mode"] = str(perms["defaultMode"])
+        also = sorted(k for k in cfg if k not in _INERT_SETTINGS)
+        if perms.get("additionalDirectories"):
+            also.append("permissions.additionalDirectories")
+        if also:
+            out["also"] = also
+    except (ValueError, AttributeError, TypeError):
+        out["unreadable"] = True
+    return out
 
 
 def settings_hold(fs: dict | None) -> list[str]:
@@ -420,12 +460,7 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         # status can say "brief changed since apply"
         agent["brief_sha"], agent["brief_lines"] = brief_digest(root / brief)
     if raw.get("prompt"):
-        prompt = str(raw["prompt"])
-        hit = next((f for f in FRAMING if f in prompt), None)
-        if hit:
-            raise JobFileError(f"prompt contains vigil's own framing line ({hit!r}): the session must be able to tell vigil's "
-                               "words from the job's, so a prompt may not repeat them")
-        agent["prompt"] = prompt
+        agent["prompt"] = str(raw["prompt"])
     folder = folder_settings(Path(cwd) if cwd else root)
     if folder:
         agent["folder_settings"] = folder  # shown on the apply line; a change to the file is a settings change

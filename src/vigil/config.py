@@ -70,13 +70,32 @@ def _real(p) -> str:
     return os.path.realpath(os.path.expanduser(str(p)))
 
 
+_provisional: list[str] = []  # folders consented in this process only, while `vigil trust` applies before it writes
+
+
 def consented(folder) -> bool:
     """Whether this machine lets agent jobs of the repo at folder, or working in folder, run unattended (auto or
     bypassPermissions): a job file is a repo commit, and a commit must not become actions as the user without a
     person unless the user said so here. Consent goes by the folder, which the machine knows, not by the name a repo
     gives itself."""
     want = _real(folder)
-    return any(_real(p) == want for p in load().get("trusted_roots") or [])
+    return want in _provisional or any(_real(p) == want for p in load().get("trusted_roots") or [])
+
+
+class provisional:
+    """Consent for one folder inside this process only: `vigil trust` applies the file under it and writes the
+    folder into trusted_roots afterwards, so a failed apply consents nothing (the security critic, 2026-11-08)."""
+
+    def __init__(self, folder):
+        self.real = _real(folder)
+
+    def __enter__(self):
+        _provisional.append(self.real)
+        return self
+
+    def __exit__(self, *exc):
+        _provisional.remove(self.real)
+        return False
 
 
 def code_root() -> Path | None:

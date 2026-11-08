@@ -92,17 +92,14 @@ def _agent_field(a: dict, sub: str) -> str:
     if sub == "add_dirs":
         return "also works in " + ", ".join(v)
     if sub == "folder_settings":
-        mcp = (f"the folder's .mcp.json starts {v['mcp']} MCP server{'s' if v.get('mcp') != 1 else ''} (sha {v['mcp_sha']})"
-               if v.get("mcp_sha") else "")
-        if "sha" not in v:
-            return mcp
-        if v.get("unreadable"):
-            return f"the folder's own Claude settings are not valid JSON (sha {v['sha']})" + (f"; {mcp}" if mcp else "")
-        n, m = v.get("allow", 0), v.get("hooks", 0)
-        mode = f", defaultMode {v['default_mode']}" if v.get("default_mode") else ""
-        also = f" and set {', '.join(v['also'])}" if v.get("also") else ""
-        return (f"the folder's own Claude settings add {n} allow rule{'s' if n != 1 else ''} and {m} hook"
-                f"{'s' if m != 1 else ''}{mode}{also} (sha {v['sha']})") + (f"; {mcp}" if mcp else "")
+        parts = []
+        if "sha" in v:
+            parts.append(_settings_words("the folder's own Claude settings", v))
+        if v.get("local"):
+            parts.append(_settings_words("the folder's local Claude settings", v["local"]))
+        if v.get("mcp_sha"):
+            parts.append(f"the folder's .mcp.json starts {v['mcp']} MCP server{'s' if v.get('mcp') != 1 else ''} (sha {v['mcp_sha']})")
+        return "; ".join(parts)
     return str(v)
 
 
@@ -259,6 +256,15 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     if warnings and c.action != "unchanged":
         c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
     return c
+
+
+def _settings_words(what: str, v: dict) -> str:
+    if v.get("unreadable"):
+        return f"{what} cannot be read (not valid JSON, or hooks of unknown shape; sha {v['sha']})"
+    n, m = v.get("allow", 0), v.get("hooks", 0)
+    mode = f", defaultMode {v['default_mode']}" if v.get("default_mode") else ""
+    also = f" and set {', '.join(v['also'])}" if v.get("also") else ""
+    return f"{what} add {n} allow rule{'s' if n != 1 else ''} and {m} hook{'s' if m != 1 else ''}{mode}{also} (sha {v['sha']})"
 
 
 def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:

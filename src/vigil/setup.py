@@ -137,9 +137,23 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
             return ["nothing changed"]
-    out = [config.add_trusted(folder)]
-    out += apply_now(folder, applied_by="trust")
-    return out
+    return consent_and_apply(folder)
+
+
+def consent_and_apply(folder: Path) -> list[str]:
+    """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
+    an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
+    load minutes later what nobody saw applied (the security critic's second run, 2026-11-08). A conflict is not a
+    failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there."""
+    with config.provisional(folder):
+        try:
+            applied = apply_now(folder, applied_by="trust")
+        except (SystemExit, RuntimeError, OSError) as e:
+            raise SetupError(f"not applied and not consented: {e}; nothing changed, run `vigil trust {config.short(folder)}` "
+                             "again when it is fixed") from None
+    if applied and applied[0].startswith("not applied: "):
+        raise SetupError(f"{applied[0]}; the folder is not consented, nothing changed")
+    return [config.add_trusted(folder)] + applied
 
 
 def held_words(held: list[dict]) -> str:
@@ -260,8 +274,13 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                     agreed = False
             if agreed:
                 for d in candidates:
-                    out.append(config.add_trusted(d))
-                    out += ["  " + line for line in apply_now(d, applied_by="trust")]
+                    try:
+                        lines = consent_and_apply(d)
+                    except SetupError as e:
+                        out.append(f"{config.short(d)}: {e}")
+                        continue
+                    out.append(lines[0])
+                    out += ["  " + line for line in lines[1:]]
             else:
                 out.append("nothing trusted; `vigil trust <folder>` does one folder later")
         for d in held:
