@@ -25,7 +25,8 @@ Then, once per machine, `vigil setup` (see "Commands"): it trusts the repositori
 job file, turns the tick on, makes vigil's two interpreters and offers the plugin, each step saying what it did.
 
 A release is `scripts/release.sh <version>` on a clean main with `docs/releases/<version>.md` committed: it checks those
-and reinstalls.
+and reinstalls. A `v<version>` tag pushed to GitHub builds the wheel in Actions and attaches it to the release; a
+second Mac installs with `uv tool install git+https://github.com/mcurses/vigil@v<version>`.
 
 Python 3.11 or newer; no dependencies outside the standard library. launchd runs the installed copy, never a
 checkout, so a `git pull` changes no job until you reinstall; `vigil --version` says when the checkout you stand in

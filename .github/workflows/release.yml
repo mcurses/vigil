@@ -1,0 +1,64 @@
+# A `v<version>` tag builds the wheel and the sdist with uv and attaches them to the GitHub release of that tag.
+# `workflow_dispatch` builds the same files as a downloadable artifact and publishes nothing.
+# Install from a release with `uv tool install <wheel url>`, or from the tag with
+# `uv tool install git+https://github.com/mcurses/vigil@v<version>`.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build wheel and sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.0.1  # no moving v10 tag exists yet
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0-dev${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the tag against pyproject.toml
+        if: github.ref_type == 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          found="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
+          if [ "$found" != "$VERSION" ]; then
+            echo "The tag says $VERSION but pyproject.toml says $found; bump the version, then tag again." >&2
+            exit 1
+          fi
+
+      - name: Build
+        run: uv build --out-dir dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vigil-${{ steps.version.outputs.version }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ -f "docs/releases/$VERSION.md" ]; then
+            notes="--notes-file docs/releases/$VERSION.md"
+          else
+            notes="--generate-notes"
+          fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "vigil $VERSION" $notes
