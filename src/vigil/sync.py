@@ -36,7 +36,7 @@ def tick_job(every_s: int = EVERY_S) -> Job:
     return Job(
         project=PROJECT, name=JOB, kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
         host=[this_host()], owner="vigil", why="applies committed job files in trusted_roots by itself", root=root,
-        run=[sys.executable, "-P", "-m", "vigil", "sync", "run"], shell=False, cwd=root,
+        run=[sys.executable, "-P", "-m", "vigil", "sync", "run"], cwd=root,
         timeout=120, grace=60, run_at_load=True, restart_delay=10, builtin=True,
     )
 

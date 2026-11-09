@@ -20,22 +20,26 @@ RESERVED_PROJECT = "this-mac"  # the builtin feeds' project: a name no repo may 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
-    "kind", "run", "shell", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
+    "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "run_at_load", "restart_delay", "precheck", "protected",
     # agent jobs
-    "brief", "prompt", "profile", "model", "permission", "role", "max_usage", "linger", "bell",
+    "brief", "profile", "model", "permission", "role", "max_usage", "linger",
 }
-_AGENT_FIELDS = ("brief", "prompt", "profile", "model", "permission", "role", "max_usage", "linger", "bell")
-# retired in 0.6.0 (the suite owner's ruling on the leanness critic, 2026-11-05): no job used them, and they carried
-# most of the security findings; a file that names one is refused with the reason, so it can be brought back with a use
+_AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage", "linger")
+# retired fields (the suite owner's rulings on the leanness critic, 2026-11-05 for 0.6.0 and 2026-11-09 for 0.7.4): no
+# job used them, and they carried most of the security findings; a file that names one is refused with the reason, so
+# it can be brought back with a use
 _RETIRED_FIELDS = {
-    "account": "say profile; it is the same field",
-    "env": "a value there was a commit in the repo; a script reads its settings itself, and a session learns its job "
-           "from the prompt",
-    "channel": "the AXOS channel never comes up in a background session; bell wakes one",
-    "when_done": "a session is stopped when its turn is done; linger keeps it open for a while",
-    "overlap": "a run that finds the previous one still going is skipped, always",
-    "grace": "late is the timeout plus the interval, always",
+    "account": ("0.6.0", "say profile; it is the same field"),
+    "env": ("0.6.0", "a value there was a commit in the repo; a script reads its settings itself, and a session learns "
+                     "its job from its brief"),
+    "channel": ("0.6.0", "the AXOS channel never comes up in a background session"),
+    "when_done": ("0.6.0", "a session is stopped when its turn is done; linger keeps it open for a while"),
+    "overlap": ("0.6.0", "a run that finds the previous one still going is skipped, always"),
+    "grace": ("0.6.0", "late is the timeout plus the interval, always"),
+    "shell": ("0.7.4", "write the command as a list, or run a script file"),
+    "prompt": ("0.7.4", "a job's instructions live in a brief file in the repository, committed and gated like the job"),
+    "bell": ("0.7.4", "no job used it"),
 }
 _PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
 
@@ -55,7 +59,6 @@ class Job:
     why: str
     root: str
     run: list[str] | None = None
-    shell: bool = False
     cwd: str | None = None
     timeout: int | None = None
     grace: int | None = None
@@ -103,7 +106,6 @@ class Job:
             "why": self.why,
             "root": self.root,
             "run": self.run,
-            "shell": self.shell,
             "cwd": self.cwd or self.root,
             "timeout_s": self.timeout,
             "grace_s": self.effective_grace(),
@@ -198,7 +200,8 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         raise JobFileError("must be a table")
     retired = [k for k in raw if k in _RETIRED_FIELDS]
     if retired:
-        raise JobFileError("; ".join(f"{k} was retired in vigil 0.6.0: {_RETIRED_FIELDS[k]}" for k in retired))
+        raise JobFileError("; ".join(f"{k} was retired in vigil {_RETIRED_FIELDS[k][0]}: {_RETIRED_FIELDS[k][1]}"
+                                     for k in retired))
     unknown = set(raw) - _KNOWN_FIELDS
     if unknown:
         raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
@@ -206,13 +209,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     for k in ("owner", "why", "model", "role", "brief", "profile", "account"):
         if isinstance(raw.get(k), str) and _CONTROL.search(raw[k]):
             raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
-    for k in ("owner", "why", "role", "prompt"):
+    for k in ("owner", "why", "role"):
         hit = next((f for f in FRAMING if isinstance(raw.get(k), str) and f in raw[k]), None)
         if hit:
             raise JobFileError(f"{k} contains vigil's own framing line ({hit!r}): the session must be able to tell vigil's "
                                "words from the job's, so a job file may not repeat them")
-    if isinstance(raw.get("prompt"), str) and _PROMPT_CONTROL.search(raw["prompt"]):
-        raise JobFileError("prompt may hold newlines and tabs, no other control characters or Unicode line separators")
     missing = [k for k in ("kind", "host", "owner", "why") if not raw.get(k)]
     if missing:
         raise JobFileError(f"missing required fields: {', '.join(missing)}")
@@ -226,12 +227,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
 
     run = None
     warnings: list[str] = []
-    shell = bool(raw.get("shell", False))
     if kind == "script":
         if "run" not in raw:
             raise JobFileError("script jobs need 'run'")
-        run = _parse_run(raw["run"], shell, root, raw.get("cwd"))
-        if not shell and os.path.isabs(run[0]) and not os.path.exists(run[0]):
+        run = _parse_run(raw["run"], root, raw.get("cwd"))
+        if os.path.isabs(run[0]) and not os.path.exists(run[0]):
             warnings.append(f"{run[0]} does not exist (yet?)")
     cwd = raw.get("cwd")
     if cwd is not None:
@@ -246,13 +246,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if "precheck" in raw:
         if schedule.keepalive:
             raise JobFileError("a keepalive job takes no precheck")
-        precheck = _parse_run(raw["precheck"], shell, root, raw.get("cwd"))
-        if not shell and isinstance(raw["precheck"], str) and _SHELLISH.search(raw["precheck"]):
-            raise JobFileError("precheck looks like a shell command ($(...), a pipe, &&, ; or $VAR) but the job has "
-                               "no shell = true: without a shell it would be one literal argument, and "
-                               "`test -n \"$(...)\"` would always pass")
-    if kind == "agent" and shell and precheck is None:
-        raise JobFileError("agent jobs take shell only for a precheck")
+        precheck = _parse_run(raw["precheck"], root, raw.get("cwd"))
+        if isinstance(raw["precheck"], str) and _SHELLISH.search(raw["precheck"]):
+            raise JobFileError("precheck looks like a shell command ($(...), a pipe, &&, ; or $VAR), and vigil runs "
+                               "no shell: it would be one literal argument, and `test -n \"$(...)\"` would always "
+                               "pass; put the check in a script file and name that")
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
     protected = bool(raw.get("protected", False))
     if protected and kind == "agent":
@@ -272,7 +270,6 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         why=str(raw["why"]),
         root=str(root),
         run=run,
-        shell=shell,
         cwd=cwd,
         timeout=timeout,
         grace=None,
@@ -291,22 +288,17 @@ _RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_C
                  "VIGIL_STATE_DIR", "VIGIL_CONFIG", "VIGIL_CLAUDE", "VIGIL_LAUNCHCTL", "VIGIL_USAGE_COMMAND"}
 _RESERVED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "DYLD_", "LD_", "VIGIL_")
 # control characters, and Unicode's own line separators (U+0085, U+2028, U+2029): str.splitlines() and most renderers
-# break a line there, so a one-line field could render as several above the prompt's fence (the security critic,
+# break a line there, so a one-line field could render as several lines of the session's prompt (the security critic,
 # 2026-11-08, second run)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
-_PROMPT_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\u0085\u2028\u2029]")  # a prompt may hold newlines and tabs
-def _parse_run(value, shell: bool, root: Path, cwd: str | None) -> list[str]:
-    """'run' is a string or a list. With shell = true the string goes to /bin/sh -c as is.
 
-    Otherwise a string is split like a shell would, and a first word that names a file relative to
-    the job's directory becomes an absolute path, so `run = "bin/feed.py --once"` works.
+
+def _parse_run(value, root: Path, cwd: str | None) -> list[str]:
+    """'run' is a string or a list. A string is split like a shell would (no shell runs it), and a first word that
+    names a file relative to the job's directory becomes an absolute path, so `run = "bin/feed.py --once"` works.
     """
     import shlex
 
-    if shell:
-        if not isinstance(value, str):
-            raise JobFileError("with shell = true, run must be a string")
-        return ["/bin/sh", "-c", value]
     if isinstance(value, str):
         argv = shlex.split(value)
     elif isinstance(value, list) and all(isinstance(a, str) for a in value):
@@ -472,8 +464,9 @@ def settings_sha(fs: dict | None, part: str) -> str | None:
     return {"settings": fs.get("sha"), "mcp": fs.get("mcp_sha"), "files": (fs.get("files") or {}).get("sha")}[part]
 
 
-# vigil's own framing of a session's prompt (agent.build_prompt): a job's prompt may not contain these lines, or a
-# reader of the session could not tell vigil's words from the job's (the security critic's finding 3, 2026-11-08)
+# vigil's own framing of a session's prompt (agent.build_prompt): the job's owner, why and role go into it verbatim and
+# may not contain these lines, or a reader of the session could not tell vigil's words from the job's (the security
+# critic's finding 3, 2026-11-08)
 FRAMING = ("You are running unattended as the background job", "Your human is this job's owner")
 
 
@@ -485,9 +478,9 @@ def brief_digest(path: Path) -> tuple[str, int]:
 
 def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = None) -> dict:
     if "run" in raw:
-        raise JobFileError("agent jobs take a brief or a prompt, not run")
-    if not raw.get("brief") and not raw.get("prompt"):
-        raise JobFileError("agent jobs need a brief (a file in the repo) or a prompt")
+        raise JobFileError("agent jobs take a brief, not run")
+    if not raw.get("brief"):
+        raise JobFileError("agent jobs need a brief: a file in the repository the session reads")
     if schedule.keepalive:
         raise JobFileError("agent jobs cannot be keepalive yet")
     account = raw.get("profile", "default")  # the spec and the code keep the older name, account
@@ -509,8 +502,6 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         # recorded at apply, so a commit that changes the brief shows at the next diff and apply, and a run or
         # status can say "brief changed since apply"
         agent["brief_sha"], agent["brief_lines"] = brief_digest(root / brief)
-    if raw.get("prompt"):
-        agent["prompt"] = str(raw["prompt"])
     folder = folder_settings(Path(cwd) if cwd else root)
     if folder:
         agent["folder_settings"] = folder  # shown on the apply line; a change to the file is a settings change
@@ -537,10 +528,6 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
     else:
         raise JobFileError("agent jobs say permission explicitly: one of "
                            f"{', '.join(sorted(_PERMISSION_MODES))} (acceptEdits is the usual one)")
-    if "bell" in raw:
-        if not isinstance(raw["bell"], bool):
-            raise JobFileError("bell must be true or false")
-        agent["bell"] = raw["bell"]
     if "linger" in raw:
         lv = raw["linger"]
         agent["linger_s"] = 0 if lv in (0, "0", "0s") else parse_duration(lv)

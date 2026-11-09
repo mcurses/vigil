@@ -1,7 +1,7 @@
 {
   "board": "vigil",
   "title": "vigil",
-  "question": "Does any background job on this Mac need you, and did the runs stay within the allowance?",
+  "question": "Does any background job on this Mac need you, and what did the runs cost?",
   "description": "Background jobs on this Mac as vigil sees them: what needs a look, a small card per job with state, last and next run (and every job as one table, folded), and what the runs cost. Fed by `vigil board feed`, a vigil job installed by `vigil board connect`.",
   "sections": [
     { "id": "now", "title": "Now" },
@@ -14,7 +14,6 @@
     { "key": "week", "type": "Week", "title": "This week", "section": "jobs", "order": 0, "size": "full", "source": "vigil status --json and the week's run records", "why": "when each job ran and runs this week: runs to come, runs as long as they took, every failed or skipped run; frequent and always-on jobs as one line on top with the week's counts" },
     { "key": "jobs", "type": "Table", "title": "All jobs as a table", "section": "jobs", "order": 1000, "size": "full", "details": true, "source": "vigil status --json", "why": "the fallback view: every job in one table, when the cards above are not enough" },
     { "key": "runs", "type": "Chart", "title": "Runs per day", "section": "cost", "order": 0, "size": "l", "source": "vigil cost --json", "why": "how many runs each day ended ok, failed or were skipped" },
-    { "key": "tokens", "type": "Metric", "section": "cost", "order": 1, "size": "s", "source": "vigil cost --json", "why": "what the runs cost in tokens over seven days" },
-    { "key": "usage", "type": "Metric", "section": "cost", "order": 2, "size": "s", "source": "vigil cost --json", "why": "how much of the weekly allowance the jobs used: the binding 7-day window" }
+    { "key": "tokens", "type": "Metric", "section": "cost", "order": 1, "size": "s", "source": "vigil cost --json", "why": "what the runs cost in tokens over seven days" }
   ]
 }

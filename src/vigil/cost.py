@@ -1,8 +1,8 @@
-"""What runs cost: a run record per run (runs.jsonl), token sums from transcripts, usage snapshots, and `vigil cost`.
+"""What runs cost: a run record per run (runs.jsonl), token sums from transcripts, and `vigil cost`.
 
 Tokens are exact: summed from the session's transcript and its subagents' transcripts, one count per API message.
-Usage deltas (the profile's rate-limit % after the run minus before) are an upper bound, because other
-sessions on the same profile spend from the same windows at the same time.
+They are the cost figure. A record from before 0.7.4 may carry usage_delta (the profile's rate-limit % after the run
+minus before, an upper bound because other sessions share the windows); it is read past, not summed.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from vigil import state
 
-SCHEMA = 1  # of `vigil cost --json`; the window keys are Claude's own (five_hour, seven_day, seven_day_<model>, ...)
+SCHEMA = 2  # of `vigil cost --json`; 2 (0.7.4) dropped usage_delta and usage_delta_by_profile
 
 TOKEN_KEYS = {
     "input": "input_tokens",
@@ -68,26 +68,6 @@ def transcript_tokens(main: Path) -> dict:
     return {"total": total, "by_model": by_model, "messages": len(last)}
 
 
-def usage_delta(before: dict | None, after: dict | None) -> dict:
-    """Per window: after minus before, only where both readings belong to the same window (same reset time)."""
-    if not before or not after:
-        return {}
-    out = {}
-    for k, b in before.items():
-        a = after.get(k)
-        if not a or not _same_window(a.get("resets_at"), b.get("resets_at")):
-            continue
-        out[k] = round(float(a["used_percentage"]) - float(b["used_percentage"]), 2)
-    return out
-
-
-def _same_window(a, b) -> bool:
-    """The endpoint's reset time jitters by a second between readings; a new window resets hours later."""
-    if a is None or b is None:
-        return a is None and b is None
-    return abs(float(a) - float(b)) < 3600
-
-
 def append_run(project: str, job: str, record: dict) -> None:
     path = state.job_dir(project, job) / "runs.jsonl"
     state.ensure_dir(path.parent)
@@ -96,12 +76,16 @@ def append_run(project: str, job: str, record: dict) -> None:
 
 
 def read_runs(since: dt.datetime, project: str | None = None) -> list[dict]:
+    """The run records since a time, of installed jobs only: a directory without a spec.json is claimed by no job
+    (state.unclaimed_dirs), and its runs are not counted as a job's."""
     root = state.state_root()
     if not root.is_dir():
         return []
     out = []
     pattern = f"{project}/*/runs.jsonl" if project else "*/*/runs.jsonl"
     for f in sorted(root.glob(pattern)):
+        if not (f.parent / "spec.json").exists():
+            continue
         for line in f.read_text().splitlines():
             try:
                 r = json.loads(line)
@@ -127,7 +111,6 @@ def run_row(r: dict) -> dict:
         "duration_s": r.get("duration_s"), "work_s": round(work_seconds(r), 1), "turns": r.get("turns"),
         "profile": r.get("profile"), "model": r.get("model"), "session_id": r.get("session_id"),
         "tokens": (r.get("tokens") or {}).get("total"), "tokens_unknown": bool(r.get("tokens_error")),
-        "usage_delta": r.get("usage_delta") or {},
     }
 
 
@@ -135,12 +118,11 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime, with_run
     jobs: dict[str, dict] = {}
     total = {"runs": 0, "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0, "work_s": 0.0, "tokens": empty_tokens(),
              "tokens_unknown": 0}
-    profiles: dict[str, dict[str, float]] = {}
     for r in runs:
         key = f"{r['project']}/{r['job']}"
         j = jobs.setdefault(key, {"project": r["project"], "job": r["job"], "kind": r.get("kind"), "runs": 0,
                                   "skipped": 0, "failed": 0, "stopped": 0, "duration_s": 0.0, "work_s": 0.0,
-                                  "tokens": empty_tokens(), "tokens_unknown": 0, "by_model": {}, "usage_delta": {}})
+                                  "tokens": empty_tokens(), "tokens_unknown": 0, "by_model": {}})
         for agg in (j, total):
             if r.get("result") == "skipped":
                 agg["skipped"] += 1
@@ -162,13 +144,6 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime, with_run
             bm = j["by_model"].setdefault(model, empty_tokens())
             for k, v in toks.items():
                 bm[k] = bm.get(k, 0) + v
-        prof = r.get("profile")
-        for window, d in (r.get("usage_delta") or {}).items():
-            pj = j["usage_delta"].setdefault(prof or "?", {})
-            pj[window] = round(pj.get(window, 0) + d, 2)
-            if prof:
-                profiles.setdefault(prof, {})
-                profiles[prof][window] = round(profiles[prof].get(window, 0) + d, 2)
     for agg in (*jobs.values(), total):
         agg["duration_s"] = round(agg["duration_s"], 1)
         agg["work_s"] = round(agg["work_s"], 1)
@@ -178,11 +153,7 @@ def summarize(runs: list[dict], since: dt.datetime, until: dt.datetime, with_run
         "until": state.iso(until),
         "jobs": sorted(jobs.values(), key=lambda j: -sum(j["tokens"].values())),
         "total": total,
-        # summed usage deltas per profile and window: for seven_day windows this is the share of the
-        # profile's weekly allowance that vigil's runs used (an upper bound, see the module docstring)
-        "usage_delta_by_profile": profiles,
-        "note": "tokens are exact, or a floor where tokens_unknown counts runs without a transcript count; "
-                "usage deltas are an upper bound (other sessions share the profile's windows)",
+        "note": "tokens are exact, or a floor where tokens_unknown counts runs without a transcript count",
     }
     if with_runs:  # every run in the period, oldest first, with the same work rule as the sums
         out["runs"] = [run_row(r) for r in sorted(runs, key=lambda r: r.get("start") or "")

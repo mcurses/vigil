@@ -18,7 +18,7 @@ TEMPLATE = '''\
 # [job.feed]
 # kind    = "script"
 # run     = "bin/feed.py --once"  # a string (split like a shell would; a path relative to the repo becomes absolute)
-#                                 # or a list ["bin/feed.py", "--once"]; with shell = true the string goes to /bin/sh -c
+#                                 # or a list ["bin/feed.py", "--once"]; no shell runs it: a pipe goes in a script file
 # every   = "5m"                  # one schedule: every (30s, 5m, 1h30m, 2d) | at = "02:30" (or a list of HH:MM) |
 #                                 # calendar = {{ weekday = 1, hour = 9, minute = 0 }} (weekday 0-7, 0 and 7 are Sunday;
 #                                 # also day, month) | keepalive = true (restarted when it exits) |
@@ -29,15 +29,15 @@ TEMPLATE = '''\
 # why     = "the board stays current"   # required: one line a stranger understands
 # timeout = "2m"                  # stops the run's whole process group; the heartbeat records "timeout"
 # cwd     = "."                   # working directory, relative to the repo (default: the repo)
-# precheck = "test -n \\"$(git log --since=\\"$VIGIL_LAST_RAN\\" -- src)\\""  # the run goes ahead only if this exits 0;
-#                                 # a precheck like this one needs shell = true (it also applies to run)
+# precheck = "bin/changed-since-last-run.sh src"  # the run goes ahead only if this exits 0 ($VIGIL_LAST_RAN
+#                                 # holds the last run's start); a command with $(...), a pipe or && goes in a script
 # run_at_load = false             # also run when the agent is loaded
 # restart_delay = "10s"           # keepalive jobs: launchd's minimum time between restarts
 
 # ---- an agent job: a run is a Claude Code background session -------------------------------------------------
 # [job.daily-round]
 # kind       = "agent"
-# brief      = "docs/ROUND.md"    # a file in the repo the session reads; or prompt = "..."
+# brief      = "docs/ROUND.md"    # required: a file in the repo the session reads, committed like this file
 # profile    = "default"          # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>); the
 #                                 # folder must be trusted by it: run `claude` there once under that profile
 # model      = "sonnet"
@@ -49,10 +49,8 @@ TEMPLATE = '''\
 # owner      = "role:maintainer"
 # why        = "daily round: health, inbox, open questions"
 # max_usage  = 90                 # skip the run when the profile's 5-hour, 7-day or this model's 7-day window is above this percent
-# linger     = "30m"              # keep the session open after its turn (default: closed at once; until the
-#                                 # timeout when bell = true, the one case where an answer can wake it)
-# role       = "maintainer"       # AXOS only: the role the session claims. AXOS is optional: without it agent jobs
-# bell       = true               # run as well; bell lets an AXOS message wake the lingering session
+# linger     = "30m"              # keep the session open after its turn, so you can answer it (default: closed at once)
+# role       = "maintainer"       # AXOS only: the role the session claims. AXOS is optional: agent jobs run without it
 '''
 
 

@@ -42,6 +42,8 @@ def _comparable(spec: dict | None) -> dict | None:
         return None
     out = {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by")}
     out["protected"] = bool(out.get("protected"))  # a spec from before 0.6.6 has no key: not a change
+    if not out.get("shell"):
+        out.pop("shell", None)  # retired in 0.7.4; an installed spec still says false, which is no change
     if isinstance(out.get("agent"), dict):  # a spec installed before the cleanup still carries the retired keys
         out["agent"] = {k: v for k, v in out["agent"].items() if k not in _GONE_AGENT_KEYS}
     return out
@@ -55,8 +57,8 @@ def changed_keys(old_spec: dict | None, spec: dict) -> list[str]:
 
 def changed_fields(old_spec: dict | None, spec: dict) -> str:
     """The spec fields a commit changes, old -> new, for every action that writes a spec: a schedule change must not
-    hide a new command, shell, permission, cwd, env or precheck behind "launchd agent changes". The agent table is
-    shown field by field, and a changed prompt as a diff, so no change hides behind a cut or an identical summary."""
+    hide a new command, permission, cwd, env or precheck behind "launchd agent changes". The agent table is shown
+    field by field, so no change hides behind a cut or an identical summary."""
     old = _comparable(old_spec) or {}
     parts = []
     for k in changed_keys(old_spec, spec):
@@ -67,19 +69,14 @@ def changed_fields(old_spec: dict | None, spec: dict) -> str:
         for sub in sorted(set(oa) | set(na)):
             if oa.get(sub) == na.get(sub) or sub in ("brief_sha", "brief_lines"):
                 continue  # the brief's sha and length show with the brief itself
-            if sub == "prompt" and oa.get(sub) and na.get(sub):
-                diff = difflib.unified_diff(oa[sub].splitlines(), na[sub].splitlines(), "prompt before", "prompt now",
-                                            lineterm="", n=1)
-                parts.append("agent prompt:\n    " + "\n    ".join(diff))
-            else:
-                parts.append(f"agent {sub}: {_agent_field(oa, sub)} -> {_agent_field(na, sub)}")
+            parts.append(f"agent {sub}: {_agent_field(oa, sub)} -> {_agent_field(na, sub)}")
         if (oa.get("brief") == na.get("brief") and oa.get("brief") and oa.get("brief_sha") != na.get("brief_sha")):
             parts.append(f"agent brief: {_agent_field(oa, 'brief')} -> {_agent_field(na, 'brief')}")
     return "; ".join(parts)
 
 
 def _agent_field(a: dict, sub: str) -> str:
-    """One field of the agent table in words: the prompt whole, the brief with the sha and length recorded."""
+    """One field of the agent table in words: the brief with the sha and length recorded."""
     v = a.get(sub)
     if v in (None, "", False):
         return "-"
@@ -87,8 +84,6 @@ def _agent_field(a: dict, sub: str) -> str:
         if a.get("brief_sha"):
             return f"brief {v} (sha {a['brief_sha']}, {a.get('brief_lines')} lines)"
         return f"brief {v} (content not recorded; apply records it)"
-    if sub == "prompt":
-        return f"prompt {v!r}"
     if sub == "add_dirs":
         return "also works in " + ", ".join(v)
     if sub == "folder_settings":
@@ -309,7 +304,7 @@ def _within(path: str, root: str) -> bool:
 
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
 # firing at load, is asked about like a new command (the security critic's third run, 2026-11-08)
-_WHAT_RUNS = {"run", "shell", "env", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
+_WHAT_RUNS = {"run", "env", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
 
 
 def _launcher_sha(spec: dict) -> str:
@@ -422,8 +417,6 @@ def describe(spec: dict, key: str) -> str:
     if key in ("run", "precheck"):
         if not v:
             return "-"
-        if spec.get("shell") and len(v) == 3 and v[:2] == ["/bin/sh", "-c"]:
-            return f"SHELL {v[-1]!r}"
         return shlex.join(v)
     if key == "env":
         return "{" + ", ".join(sorted(v)) + "}" if v else "-"
@@ -437,8 +430,6 @@ def describe(spec: dict, key: str) -> str:
         out.append(f"permission {perm}{tag}" if perm else "permission from the profile's default")
         if a.get("brief"):
             out.append(_agent_field(a, "brief"))
-        if a.get("prompt"):
-            out.append(_agent_field(a, "prompt"))
         if a.get("folder_settings"):
             out.append(_agent_field(a, "folder_settings"))
         if a.get("add_dirs"):
@@ -446,11 +437,7 @@ def describe(spec: dict, key: str) -> str:
         for k in ("model", "role"):
             if a.get(k):
                 out.append(f"{k} {a[k]}")
-        if a.get("bell"):
-            out.append("bell (AXOS mail wakes it)")
         return ", ".join(out)
-    if key == "shell":
-        return "SHELL" if v else "no shell"
     if key == "protected":
         return "PROTECTED DATA (runs on vigil's granted interpreter)" if v else "no protected data"
     if v is None:

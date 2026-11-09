@@ -106,7 +106,7 @@ def feed_job(board_id: str, every_s: int, kind: str = "board") -> Job:
         project=PROJECT, name=KINDS[kind]["job"], kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
         host=[this_host()], owner="vigil", why=f"feeds {KINDS[kind]['what']} {board_id} in vinea", root=root,
         # -P: the working directory (the state root) is not on the import path, so nothing planted there runs
-        run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], shell=False, cwd=root,
+        run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], cwd=root,
         timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
         builtin=True, board=board_id,
     )
@@ -250,20 +250,6 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     tokens = {"label": "tokens, 7 days", "value": cost.fmt_tokens(total) + ("+?" if unknown else ""),
               "sub": (f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
                       f"{summ['total']['runs']} runs" + (f", {unknown} uncounted" if unknown else ""))[:120]}
-    from vigil.agent import window_name
-
-    by_prof = summ["usage_delta_by_profile"]
-    # every 7-day window, general and per model: the one that binds the runs is whichever is highest
-    weekly = sorted(((v, p, w) for p, ws in by_prof.items() for w, v in ws.items()
-                     if w.startswith("seven_day") and v is not None), reverse=True)
-    if weekly:
-        worst, prof, window = weekly[0]
-        usage = {"label": f"{window_name(window)} window used by jobs", "value": f"{worst:g}", "unit": "%",
-                 "sub": ", ".join(f"{window_name(w)} on {p} {v:g}%" for v, p, w in weekly[:3])[:120],
-                 "meter": {"value": min(worst, 100), "max": 100, "tone": "bad" if worst > 50 else "warn" if worst > 25 else "ok"}}
-    else:
-        usage = {"label": "weekly allowance used by jobs", "value": "-", "sub": "no usage readings from agent runs yet",
-                 "tone": "muted"}
     made: dict[str, tuple] = {"summary": ("Summary", summary), "attention": ("Status", attention)}
     made["week"] = week_card(jobs, runs, now)  # the week grid above the cards (the reader's word, 2026-11-07)
     made.update(job_cards(jobs, now))
@@ -271,7 +257,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     made["jobs"] = ("Table", table, {"title": "All jobs as a table", "section": "jobs", "size": "full", "order": 1000,
                                      "details": True,
                                      "why": "the fallback view: every job in one table, when the cards above are not enough"})
-    made.update({"runs": ("Chart", chart), "tokens": ("Metric", tokens), "usage": ("Metric", usage)})
+    made.update({"runs": ("Chart", chart), "tokens": ("Metric", tokens)})
     return made
 
 

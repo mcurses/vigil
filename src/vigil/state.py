@@ -123,6 +123,18 @@ def update_heartbeat(project: str, job: str, **fields) -> dict:
     return hb
 
 
+def unclaimed_dirs() -> list[Path]:
+    """Job directories that hold a run's traces (runs.jsonl or heartbeat.json) but no spec.json: no installed job
+    claims them (a job that left its file, or moved to another project name). `cost` skips them and `status -v`
+    names them; nothing deletes them, a person does."""
+    root = state_root()
+    if not root.is_dir():
+        return []
+    return sorted(j for p in root.iterdir() if p.is_dir() for j in p.iterdir()
+                  if j.is_dir() and not (j / "spec.json").exists()
+                  and ((j / "runs.jsonl").exists() or (j / "heartbeat.json").exists()))
+
+
 def installed_specs(project: str | None = None, include_unreadable: bool = False) -> list[dict]:
     """Every installed spec. With include_unreadable, a spec.json that is not valid JSON is returned too, as
     {"project", "job", "unreadable": why}, so a status can show it instead of hiding it."""

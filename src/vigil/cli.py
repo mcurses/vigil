@@ -9,7 +9,6 @@ import sys
 from pathlib import Path
 
 from vigil import __version__, apply as applymod, config, launchd, runner, state, status as statusmod
-from vigil.agent import window_name
 from vigil.config import ConfigError
 from vigil.jobfile import JobFileError, find_job_file, load
 from vigil.schedule import ScheduleError, format_duration
@@ -236,6 +235,11 @@ def cmd_status(args) -> int:
                 print(f"  late since {j['late_since']}")
             if j["last_log"]:
                 print(f"  last log {j['last_log']}")
+        if not args.project and not args.owner:
+            stray = state.unclaimed_dirs()
+            if stray:
+                print(f"\n{len(stray)} state director{'ies belong' if len(stray) != 1 else 'y belongs'} to no installed "
+                      f"job: {', '.join(str(d) for d in stray)}; `vigil cost` skips them; remove them by hand")
     return 0
 
 
@@ -258,18 +262,15 @@ def cmd_cost(args) -> int:
     if not data["jobs"]:
         print("no runs in this period")
         return 0
-    rows = [("JOB", "RUNS", "SKIPPED", "FAILED", "STOPPED", "TIME", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE",
-             "USAGE Δ")]
-    for j in [*data["jobs"], {**data["total"], "project": "", "job": "TOTAL", "usage_delta": {}}]:
+    rows = [("JOB", "RUNS", "SKIPPED", "FAILED", "STOPPED", "TIME", "INPUT", "OUTPUT", "CACHE READ", "CACHE WRITE")]
+    for j in [*data["jobs"], {**data["total"], "project": "", "job": "TOTAL"}]:
         t = j["tokens"]
-        delta = "; ".join(f"{prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items()) if v)
-                          for prof, ws in sorted(j["usage_delta"].items()) if any(ws.values())) or "-"
         name = f"{j['project']}/{j['job']}" if j["project"] else j["job"]
         q = "?" if j.get("tokens_unknown") else ""  # a floor: some runs gave no count
         rows.append((name, str(j["runs"]), str(j["skipped"]), str(j["failed"]), str(j.get("stopped", 0)),
                      format_duration(j["work_s"]),
                      cost.fmt_tokens(t["input"]) + q, cost.fmt_tokens(t["output"]) + q,
-                     cost.fmt_tokens(t["cache_read"]) + q, cost.fmt_tokens(t["cache_write"]) + q, delta))
+                     cost.fmt_tokens(t["cache_read"]) + q, cost.fmt_tokens(t["cache_write"]) + q))
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
@@ -279,20 +280,15 @@ def cmd_cost(args) -> int:
               "unreadable; `vigil status -v` names it)")
     if args.runs and data.get("runs"):
         print("\nEach run (WORK is the work, TOTAL the whole run with its linger):")
-        rows = [("START", "JOB", "TRIGGER", "RESULT", "WORK", "TOTAL", "OUTPUT", "USAGE Δ")]
+        rows = [("START", "JOB", "TRIGGER", "RESULT", "WORK", "TOTAL", "OUTPUT")]
         for r in data["runs"]:
             t = r["tokens"] or {}
-            delta = ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(r["usage_delta"].items()) if v) or "-"
             rows.append(((r["start"] or "?")[:16].replace("T", " "), f"{r['project']}/{r['job']}", r["trigger"] or "?",
                          r["result"] or "?", format_duration(r["work_s"]), format_duration(r["duration_s"] or 0),
-                         (cost.fmt_tokens(t["output"]) if t else "?" if r["tokens_unknown"] else "-"), delta))
+                         (cost.fmt_tokens(t["output"]) if t else "?" if r["tokens_unknown"] else "-")))
         widths = [max(len(x[i]) for x in rows) for i in range(len(rows[0]))]
         for x in rows:
             print("  ".join(c.ljust(w) for c, w in zip(x, widths)).rstrip())
-    if data["usage_delta_by_profile"]:
-        print("\nShare of each profile's windows used by these runs (upper bound):")
-        for prof, ws in sorted(data["usage_delta_by_profile"].items()):
-            print(f"  {prof}: " + ", ".join(f"{window_name(w)} {v:+g}%" for w, v in sorted(ws.items())))
     print(f"\n{data['note']}")
     return 0
 
@@ -322,28 +318,24 @@ def cmd_once(args) -> int:
     if when <= state.now():
         raise SystemExit(f"vigil: {args.at} has passed")
     if bool(args.run) == bool(args.agent):
-        raise SystemExit("vigil: name what runs: --run <command>, or --agent with --brief <file> or --prompt <text>")
-    if args.agent and bool(args.brief) == bool(args.prompt):
-        raise SystemExit("vigil: an agent one-off takes --brief <file> or --prompt <text>")
+        raise SystemExit("vigil: name what runs: --run <command>, or --agent with --brief <file>")
+    if args.agent and not args.brief:
+        raise SystemExit("vigil: an agent one-off takes --brief <file>, a file in the repository")
     name = args.name or "once-" + when.strftime("%Y%m%d-%H%M")
     if any(j.name == name for j in project.jobs):
         raise SystemExit(f"vigil: {path} already has a job {name}; pass --name")
     owner = args.owner or (f"role:{args.role}" if args.role else None)
     if not owner:
         raise SystemExit("vigil: pass --owner (or --role, which owns the job then)")
-    why = args.why or (f"one-off: {args.brief or args.prompt}" if args.agent else f"one-off: {args.run}")
+    why = args.why or (f"one-off: {args.brief}" if args.agent else f"one-off: {args.run}")
     fields: list[tuple[str, object]] = [("kind", "agent" if args.agent else "script")]
     if args.run:
         fields.append(("run", args.run))
-        if args.shell:
-            fields.append(("shell", True))
     if args.agent and not args.permission:
         args.permission = "acceptEdits"
-    for key in ("brief", "prompt", "profile", "model", "permission", "role"):
+    for key in ("brief", "profile", "model", "permission", "role"):
         if getattr(args, key):
             fields.append((key, getattr(args, key)))
-    if args.bell:
-        fields.append(("bell", True))
     # host defaults to the platform, not this machine's name: the entry lands in a tracked file
     fields += [("once", True), ("at", when.strftime("%Y-%m-%d %H:%M")), ("host", args.host or "mac"),
                ("owner", owner), ("why", why)]
@@ -616,7 +608,7 @@ def main(argv: list[str] | None = None) -> int:
                     "vigil/jobs.toml, apply installs them on this Mac, status says whether each is ok, failing or late.",
         epilog="Start here: `vigil init` writes an annotated vigil/jobs.toml in this project. "
                "Jobs run while the Mac is awake: launchd fires a missed time on wake, nothing runs while the Mac is off. "
-               "AXOS (role, bell) is optional: agent jobs run without it.",
+               "AXOS (role) is optional: agent jobs run without it.",
     )
     ap.add_argument("--version", action=_Version, help="the installed version (and whether this checkout differs)")
     sub = ap.add_subparsers(dest="cmd", metavar="<command>")
@@ -646,7 +638,7 @@ def main(argv: list[str] | None = None) -> int:
                        help="per job: why it exists, the job file it comes from, the session and profile, the "
                             "attach command, the last log")
         p.set_defaults(fn=cmd_status)
-    p = sub.add_parser("cost", help="what the runs cost: runs, tokens and usage deltas per job")
+    p = sub.add_parser("cost", help="what the runs cost: runs, time and tokens per job")
     p.add_argument("--week", action="store_true", help="the last 7 days (the default)")
     p.add_argument("--days", type=int, default=7, help="the last N days")
     p.add_argument("--since", help="from this date or ISO time instead")
@@ -668,21 +660,18 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_stop)
     p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it",
                                  description="Adds a [job.<name>] entry to the project's job file, a tracked file: "
-                                             "the prompt, brief, role and why you give land in the repository."))
+                                             "the brief, role and why you give land in the repository."))
     p.add_argument("at", help='when, as "YYYY-MM-DD HH:MM" (local time)')
     p.add_argument("--name", help="job name (default: once-<date>-<time>)")
     p.add_argument("--run", help="a script job: the command, as in the job file")
-    p.add_argument("--shell", action="store_true", help="with --run: through /bin/sh -c")
-    p.add_argument("--agent", action="store_true", help="an agent job: a Claude session with a brief or a prompt")
+    p.add_argument("--agent", action="store_true", help="an agent job: a Claude session with a brief")
     p.add_argument("--brief", help="the brief file, inside the repository")
-    p.add_argument("--prompt", help="the prompt text")
     p.add_argument("--profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
     p.add_argument("--model")
     p.add_argument("--permission",
                    help="an agent one-off's permission mode (default acceptEdits; auto and bypassPermissions need this "
                         "repo's folder in the local config's trusted_roots)")
     p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
-    p.add_argument("--bell", action="store_true", help="let an AXOS message wake the lingering session")
     p.add_argument("--timeout", help="e.g. 90m")
     p.add_argument("--owner")
     p.add_argument("--why")

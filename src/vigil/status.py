@@ -8,7 +8,7 @@ from pathlib import Path
 
 from vigil import launchd, state
 from vigil.jobfile import JOB_FILE, this_host
-from vigil.runner import _same_process
+from vigil.runner import _same_process, healthy_life_s
 from vigil.schedule import Schedule
 
 SCHEMA = 1
@@ -69,6 +69,11 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     crashed = hb.get("state") == "running" and not running
     done_end = state.parse_iso(hb.get("last_done_end")) or (None if hb.get("last_held") else last_end)
     late = None if running else sched.late_since(now, done_end, applied_at, int(spec["grace_s"]))
+    failures = hb.get("consecutive_failures", 0)
+    healthy = healthy_life_s(spec)
+    current = state.parse_iso(hb.get("current_start")) if running else None
+    if healthy is not None and current and (now - current).total_seconds() >= healthy:
+        failures = 0  # a keepalive run alive past its restart delay is healthy; the end of the run records it so
 
     if running:
         st = "running"
@@ -125,7 +130,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         # a late or unloaded job's launchd schedule is not firing, so a predicted next run would mislead
         "next_run": None if late or not is_loaded else state.iso(sched.next_run(now, last_start, applied_at)),
         "runs": hb.get("runs", 0),
-        "consecutive_failures": hb.get("consecutive_failures", 0),
+        "consecutive_failures": failures,
         "last_error": hb.get("last_error"),  # why the last run failed or was skipped (precheck, usage gate)
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),

@@ -71,7 +71,7 @@ ONCE_EARLY_S = 60
 
 # every key the wrapper reads from a spec; an older vigil's spec that lacks one fails the run loudly instead of
 # running without a timeout or a grace (spec.json carries no version: the keys are the contract)
-SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "why", "root", "run", "shell", "cwd",
+SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "why", "root", "run", "cwd",
              "timeout_s", "grace_s", "env", "overlap", "run_at_load", "restart_delay_s", "agent", "precheck")
 
 
@@ -180,7 +180,7 @@ def _reap_orphan(spec: dict) -> None:
         what = _stop_agent_leftovers(spec, hb)
         if what:
             state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
-                                   bell_pid=None, last_error=f"wrapper had died; {what}")
+                                   last_error=f"wrapper had died; {what}")
         return
     if not pid:
         return
@@ -322,7 +322,8 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
             error = blocked_hint(log_path.read_text(errors="replace")[-20000:], spec)
         except OSError:
             pass
-    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra={"kind": "script"})
+    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra={"kind": "script"},
+                   healthy_after_s=healthy_life_s(spec))
 
 
 def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
@@ -359,13 +360,9 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         try:
             if drift and unattended:
                 raise agent.AgentError("; ".join(drift) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
-            reading = agent.read_usage(account, env)
-            extra["usage_before"] = reading[0]
-            if reading[0] is None:
-                log.write(f"# usage before: {reading[1]}\n")
             limit = spec["agent"].get("max_usage")
-            if limit is not None:
-                go, why = agent.usage_gate(account, float(limit), env, reading, spec["agent"].get("model"))
+            if limit is not None:  # the one usage reading of a run: the gate's; tokens are what a run cost
+                go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model"))
                 log.write(f"# usage: {why}\n")
                 if not go:
                     result, code = "skipped", 0
@@ -388,10 +385,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 profile=info["profile"], role=info.get("role"), agent_state="starting",
             )
             extra["role"] = info.get("role")  # the role the session was asked to claim; AXOS says who claimed what
-            try:
-                result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
-            finally:
-                agent.stop_bell(info.get("bell"), log)
+            result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
             extra["work_s"] = info.get("work_s")  # start to the first done; None when the session never got there
             extra["turns"] = info.get("turns", 0)
             if result == "timeout":
@@ -426,13 +420,6 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                                              else f"no usage figures in {counted['messages']} messages of {tpath}"
                                              if counted["messages"] else f"no token counts in {tpath}")
                     log.write(f"# tokens: unknown ({extra['tokens_error']})\n")
-            after, why_after = agent.read_usage(account, env)
-            extra["usage_after"] = after
-            extra["usage_delta"] = cost.usage_delta(extra.get("usage_before"), after)
-            log.write(f"# usage after: {agent.describe_usage(after) if after is not None else why_after}\n")
-            if extra["usage_delta"]:
-                log.write("# usage delta (upper bound): " + ", ".join(
-                    f"{agent.window_name(k)} {v:+g}%" for k, v in sorted(extra["usage_delta"].items())) + "\n")
         except _Skip as e:
             error = str(e)
         except (agent.AgentError, config.ConfigError) as e:
@@ -447,15 +434,32 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra)
 
 
-def _finish(project, job, start, log_path, result, code, trigger, error=None, extra=None) -> int:
+KEEPALIVE_HEALTHY_FLOOR_S = 60
+
+
+def healthy_life_s(spec: dict) -> float | None:
+    """For a keepalive job: how long a run must have lived to count as healthy, its restart delay but at least a
+    minute (launchd's default delay is 10 s, too short to tell a life from a crash loop). None for any other job."""
+    if not (spec.get("schedule") or {}).get("keepalive"):
+        return None
+    return max(float(spec.get("restart_delay_s") or 0), KEEPALIVE_HEALTHY_FLOOR_S)
+
+
+def _finish(project, job, start, log_path, result, code, trigger, error=None, extra=None,
+            healthy_after_s: float | None = None) -> int:
     end = state.now()
     hb = state.read_heartbeat(project, job)
+    streak = int(hb.get("consecutive_failures", 0))
+    if healthy_after_s is not None and (end - start).total_seconds() >= healthy_after_s:
+        # a keepalive run never ends ok: one that lived past its restart delay was healthy, and the failures before
+        # it are history (the leanness critic, 2026-11-09: two bridges showed 3 and 4 while running fine for days)
+        streak = 0
     if result == "ok":
         failures = 0
     elif result in ("skipped", "stopped"):
-        failures = int(hb.get("consecutive_failures", 0))  # a stop is a decision, not a failure
+        failures = streak  # a stop is a decision, not a failure
     else:
-        failures = int(hb.get("consecutive_failures", 0)) + 1
+        failures = streak + 1
     fields = dict(
         state=result,
         pid=None,
@@ -492,8 +496,6 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     if "work_s" in extra:
         fields["last_work_s"] = extra["work_s"]
         fields["last_turns"] = extra["turns"]
-    if extra.get("usage_delta") is not None and "usage_after" in extra:
-        fields["last_usage_delta"] = extra["usage_delta"]
     state.update_heartbeat(project, job, **fields)
     cost.append_run(project, job, {
         "project": project, "job": job, "trigger": trigger,
@@ -516,9 +518,8 @@ def stop_job(spec: dict) -> str:
 
 
 def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
-    """A dead agent wrapper leaves its Claude session (and its bell) running until something stops them: stop the
-    session this job's heartbeat recorded, under the job's profile, and the bell while its pid still leads a group.
-    Returns what was done, or None when there was nothing recorded."""
+    """A dead agent wrapper leaves its Claude session running until something stops it: stop the session this job's
+    heartbeat recorded, under the job's profile. Returns what was done, or None when there was nothing recorded."""
     from vigil import agent
 
     done = []
@@ -530,10 +531,6 @@ def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
             done.append(f"stopped its session {session}")
         except (agent.AgentError, OSError, subprocess.SubprocessError) as e:
             done.append(f"could not stop its session {session}: {e}")
-    bell = hb.get("bell_pid")
-    if bell and _same_process(bell, hb.get("bell_start")) and _leads_group(bell):
-        _kill_group(bell, signal.SIGTERM)
-        done.append(f"stopped its bell (pid {bell})")
     return " and ".join(done) if done else None
 
 
@@ -551,7 +548,7 @@ def _stop_wrapper(spec: dict) -> str:
             what = _stop_agent_leftovers(spec, hb)
             if what:
                 state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
-                                       bell_pid=None, last_error=f"wrapper had died; {what}")
+                                       last_error=f"wrapper had died; {what}")
                 return f"wrapper gone; {what}"
             return "not running (stale heartbeat)"
         if _same_process(pid, hb.get("pid_start")) and _leads_group(pid):
