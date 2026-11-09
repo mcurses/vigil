@@ -10,6 +10,7 @@ import plistlib
 import re
 import stat
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +18,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from vigil import apply as applymod, launchd, runner, state, status as statusmod
 from vigil.jobfile import JobFileError, load
@@ -232,6 +234,22 @@ class JobFileTests(unittest.TestCase):
         self.assertEqual(j.label, "vigil.demo-app.feed")
         self.assertEqual(j.run, [str(self.tmp.resolve() / "bin/feed.py"), "--once"])
         self.assertEqual(j.to_spec()["grace_s"], 180)
+
+    def test_why_is_at_most_300_characters(self):
+        """Critic 2026-11-09, finding 3: the prompt carries why whole, the trust question cuts its line at 300."""
+        body = """
+            [job.feed]
+            kind = "script"
+            run = "/usr/bin/true"
+            every = "5m"
+            host = "any"
+            owner = "role:po"
+            why = "{why}"
+        """
+        self.assertEqual(load(self.write(body.format(why="w" * 300))).jobs[0].why, "w" * 300)
+        with self.assertRaises(JobFileError) as cm:
+            load(self.write(body.format(why="w" * 301)))
+        self.assertIn("why is longer than 300 characters: say it shorter; the trust question shows it whole", str(cm.exception))
 
     def test_precheck_parses(self):
         p = self.write("""
@@ -2814,6 +2832,30 @@ class RunnerTests(unittest.TestCase):
         runner.run_job(s, "manual")  # vigil run means now: no precheck
         self.assertTrue(marker.exists())
 
+    def test_a_precheck_timeout_kills_what_it_started(self):
+        """Critic 2026-11-09, finding 2: a timed-out precheck left the shell's children running in their group."""
+        pidfile = self.tmp / "pgid"
+        s = self.spec(["/usr/bin/true"])
+        s["precheck"] = ["/bin/sh", "-c", f"echo $$ > {pidfile}; echo started; sleep 60 & sleep 60"]
+        with mock.patch.object(runner, "PRECHECK_TIMEOUT_S", 1):
+            self.assertEqual(runner.run_job(s, "launchd"), 0)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual(hb["last_result"], "skipped")
+        self.assertIn("precheck exited 124: precheck timed out after 1s", hb["last_error"])
+        self.assertIn("started", Path(hb["last_log"]).read_text())
+        pgid = int(pidfile.read_text())
+        alive = True
+        for _ in range(50):  # killed children are reaped by launchd, not by us: give it a moment
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                alive = False
+                break
+            time.sleep(0.05)
+        if alive:
+            os.killpg(pgid, signal.SIGKILL)
+        self.assertFalse(alive, "a sleep of the timed-out precheck is still alive in its group")
+
     def test_git_since_precheck_lets_the_first_run_through(self):
         repo = self.tmp / "repo"
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -3508,6 +3550,69 @@ class SetupTests(unittest.TestCase):
         f = sync.run_once()["folders"][0]
         self.assertEqual(f["state"], "applied")
         self.assertIn("the folder's Claude skills, agents and commands: 3 files, 0 hooks or shell lines (sha ", "\n".join(f["done"]))
+
+    def test_inline_shell_and_nested_command_files_count(self):
+        """Critic 2026-11-09, finding 1: Claude Code's inline `!`command`` form, and command and agent files in
+        subdirectories, are counted, held and part of the sha the run-time drift gate compares."""
+        from vigil import setup as setupmod
+        from vigil.jobfile import claude_files, folder_settings
+
+        d = self.repo("lambda", self.ATTENDED)
+        (d / ".claude" / "commands" / "sub").mkdir(parents=True)
+        (d / ".claude" / "commands" / "ctx.md").write_text("- Current status: !`git status`\nplain words\n")
+        (d / ".claude" / "commands" / "sub" / "x.md").write_text("!date\n")
+        (d / ".claude" / "agents" / "team").mkdir(parents=True)
+        (d / ".claude" / "agents" / "team" / "a.md").write_text("---\nname: a\nhooks:\n  Stop: []\n---\nhelp\n")
+        rel = [str(p.relative_to(d)) for p in claude_files(d)]
+        self.assertEqual(rel, [".claude/agents/team/a.md", ".claude/commands/ctx.md", ".claude/commands/sub/x.md"])
+        fs = folder_settings(d)
+        self.assertEqual((fs["files"]["n"], fs["files"]["hooks"]), (3, 3))
+        self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"],
+                         ["runs 3 hooks or shell lines from the folder's Claude skills, agents or commands"])
+        # a change to the nested file alone changes the sha
+        (d / ".claude" / "commands" / "sub" / "x.md").write_text("!date -u\n")
+        self.assertNotEqual(folder_settings(d)["files"]["sha"], fs["files"]["sha"])
+
+    def test_a_catch_all_bash_allow_holds(self):
+        """Critic 2026-11-09, finding 4: `Bash`, `Bash(*)` and `Bash(*:*)` in the folder's allow rules let every
+        command through under an attended mode: a reason in trust --yes and for the tick when new or changed;
+        a narrower rule, and a consented folder whose settings did not change, pass."""
+        from vigil import config, setup as setupmod, state, sync
+        from vigil.jobfile import folder_settings
+
+        words = "allows every command without a prompt (a catch-all Bash allow is bypassPermissions for commands)"
+        settings = lambda *allow: json.dumps({"permissions": {"allow": list(allow)}})
+        d = self.repo("mu", self.ATTENDED)
+        (d / ".claude").mkdir()
+        (d / ".claude" / "settings.json").write_text(settings("Bash(*)", "Edit(*)"))
+        self.commit(d, "allow all")
+        self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [words])
+        self.assertIn("mu/bot: agent, at 02:00; asks before it acts (acceptEdits); " + words,
+                      "\n".join(setupmod.trust(d, print_only=True)))
+        with self.assertRaises(setupmod.SetupError) as cm:
+            setupmod.trust(d, yes=True, tty=False)
+        self.assertIn("bot " + words, str(cm.exception))
+        self.assertFalse(config.consented(d))
+        for shape in ("Bash", "Bash(*:*)"):
+            (d / ".claude" / "settings.json").write_text(settings(shape))
+            self.assertTrue(folder_settings(d).get("bash_all"), shape)
+        # a narrower rule holds nothing: an installer's yes covers it, and nothing new is recorded
+        (d / ".claude" / "settings.json").write_text(settings("Bash(git *)"))
+        self.commit(d, "narrow")
+        self.assertNotIn("bash_all", folder_settings(d))
+        setupmod.trust(d, yes=True, tty=False)
+        self.assertTrue(config.consented(d))
+        # the consented folder turning catch-all: the tick holds the changed settings
+        (d / ".claude" / "settings.json").write_text(settings("Bash(*)"))
+        self.commit(d, "allow all again")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "conflict")
+        self.assertIn("its folder's Claude files " + words, f["detail"])
+        self.assertNotIn("bash_all", state.read_spec("mu", "bot")["agent"]["folder_settings"])
+        # a terminal apply loads it; unchanged, it then passes the tick
+        setupmod.trust(d, tty=True, ask=lambda _: "y")
+        self.assertTrue(state.read_spec("mu", "bot")["agent"]["folder_settings"]["bash_all"])
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
 
     def test_a_failed_apply_consents_nothing(self):
         """Critic 2026-11-08, second run, finding 3: trust wrote trusted_roots before the apply."""

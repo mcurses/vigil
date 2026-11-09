@@ -192,6 +192,9 @@ def load(path: Path) -> Project:
     return Project(name=project_name, root=root, file=path, jobs=jobs)
 
 
+WHY_MAX = 300
+
+
 def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if not _NAME_RE.match(name):
         raise JobFileError("name may hold lowercase letters, digits, '-' and '_' only (the file system does not "
@@ -209,6 +212,9 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     for k in ("owner", "why", "model", "role", "brief", "profile", "account"):
         if isinstance(raw.get(k), str) and _CONTROL.search(raw[k]):
             raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
+        if k == "why" and isinstance(raw.get(k), str) and len(raw[k]) > WHY_MAX:
+            # the prompt carries it whole, the trust question cuts its line at 300 (the security critic, 2026-11-09)
+            raise JobFileError(f"why is longer than {WHY_MAX} characters: say it shorter; the trust question shows it whole")
     for k in ("owner", "why", "role"):
         hit = next((f for f in FRAMING if isinstance(raw.get(k), str) and f in raw[k]), None)
         if hit:
@@ -364,17 +370,18 @@ _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "them
 
 def claude_files(folder: Path) -> list[Path]:
     """The folder's committed Claude files that can carry a command besides the settings: a skill's or a subagent's
-    frontmatter may define hooks, and a command file runs shell through its `!` lines (the security critic's third run,
-    2026-11-08). Sorted, so their sha is stable."""
+    frontmatter may define hooks, and a command file runs shell through a line that starts with `!` or holds the inline
+    form `` !`command` `` (the security critic's runs of 2026-11-08 and 2026-11-09). Agents and commands are read in
+    subdirectories too, where Claude Code namespaces them. Sorted, so their sha is stable."""
     base = folder / ".claude"
     out = []
-    for pattern in ("agents/*.md", "skills/*/SKILL.md", "commands/*.md"):
+    for pattern in ("agents/**/*.md", "skills/*/SKILL.md", "commands/**/*.md"):
         out += [p for p in base.glob(pattern) if p.is_file()]
     return sorted(out)
 
 
 def _read_claude_files(folder: Path) -> dict | None:
-    """Their count, the hooks blocks and `!` lines they hold, and one sha over all of them; None when there are none."""
+    """Their count, the hooks blocks and shell lines they hold, and one sha over all of them; None when there are none."""
     import hashlib
 
     files = claude_files(folder)
@@ -391,8 +398,8 @@ def _read_claude_files(folder: Path) -> dict | None:
         text = data.decode("utf-8", "replace")
         front = text.split("---", 2)[1] if text.startswith("---") and text.count("---") >= 2 else ""
         hooks += sum(1 for line in front.splitlines() if re.match(r"^hooks\s*:", line))
-        if p.parent.name == "commands":
-            hooks += sum(1 for line in text.splitlines() if line.startswith("!"))
+        if p.relative_to(folder / ".claude").parts[0] == "commands":
+            hooks += sum(1 for line in text.splitlines() if line.startswith("!") or "!`" in line)
     return {"n": len(files), "hooks": hooks, "sha": h.hexdigest()[:12]}
 
 
@@ -413,6 +420,8 @@ def _read_settings(path: Path) -> dict | None:
             raise TypeError("not an object")
         perms = cfg.get("permissions") or {}
         out["allow"] = len(perms.get("allow") or [])
+        if any(isinstance(r, str) and r.strip() in CATCH_ALL_BASH for r in perms.get("allow") or []):
+            out["bash_all"] = True  # recorded only when present, so a folder without one keeps its recorded settings
         hooks = cfg.get("hooks") or {}
         n = 0
         for event, matchers in hooks.items():
@@ -435,6 +444,9 @@ def _read_settings(path: Path) -> dict | None:
     return out
 
 
+# the allow rules that let every shell command through: under an attended mode they are bypassPermissions for commands,
+# so they hold like a hook (the security critic, 2026-11-09); every narrower rule holds nothing
+CATCH_ALL_BASH = ("Bash", "Bash(*)", "Bash(*:*)")
 HOLD_PARTS = ("settings", "mcp", "files")  # each with its own sha: the tick holds on the part that gives a reason and changed
 
 
@@ -447,6 +459,8 @@ def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
     if part in (None, "settings"):
         if fs.get("hooks"):
             out.append(f"runs {fs['hooks']} hook{'s' if fs['hooks'] != 1 else ''} from the folder's Claude settings without a prompt")
+        if fs.get("bash_all"):
+            out.append("allows every command without a prompt (a catch-all Bash allow is bypassPermissions for commands)")
         if fs.get("also"):
             out.append(f"sets {', '.join(fs['also'])} in the folder's Claude settings")
         if fs.get("unreadable"):

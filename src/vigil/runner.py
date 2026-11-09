@@ -210,13 +210,24 @@ def _precheck(spec: dict, trigger: str, jdir: Path) -> int | None:
     env["VIGIL_LAST_RAN"] = hb.get("last_ran") or NEVER_RAN
     env["VIGIL_FIRST_RUN"] = "" if hb.get("last_ran") else "1"
     try:
-        res = subprocess.run(spec["precheck"], cwd=spec["cwd"], env=env, capture_output=True, text=True,
-                             timeout=PRECHECK_TIMEOUT_S, stdin=subprocess.DEVNULL, start_new_session=True)
-        code, out = res.returncode, (res.stdout + res.stderr).strip()
-    except subprocess.TimeoutExpired:
-        code, out = 124, f"precheck timed out after {PRECHECK_TIMEOUT_S}s"
+        # its own process group, so a timeout kills what the shell started too, not the shell alone (the security
+        # critic, 2026-11-09: a hung `curl &` outlived every tick)
+        proc = subprocess.Popen(spec["precheck"], cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except OSError as e:
         code, out = 127, f"precheck could not start: {e}"
+    else:
+        try:
+            stdout, stderr = proc.communicate(timeout=PRECHECK_TIMEOUT_S)
+            code, out = proc.returncode, (stdout + stderr).strip()
+        except subprocess.TimeoutExpired:
+            _terminate(proc)
+            try:
+                stdout, stderr = proc.communicate(timeout=KILL_GRACE_S)
+            except subprocess.TimeoutExpired:  # a child that left the group still holds the pipe: keep nothing
+                stdout, stderr = "", ""
+            code = 124
+            out = ((stdout or "") + (stderr or "") + f"\nprecheck timed out after {PRECHECK_TIMEOUT_S}s").strip()
     if code == 0:
         return None
     start = state.now()

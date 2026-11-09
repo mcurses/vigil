@@ -17,9 +17,10 @@ jobs:
     name: Build wheel and sdist
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      # actions pinned to a commit sha, the tag in the comment: a tag can be moved, a sha cannot
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
 
-      - uses: astral-sh/setup-uv@v10.0.1  # no moving v10 tag exists yet
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d  # v10.0.1
 
       - name: Resolve version
         id: version
@@ -44,7 +45,7 @@ jobs:
       - name: Build
         run: uv build --out-dir dist
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: vigil-${{ steps.version.outputs.version }}
           path: dist/*
@@ -56,9 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if [ -f "docs/releases/$VERSION.md" ]; then
-            notes="--notes-file docs/releases/$VERSION.md"
-          else
-            notes="--generate-notes"
-          fi
-          gh release create "$GITHUB_REF_NAME" dist/* --title "vigil $VERSION" $notes
+          set -- --generate-notes
+          f="docs/releases/$VERSION.md"
+          [ -f "$f" ] && set -- --notes-file "$f"
+          gh release create "$GITHUB_REF_NAME" dist/* --title "vigil $VERSION" "$@"
