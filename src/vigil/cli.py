@@ -10,7 +10,7 @@ from pathlib import Path
 
 from vigil import __version__, apply as applymod, config, launchd, runner, state, status as statusmod
 from vigil.config import ConfigError
-from vigil.jobfile import JobFileError, find_job_file, load
+from vigil.jobfile import JobFileError, find_job_file, is_job_ref, load
 from vigil.schedule import ScheduleError, format_duration
 
 
@@ -30,6 +30,8 @@ def _resolve_spec(ref: str, file: str | None) -> dict:
             installed = [f"{s['project']}/{s['job']}" for s in state.installed_specs()]
             raise SystemExit(f"vigil: {ref}: outside a project, name a job as project/job"
                              + (f"; installed: {', '.join(installed)}" if installed else "")) from None
+    if not is_job_ref(project, job):
+        raise SystemExit(f"vigil: {ref}: not a job name")
     spec = state.read_spec(project, job)
     if not spec:
         others = [s["job"] for s in state.installed_specs(project)]
@@ -322,6 +324,8 @@ def cmd_once(args) -> int:
     if args.agent and not args.brief:
         raise SystemExit("vigil: an agent one-off takes --brief <file>, a file in the repository")
     name = args.name or "once-" + when.strftime("%Y%m%d-%H%M")
+    if not is_job_ref(project.name, name):
+        raise SystemExit(f"vigil: {name}: not a job name")
     if any(j.name == name for j in project.jobs):
         raise SystemExit(f"vigil: {path} already has a job {name}; pass --name")
     owner = args.owner or (f"role:{args.role}" if args.role else None)

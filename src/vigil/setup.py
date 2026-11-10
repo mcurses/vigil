@@ -57,6 +57,8 @@ def preview(file: Path) -> list[dict]:
         else:
             when = "unscheduled"
         mode = j.get("permission") if j.get("kind") == "agent" else None
+        if mode is not None and not isinstance(mode, str):
+            mode = str(mode)  # shown as written; the apply refuses it with the parser's sentence
         hold = []
         if mode in config.UNATTENDED_MODES:
             hold.append("would act as you without a prompt")

@@ -145,6 +145,12 @@ def _sanitize(name: str) -> str:
     return s or "project"
 
 
+def is_job_ref(project: str, job: str) -> bool:
+    """Both halves of a typed project/job are names a job file can produce: no path, so `vigil run ../x/y` cannot read
+    a spec.json outside the state directory (the security critic, 2026-11-10)."""
+    return bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*", project) and _NAME_RE.match(job))
+
+
 def this_host() -> str:
     return socket.gethostname().split(".")[0].lower()
 
@@ -195,6 +201,23 @@ def load(path: Path) -> Project:
 WHY_MAX = 300
 
 
+def _string(raw: dict, k: str) -> str | None:
+    """raw[k] when it is a string, None when absent; any other type is refused, so a list or table cannot skip the
+    checks a string meets, or reach the prompt as its repr (the security critic, 2026-11-10)."""
+    v = raw.get(k)
+    if v is None or isinstance(v, str):
+        return v
+    raise JobFileError(f"{k} must be a string")
+
+
+def _flag(raw: dict, k: str) -> bool:
+    """raw[k] when it is a TOML boolean, False when absent: `protected = "false"` is refused, not read as true."""
+    v = raw.get(k, False)
+    if isinstance(v, bool):
+        return v
+    raise JobFileError(f"{k} must be true or false")
+
+
 def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if not _NAME_RE.match(name):
         raise JobFileError("name may hold lowercase letters, digits, '-' and '_' only (the file system does not "
@@ -209,14 +232,19 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if unknown:
         raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
                            + ", ".join(sorted(_KNOWN_FIELDS)) + " (a cron-like schedule is `calendar`)")
-    for k in ("owner", "why", "model", "role", "brief", "profile", "account"):
-        if isinstance(raw.get(k), str) and _CONTROL.search(raw[k]):
+    for k in ("kind", "cwd", "permission"):
+        _string(raw, k)
+    for k in ("protected", "run_at_load", "keepalive"):
+        _flag(raw, k)
+    for k in ("owner", "why", "model", "role", "brief", "profile"):
+        v = _string(raw, k)
+        if v is not None and _CONTROL.search(v):
             raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
-        if k == "why" and isinstance(raw.get(k), str) and len(raw[k]) > WHY_MAX:
+        if k == "why" and v is not None and len(v) > WHY_MAX:
             # the prompt carries it whole, the trust question cuts its line at 300 (the security critic, 2026-11-09)
             raise JobFileError(f"why is longer than {WHY_MAX} characters: say it shorter; the trust question shows it whole")
     for k in ("owner", "why", "role"):
-        hit = next((f for f in FRAMING if isinstance(raw.get(k), str) and f in raw[k]), None)
+        hit = next((f for f in FRAMING if f in (raw.get(k) or "")), None)
         if hit:
             raise JobFileError(f"{k} contains vigil's own framing line ({hit!r}): the session must be able to tell vigil's "
                                "words from the job's, so a job file may not repeat them")
@@ -258,7 +286,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
                                "no shell: it would be one literal argument, and `test -n \"$(...)\"` would always "
                                "pass; put the check in a script file and name that")
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
-    protected = bool(raw.get("protected", False))
+    protected = _flag(raw, "protected")
     if protected and kind == "agent":
         raise JobFileError("protected = true is refused for an agent job: an unattended Claude session never "
                            "runs with the machine's privacy grants; give the protected read to a script job")
@@ -281,7 +309,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         grace=None,
         env=dict(env),
         overlap=False,
-        run_at_load=bool(raw.get("run_at_load", False)),
+        run_at_load=_flag(raw, "run_at_load"),
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
         precheck=precheck,
@@ -446,7 +474,10 @@ def _read_settings(path: Path) -> dict | None:
 
 # the allow rules that let every shell command through: under an attended mode they are bypassPermissions for commands,
 # so they hold like a hook (the security critic, 2026-11-09); every narrower rule holds nothing
-CATCH_ALL_BASH = ("Bash", "Bash(*)", "Bash(*:*)")
+# a shell, env or xargs in front runs any command, so those prefix rules count too (the security critic, 2026-11-10);
+# the list is the exact spellings, no pattern matching
+CATCH_ALL_BASH = ("Bash", "Bash(*)", "Bash(*:*)", "Bash(sh:*)", "Bash(bash:*)", "Bash(zsh:*)", "Bash(env:*)",
+                  "Bash(xargs:*)")
 HOLD_PARTS = ("settings", "mcp", "files")  # each with its own sha: the tick holds on the part that gives a reason and changed
 
 

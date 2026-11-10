@@ -153,16 +153,21 @@ def _remove(spec: dict) -> None:
 
 
 def disconnect(kind: str = "board") -> str:
-    job = KINDS[kind]["job"]
-    spec = state.read_spec(PROJECT, job) or state.read_spec(OLD_PROJECT, job)
+    spec = connected(kind)
     if not spec:
         return "not connected"
     _remove(spec)
-    return f"removed {spec['project']}/{job}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
+    return f"removed {spec['project']}/{spec['job']}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
 
 
 def connected(kind: str = "board") -> dict | None:
-    return state.read_spec(PROJECT, KINDS[kind]["job"]) or state.read_spec(OLD_PROJECT, KINDS[kind]["job"])
+    """The installed feed, under this-mac or the name from before 0.6.0; only a builtin spec counts, as in connect, so
+    a repo's job of the same name under project vigil is never taken for the feed (the security critic, 2026-11-10)."""
+    for project in (PROJECT, OLD_PROJECT):
+        spec = state.read_spec(project, KINDS[kind]["job"])
+        if spec and spec.get("builtin"):
+            return spec
+    return None
 
 
 # ---- the feed --------------------------------------------------------------------------------------------------

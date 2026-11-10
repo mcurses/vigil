@@ -98,8 +98,9 @@ def run_once() -> dict:
         folders.append(entry)
         try:
             project = load(file)
-        except JobFileError as e:
-            entry.update(state="unloadable", detail=str(e).splitlines()[0][:300])
+        except Exception as e:  # any error, not only the parser's own: one folder's file never stops the others
+            what = " ".join(line.strip() for line in str(e).splitlines())  # the parser's first line is only the path
+            entry.update(state="unloadable", detail=(what if isinstance(e, JobFileError) else f"{type(e).__name__}: {what}")[:300])
             continue
         # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
         # file as it is, written by the tool the person installed; the commit gate guards folders many hands write into
