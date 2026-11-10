@@ -373,7 +373,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 raise agent.AgentError("; ".join(drift) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
             limit = spec["agent"].get("max_usage")
             if limit is not None:  # the one usage reading of a run: the gate's; tokens are what a run cost
-                go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model"))
+                go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model") or agent.profile_model(account))
                 log.write(f"# usage: {why}\n")
                 if not go:
                     result, code = "skipped", 0

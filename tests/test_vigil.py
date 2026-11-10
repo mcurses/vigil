@@ -2566,8 +2566,34 @@ class AgentRunTests(unittest.TestCase):
         self.assertFalse(go)
         go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model="claude-fable-5-1")
         self.assertFalse(go)
-        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model=None)  # no model named: the safe side
+        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model=None)  # no model known: per-model windows never gate
+        self.assertTrue(go)
+        self.assertIn("not gated on: 7-day fable (no model named, the profile sets none)", why)
+        live["seven_day"]["used_percentage"] = 95
+        go, why = agent.usage_gate("alpha", 90, {}, (live, ""), model=None)  # the all-models window gates every job
         self.assertFalse(go)
+
+    def test_a_job_without_a_model_takes_the_profile_settings_model(self):
+        from vigil import agent
+        home = self.tmp / "profhome"
+        (home / ".claude-alpha").mkdir(parents=True)
+        (home / ".claude-alpha" / "settings.json").write_text('{"model": "opus"}')
+        old = os.environ.get("CLAUDE_PROFILE_HOME")
+        os.environ["CLAUDE_PROFILE_HOME"] = str(home)
+        try:
+            self.assertEqual(agent.profile_model("alpha"), "opus")
+            self.assertIsNone(agent.profile_model("beta"))
+            model = None or agent.profile_model("alpha")
+            base = {"seven_day": {"used_percentage": 40}, "five_hour": {"used_percentage": 10}}
+            go, _ = agent.usage_gate("alpha", 90, {}, ({**base, "seven_day_opus": {"used_percentage": 95}}, ""), model=model)
+            self.assertFalse(go)
+            go, _ = agent.usage_gate("alpha", 90, {}, ({**base, "seven_day_fable": {"used_percentage": 95}}, ""), model=model)
+            self.assertTrue(go)
+        finally:
+            if old is None:
+                os.environ.pop("CLAUDE_PROFILE_HOME", None)
+            else:
+                os.environ["CLAUDE_PROFILE_HOME"] = old
 
     def test_a_bad_local_config_is_a_failed_run_with_a_record_not_a_crash(self):
         cfg = self.tmp / "config.toml"

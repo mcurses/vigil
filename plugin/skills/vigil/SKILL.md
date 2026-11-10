@@ -29,7 +29,7 @@ short form.
    [job.nightly]                       # on a schedule
    kind = "script"
    run = ["uv", "run", "python", "-m", "myrepo.rebuild"]
-   at = "02:30"                        # or every = "10m", or calendar = "Mon 09:00"
+   at = "02:30"                        # or every = "10m", or calendar = { weekday = 1, hour = 9, minute = 0 }
    host = "mac"
    owner = "role:maintainer"
    why = "the index is fresh every morning"
@@ -37,7 +37,7 @@ short form.
    [job.critic]                        # a Claude session on a timer
    kind = "agent"
    brief = "docs/critic.md"            # a file in the repo: the session's instructions
-   calendar = "Mon 09:00"
+   calendar = { weekday = 1, hour = 9, minute = 0 }   # Mondays 09:00
    model = "opus"
    permission = "acceptEdits"          # auto or bypassPermissions need the folder in trusted_roots
    max_usage = 90                      # skip when the profile's 7-day window is above this
