@@ -18,11 +18,25 @@ import tempfile
 from pathlib import Path
 
 
-def private_open(path: Path, mode: str):
-    """open(), but a file it creates is readable by its owner only: logs hold job output."""
+def private_open(path: Path, mode: str, fresh: bool = False):
+    """open(), but the file is readable by its owner only (logs hold job output): one it creates from the first byte,
+    one that existed with wider bits from now on. A symlink at the path is refused, not followed. `fresh`: a temp
+    name that is replaced afterwards; whatever is there is removed first and the file must be new (O_EXCL)."""
     flags = {"w": os.O_WRONLY | os.O_CREAT | os.O_TRUNC, "a": os.O_WRONLY | os.O_CREAT | os.O_APPEND,
-             "a+": os.O_RDWR | os.O_CREAT | os.O_APPEND}[mode]
-    return os.fdopen(os.open(path, flags, 0o600), mode)
+             "a+": os.O_RDWR | os.O_CREAT | os.O_APPEND}[mode] | os.O_NOFOLLOW
+    if fresh:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        flags |= os.O_EXCL
+    fd = os.open(path, flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        return os.fdopen(fd, mode)
+    except BaseException:
+        os.close(fd)
+        raise
 
 
 def ensure_dir(path: Path) -> Path:

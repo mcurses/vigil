@@ -1,9 +1,7 @@
 #!/bin/sh
-# vigil has no registry, no remote and no tags: its public form is the install
-# on this Mac, so a release is a reinstall of what is on main. This script is
-# what the suite's Releases page runs under the owner's login, unattended. The
-# version bump commit and the notes file are the maintainer's, written before
-# the run; the script only checks them and installs.
+# A release is a reinstall of what is on main. The version bump commit and the
+# notes file are the maintainer's, written before the run; the script only
+# checks them and installs.
 #
 # Usage: scripts/release.sh <version> [--check]
 set -eu

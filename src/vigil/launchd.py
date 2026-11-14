@@ -60,7 +60,7 @@ def write_launcher(spec: dict) -> Path:
     path = launcher_path(spec["project"], spec["job"])
     state.ensure_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")
-    with state.private_open(tmp, "w") as f:
+    with state.private_open(tmp, "w", fresh=True) as f:
         f.write(launcher_script(spec))
     tmp.chmod(0o700)
     os.replace(tmp, path)

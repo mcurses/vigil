@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 from vigil import config, launchd, state
-from vigil.jobfile import RESERVED_PROJECT, Job, JobFileError, claude_files, load, this_host
+from vigil.jobfile import RESERVED_PROJECT, UNTRACKED_CLAUDE_FILES, Job, JobFileError, claude_files, load, this_host
 from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = RESERVED_PROJECT, "sync"
@@ -111,7 +111,7 @@ def run_once() -> dict:
                 if j.kind == "agent":
                     here = Path(j.cwd or j.root)
                     for f in [here / ".claude" / "settings.json", here / ".mcp.json", *claude_files(here)]:
-                        if f.exists() and f not in paths:
+                        if f.exists() and f not in paths and f.name not in UNTRACKED_CLAUDE_FILES:
                             paths.append(f)
             dirty = _uncommitted(root, paths)
             if dirty:
@@ -174,7 +174,7 @@ def _in_repository(root: Path) -> bool:
 
 def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
     """The given files that are not exactly what their repository's HEAD holds, by name with the reason. Committed is
-    defined positively: the file is in HEAD and identical to it. A file HEAD does not have (untracked, or ignored by
+    defined positively: the file is in HEAD and byte for byte identical to it. A file HEAD does not have (untracked, or ignored by
     .gitignore, which `git status` would not show) is uncommitted; so is a symlink, whose target git does not gate.
     Every file is checked against the repository it lives in, by its path from that repository's top (the job file's
     root may be a subfolder of it, and an agent job's settings may be in the folder it works in); outside any
@@ -190,8 +190,12 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
             continue
         rel = str(p.relative_to(repo))
         try:
-            in_head = _git(repo, "cat-file", "-e", f"HEAD:{rel}").returncode == 0
-            same = in_head and _git(repo, "diff", "--quiet", "HEAD", "--", rel).returncode == 0
+            # the bytes HEAD holds against the bytes on disk: the index is not asked, so a skip-worktree or
+            # assume-unchanged flag cannot make an edited file read as committed (the security critic, 2026-11-14); a
+            # file under a clean filter or line-ending conversion reads as uncommitted, the safe side
+            blob = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"HEAD:{rel}"], capture_output=True, timeout=30)
+            in_head = blob.returncode == 0
+            same = in_head and blob.stdout == p.read_bytes()
         except (OSError, subprocess.TimeoutExpired) as e:
             out.append(f"{_name(p, root)}: git failed: {e}")
             continue

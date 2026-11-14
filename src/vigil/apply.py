@@ -69,6 +69,9 @@ def changed_fields(old_spec: dict | None, spec: dict) -> str:
         for sub in sorted(set(oa) | set(na)):
             if oa.get(sub) == na.get(sub) or sub in ("brief_sha", "brief_lines"):
                 continue  # the brief's sha and length show with the brief itself
+            if sub == "files_hash":
+                parts.append("agent: records the folder's Claude files by the current hashing (.claude/, CLAUDE.md)")
+                continue
             parts.append(f"agent {sub}: {_agent_field(oa, sub)} -> {_agent_field(na, sub)}")
         if (oa.get("brief") == na.get("brief") and oa.get("brief") and oa.get("brief_sha") != na.get("brief_sha")):
             parts.append(f"agent brief: {_agent_field(oa, 'brief')} -> {_agent_field(na, 'brief')}")
@@ -94,8 +97,17 @@ def _agent_field(a: dict, sub: str) -> str:
             parts.append(_settings_words("the folder's local Claude settings", v["local"]))
         if v.get("files"):
             f = v["files"]
-            parts.append(f"the folder's Claude skills, agents and commands: {f['n']} file{'s' if f['n'] != 1 else ''}, "
-                         f"{f['hooks']} hook{'s' if f['hooks'] != 1 else ''} or shell line{'s' if f['hooks'] != 1 else ''} (sha {f['sha']})")
+            if "carry" in f:
+                c = len(f["carry"])
+                parts.append(f"the folder's other Claude files (.claude/, CLAUDE.md): {f['n']} file{'s' if f['n'] != 1 else ''}, "
+                             f"{c} carrying a command (sha {f['sha']})")
+            else:  # recorded by an older vigil
+                parts.append(f"the folder's Claude skills, agents and commands: {f['n']} file{'s' if f['n'] != 1 else ''}, "
+                             f"{f['hooks']} hook{'s' if f['hooks'] != 1 else ''} or shell line{'s' if f['hooks'] != 1 else ''} (sha {f['sha']})")
+        for where, d in (("the folder's Claude settings", v), ("the folder's local Claude settings", v.get("local") or {})):
+            if d.get("outside"):
+                parts.append(f"a hook in {where} runs what is outside the folder, which no recorded sha covers: "
+                             + "; ".join(d["outside"][:3]))
         if v.get("mcp_sha"):
             parts.append(f"the folder's .mcp.json starts {v['mcp']} MCP server{'s' if v.get('mcp') != 1 else ''} (sha {v['mcp_sha']})")
         return "; ".join(parts)
@@ -273,7 +285,7 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
     turns protected (it would run on the Full Disk Access interpreter), and a folder's Claude files that run commands
     (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil apply` loads them: the person
     reads the plan there. A job already protected, or settings already consented and unchanged, pass."""
-    from vigil.jobfile import HOLD_PARTS, part_changed, settings_hold
+    from vigil.jobfile import changed_holds, recorded_folder_settings
 
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return ("reads protected data (Full Disk Access): the tick does not load that on a commit; `vigil apply` on a "
@@ -285,12 +297,8 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
         return (f"would act as you without a prompt ({mode}): the tick does not load that on a commit; `vigil apply` on a "
                 "terminal does")
     fs = (spec.get("agent") or {}).get("folder_settings")
-    old = ((old_spec or {}).get("agent") or {}).get("folder_settings")
-    # per file (the settings, .mcp.json, the skills, agents and commands): a reason to hold, and that file new or
-    # changed since the recorded apply; a file that gives no reason (skills without a hook) never holds, and a
-    # recording from an older vigil that did not know a file holds only when that file gives a reason
-    reasons = [r for part in HOLD_PARTS if old_spec is None or part_changed(old, fs, part)
-               for r in settings_hold(fs, part)]
+    old = recorded_folder_settings((old_spec or {}).get("agent"))
+    reasons = changed_holds(old, fs, known=old_spec is not None)  # the same reading a run refuses on
     if reasons:
         return ("its folder's Claude files " + "; ".join(reasons) + ": the tick does not load that on a commit; "
                 "`vigil apply` on a terminal does")
@@ -323,7 +331,7 @@ def install(spec: dict, plist: bytes | None = None) -> None:
     plist = plist if plist is not None else launchd.render(spec)
     # it names the project's folder and command; launchd reads it as this user: private from the first byte
     tmp = path.with_name(path.name + ".tmp")
-    with state.private_open(tmp, "w") as f:
+    with state.private_open(tmp, "w", fresh=True) as f:
         f.write(plist.decode())
     os.replace(tmp, path)
     state.write_spec(dict(spec, installed_sha=launchd.sha(plist), launcher_sha=_launcher_sha(spec),

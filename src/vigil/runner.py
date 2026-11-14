@@ -242,7 +242,7 @@ def _precheck(spec: dict, trigger: str, jdir: Path) -> int | None:
         if out:
             log.write(out[-4000:] + "\n")
     _prune_logs(log_path.parent)
-    reason = f"precheck exited {code}" + (f": {out.splitlines()[-1][:200]}" if out else "")
+    reason = f"precheck exited {code}"  # its output stays in the run log: a line of it may hold a token, and this goes to boards
     return _finish(spec["project"], spec["job"], start, log_path, "skipped", 0, trigger, error=reason,
                    extra={"kind": spec["kind"], "precheck_exit": code})
 
@@ -274,9 +274,14 @@ def _session_env() -> dict:
 
     And nothing of the caller goes in either: a manual `vigil run` that happens to start the profile's daemon would
     otherwise hand that shell's tokens and settings to every later session of the profile. An allowlist, the same
-    for a manual and a scheduled run."""
+    for a manual and a scheduled run.
+
+    PYTHONDONTWRITEBYTECODE: a Python helper a skill runs writes no __pycache__ into the skill's folder, which would
+    otherwise drift from what apply recorded after the first run (it reaches a profile's daemon this call starts)."""
     keep = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "TERM")
-    return {k: v for k, v in os.environ.items() if k in keep or k.startswith("VIGIL_TEST_")}
+    env = {k: v for k, v in os.environ.items() if k in keep}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
 
 
 def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
@@ -361,20 +366,19 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     result, code, error = "failed", 1, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
-        unattended = spec["agent"].get("permission") in config.UNATTENDED_MODES
-        verdict = agent.drift_verdict(spec) or {"drift": [], "tolerated": None}  # the same reading vigil status shows
-        drift, tolerated = verdict["drift"], verdict["tolerated"]
+        verdict = agent.drift_verdict(spec) or {"drift": [], "tolerated": None, "refused": False}  # what vigil status shows
+        drift, tolerated, refused = verdict["drift"], verdict["tolerated"], verdict["refused"]
         for line in drift:
-            log.write(f"# {line}; " + ("the run goes ahead" if tolerated else "an unattended job runs only what apply recorded"
-                                       if unattended else "the session reads the files as they are now")
+            log.write(f"# {line}; " + ("the run is refused" if refused else "the run goes ahead" if tolerated
+                                       else "the session reads the files as they are now")
                       + f"; run `vigil apply` in {spec['root']}\n")
         run_spec = spec
         try:
-            if drift and unattended and not tolerated:
+            if refused:
                 raise agent.AgentError("; ".join(drift + verdict.get("why", [])) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
             if tolerated:
-                # only a local settings file, or (in auto) skills or commands with only a name and a description and
-                # no shell line: nothing in them runs a command, so the run goes ahead, without the local file, and says so
+                # only a local settings file, or (in auto) skills or commands that pass the strict rule: nothing in
+                # them runs a command, so the run goes ahead, without the local file, and says so
                 extra["unapproved"] = agent.describe_tolerated(tolerated, spec["root"])
                 log.write(f"# vigil: {extra['unapproved']}\n")
                 if tolerated["leave_out_local"]:

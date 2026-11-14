@@ -243,7 +243,13 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         if k == "why" and v is not None and len(v) > WHY_MAX:
             # the prompt carries it whole, the trust question cuts its line at 300 (the security critic, 2026-11-09)
             raise JobFileError(f"why is longer than {WHY_MAX} characters: say it shorter; the trust question shows it whole")
-    for k in ("owner", "why", "role"):
+    for k in ("role", "profile", "model"):
+        # names, not prose: a role is placed inside vigil's own sentence in the prompt, so a quote or a sentence in
+        # it would speak in vigil's voice (the security critic, 2026-11-14)
+        v = raw.get(k)
+        if isinstance(v, str) and not _NAME.fullmatch(v):
+            raise JobFileError(f"{k} must be a name of 1 to 80 letters, digits and : / _ . @ -, got {v[:80]!r}")
+    for k in ("owner", "why"):
         hit = next((f for f in FRAMING if f in (raw.get(k) or "")), None)
         if hit:
             raise JobFileError(f"{k} contains vigil's own framing line ({hit!r}): the session must be able to tell vigil's "
@@ -365,7 +371,7 @@ def folder_settings(folder: Path) -> dict | None:
     out: dict = _read_settings(folder / ".claude" / "settings.json") or {}
     local = _read_settings(folder / ".claude" / "settings.local.json")
     if local:
-        out["local"] = local  # untracked, so the commit gate cannot see it: reported, never a reason to hold
+        out["local"] = local  # untracked, so the commit gate cannot see it: what runs a command in it holds
     files = _read_claude_files(folder)
     if files:
         out["files"] = files
@@ -396,31 +402,32 @@ _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "them
                    "diffTool", "editorMode", "prefersReducedMotion", "showTurnDuration", "terminalProgressBarEnabled"}
 
 
+# what Claude Code writes under .claude/ itself while it works (a worktree is a whole checkout; the lock changes with
+# every scheduled task), the two settings files (read apart, each its own part), and Finder's .DS_Store: not hashed
+_NOT_CLAUDE_FILES = {".claude/settings.json", ".claude/settings.local.json", ".claude/worktrees",
+                     ".claude/scheduled_tasks.lock"}
+UNTRACKED_CLAUDE_FILES = ("CLAUDE.local.md",)  # hashed, but untracked by design: the tick's commit gate leaves it out
+
+
 def claude_files(folder: Path) -> list[Path]:
-    """The folder's committed Claude files that can carry a command besides the settings: a skill's or a subagent's
-    frontmatter may define hooks, a command or skill file runs shell through the inline form `` !`command` `` (the
-    security critic's runs of 2026-11-08 and 2026-11-09), and a skill's folder holds the scripts and files its SKILL.md
-    may run or read, so every file under `skills/<name>/` counts (the critic, 2026-11-14). Agents and commands are read
-    in subdirectories too, where Claude Code namespaces them. A symlinked directory inside a skill counts as the link
-    itself; `.DS_Store` (Finder's) is left out. Sorted, so their sha is stable."""
-    base = folder / ".claude"
-    out = []
-    for pattern in ("agents/**/*.md", "commands/**/*.md"):
-        out += [p for p in base.glob(pattern) if p.is_file()]
-    skills = base / "skills"
-    try:
-        tops = [d for d in skills.iterdir() if d.is_dir()]
-    except OSError:
-        tops = []
-    for top in tops:
-        for dirpath, dirnames, filenames in os.walk(top):
-            here = Path(dirpath)
-            out += [here / n for n in dirnames if (here / n).is_symlink()]
-            out += [here / n for n in filenames if n != ".DS_Store"]
+    """The folder's Claude files besides the two settings files, in one walk: every file under `.claude/` (skills
+    with their scripts, agents, commands, rules, hook scripts, anything a session there may read or run; the security
+    critic, 2026-11-14, findings 1 and 2), and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like
+    the brief. Left out: what Claude Code writes there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`.
+    A symlinked directory counts as the link itself. Sorted, so their sha is stable."""
+    out = [folder / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES) if (folder / n).is_file() or (folder / n).is_symlink()]
+    for dirpath, dirnames, filenames in os.walk(folder / ".claude"):
+        here = Path(dirpath)
+        rel = str(here.relative_to(folder))
+        dirnames[:] = sorted(n for n in dirnames if f"{rel}/{n}" not in _NOT_CLAUDE_FILES)
+        out += [here / n for n in dirnames if (here / n).is_symlink()]
+        out += [here / n for n in filenames if n != ".DS_Store" and f"{rel}/{n}" not in _NOT_CLAUDE_FILES]
     return sorted(out)
 
 
-FILES_HASH = 2  # 2: every file of a skill's folder, and each file's own sha; 1 (unmarked, before 0.7.8): SKILL.md only
+# 3: every file under .claude/ and CLAUDE.md (0.7.9); 2: every file of a skill's folder, agents and commands (0.7.8);
+# 1 (unmarked, before 0.7.8): SKILL.md, agents and commands. A record of an older hashing is compared by it.
+FILES_HASH = 3
 
 
 def _file_bytes(p: Path) -> bytes:
@@ -435,69 +442,120 @@ def _file_bytes(p: Path) -> bytes:
         return link + b"?"
 
 
-def _legacy_files_sha(folder: Path) -> str | None:
-    """The files sha as vigil recorded it before the hash covered a skill's whole folder (FILES_HASH 1), so an install
-    recorded then is compared with what it recorded and does not drift merely because the hashing changed."""
-    base = folder / ".claude"
-    files = sorted(p for pattern in ("agents/**/*.md", "skills/*/SKILL.md", "commands/**/*.md")
-                   for p in base.glob(pattern) if p.is_file())
+def _files_sha(folder: Path, files: list[Path], read) -> str | None:
     if not files:
         return None
     h = hashlib.sha256()
     for p in files:
-        try:
-            data = p.read_bytes()
-        except OSError:
-            data = b"?"
-        h.update(str(p.relative_to(folder)).encode() + b"\0" + data + b"\0")
+        h.update(str(p.relative_to(folder)).encode() + b"\0" + read(p) + b"\0")
     return h.hexdigest()[:12]
 
 
+def _legacy_files_shas(folder: Path) -> dict:
+    """The files sha as the older hashings took it, so an install recorded then is compared with what it recorded and
+    does not drift merely because the hashing changed."""
+    def plain(p: Path) -> bytes:
+        try:
+            return p.read_bytes()
+        except OSError:
+            return b"?"
+
+    base = folder / ".claude"
+    v1 = sorted(p for pattern in ("agents/**/*.md", "skills/*/SKILL.md", "commands/**/*.md")
+                for p in base.glob(pattern) if p.is_file())
+    v2 = [p for pattern in ("agents/**/*.md", "commands/**/*.md") for p in base.glob(pattern) if p.is_file()]
+    try:
+        tops = [d for d in (base / "skills").iterdir() if d.is_dir()]
+    except OSError:
+        tops = []
+    for top in tops:
+        for dirpath, dirnames, filenames in os.walk(top):
+            here = Path(dirpath)
+            v2 += [here / n for n in dirnames if (here / n).is_symlink()]
+            v2 += [here / n for n in filenames if n != ".DS_Store"]
+    # no file under a hashing: no sha, as that vigil recorded no files part then
+    return {"sha_v1": _files_sha(folder, v1, plain) if v1 else None,
+            "sha_v2": _files_sha(folder, sorted(v2), _file_bytes) if v2 else None}
+
+
+def recorded_folder_settings(agent: dict | None) -> dict:
+    """What apply recorded of the folder, for a comparison. Apply marks its recordings (`files_hash`); one without
+    the mark and without a files part is an older vigil's that saw no file its hashing took, so it compares with that
+    hashing (still none: no drift, though CLAUDE.md or a rule exists), and a re-apply records the current one."""
+    a = agent or {}
+    fs = dict(a.get("folder_settings") or {})
+    if not fs.get("files") and a.get("files_hash") != FILES_HASH:
+        fs["files"] = {"hash": 2, "sha": None}
+    return fs
+
+
+def claude_file_kind(rel: str) -> str:
+    """skill, command, agent, or other (CLAUDE.md, a rule, a hook script, anything else), from the path in the folder."""
+    parts = Path(rel).parts
+    if len(parts) >= 3 and parts[0] == ".claude":
+        if parts[1] == "skills" and len(parts) >= 4:
+            return "skill"
+        if parts[1] in ("commands", "agents") and rel.endswith(".md"):
+            return parts[1][:-1]
+    return "other"
+
+
 def _read_claude_files(folder: Path) -> dict | None:
-    """Their count, the hooks blocks and shell lines they hold, one sha over all of them and one per file (`each`, so
-    a run can tell which changed), and the sha of the older hashing; None when there are none."""
+    """Their count, the ones that carry a command (`carry`, by the strict rule, for consent), one sha over all of them
+    and one per file (`each`, so a run can tell which changed), and the shas of the older hashings; None when there
+    are none."""
     files = claude_files(folder)
     if not files:
         return None
-    h = hashlib.sha256()
-    hooks = 0
-    each = {}
+    each, carry = {}, []
     for p in files:
-        data = _file_bytes(p)
         rel = str(p.relative_to(folder))
-        h.update(rel.encode() + b"\0" + data + b"\0")
-        each[rel] = hashlib.sha256(data).hexdigest()[:12]
-        text = data.decode("utf-8", "replace")
-        front = text.split("---", 2)[1] if text.startswith("---") and text.count("---") >= 2 else ""
-        hooks += sum(1 for line in front.splitlines() if re.match(r"^hooks\s*:", line))
-        if p.relative_to(folder / ".claude").parts[0] == "commands":
-            hooks += sum(1 for line in text.splitlines() if line.startswith("!") or "!`" in line)
-    return {"n": len(files), "hooks": hooks, "sha": h.hexdigest()[:12], "hash": FILES_HASH, "each": each,
-            "sha_v1": _legacy_files_sha(folder)}
+        each[rel] = hashlib.sha256(_file_bytes(p)).hexdigest()[:12]
+        why = carries_command(p, claude_file_kind(rel))
+        if why:
+            carry.append(f"{rel} {why}")
+    return {"n": len(files), "carry": carry, "sha": _files_sha(folder, files, _file_bytes), "hash": FILES_HASH,
+            "each": each, **_legacy_files_shas(folder)}
 
 
 def files_shas(recorded: dict | None, now: dict | None) -> tuple[str | None, str | None, bool]:
-    """The recorded files sha and the one to compare it with now, and whether the record is of the older hashing:
-    then the comparison is by the older hashing, so nothing drifts merely because the hashing changed."""
+    """The recorded files sha and the one to compare it with now, and whether the record is of an older hashing:
+    then the comparison is by that hashing, so nothing drifts merely because the hashing changed."""
     rf, nf = (recorded or {}).get("files") or {}, (now or {}).get("files") or {}
     if rf and rf.get("hash") != FILES_HASH:
-        return rf.get("sha"), nf.get("sha_v1"), True
+        return rf.get("sha"), nf.get(f"sha_v{rf.get('hash') or 1}"), True
     return rf.get("sha"), nf.get("sha"), False
 
 
-_FRONT_KEY = re.compile(r"(name|description):(\s|$)")
+# the frontmatter keys that hold no command (the owner's verdict, 2026-11-14): name, description and argument-hint
+# for skills and commands; for consent an agent may also name its tools and model. Every other key carries one (hooks,
+# mcpServers, permissionMode, allowed-tools, and whatever comes next)
+_INERT_FRONT = ("name", "description", "argument-hint")
+_INERT_FRONT_AGENT = ("tools", "model")
 
 
-def carries_command(path: Path) -> str | None:
-    """Why a changed skill or command file counts as carrying a command, in words; None when it holds only a name, a
-    description and text. One strict rule (the owner's verdict on the critic's finding 1, 2026-11-14): any frontmatter
-    key other than `name` and `description`, or a `!` followed by a backtick anywhere, carries one. The frontmatter is
-    the lines after a first line that is exactly `---`, up to the next line that is exactly `---`; anything that cannot
-    be read that way, a file that is not Markdown, or a symlink carries one too."""
-    if path.is_symlink():
-        return "is a symlink"
-    if path.suffix != ".md":
-        return "is not a Markdown file (a script or file the skill may run)"
+def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
+    """Why a Claude file counts as carrying a command, in words; None when it does not. One strict rule for both gates
+    (the owner's verdicts on the security critic's finding 1, 2026-11-14): in a skill, command or agent file, any
+    frontmatter key outside the inert ones, or a `!` followed by a backtick anywhere. The frontmatter is the lines
+    after a first line that is exactly `---`, up to the next line that is exactly `---`; anything that cannot be read
+    that way carries one too.
+
+    `run`: for an unattended run that goes ahead with an unapproved change, only a skill or command Markdown file can
+    pass; an agent, a script or other file, CLAUDE.md, a rule or a symlink carry one. Without it (consent), only
+    skill, command and agent Markdown files are judged: the rest runs only through something that is (a hook in the
+    settings, a session asking for it)."""
+    if run:
+        if path.is_symlink():
+            return "is a symlink"
+        if kind == "agent":
+            return "is an agent file, and a changed agent file never runs unapproved"
+        if kind == "other":
+            return "is not a skill or command (CLAUDE.md, a rule, a hook script or another file a session reads or runs)"
+        if path.suffix != ".md":
+            return "is not a Markdown file (a script or file the skill may run)"
+    elif kind == "other" or path.suffix != ".md":
+        return None
     try:
         text = path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
@@ -506,23 +564,51 @@ def carries_command(path: Path) -> str | None:
         return "holds a shell line (! followed by a backtick)"
     lines = text.split("\n")
     if lines[0] != "---":
-        if text.lstrip("\ufeff \t\r\n").startswith("---"):
+        if text.lstrip("﻿ \t\r\n").startswith("---"):
             return "has frontmatter that does not open with a line that is exactly ---"
         return None
     try:
         close = lines.index("---", 1)
     except ValueError:
         return "has frontmatter with no closing line that is exactly ---"
+    inert = _INERT_FRONT + (_INERT_FRONT_AGENT if kind == "agent" and not run else ())
+    key = re.compile("(" + "|".join(re.escape(k) for k in inert) + r"):(\s|$)")
     first = True
     for line in lines[1:close]:
         if not line.strip() or line.startswith("#"):
             continue
         if line.startswith(" ") and not first:
             continue  # a value's continuation: the mapping's keys are at column 0
-        if not _FRONT_KEY.match(line):
-            return f"has frontmatter beyond name and description ({line.strip()[:40]})"
+        if not key.match(line):
+            return f"has frontmatter beyond {', '.join(inert[:-1])} and {inert[-1]} ({line.strip()[:40]})"
         first = False
     return None
+
+
+def _runs_outside(command: str, folder: Path) -> bool:
+    """Whether a hook command runs something that is not a file in the folder, so the files sha cannot cover it (the
+    security critic, 2026-11-14, finding 2): a path in it outside the folder, or no path into the folder at all (a
+    program from PATH). `$CLAUDE_PROJECT_DIR` is the folder."""
+    import shlex
+
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = command.split()
+    inside = False
+    top = os.path.realpath(folder)
+    for w in words:
+        for var in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
+            if w.startswith(var):
+                w = str(folder) + w[len(var):]
+        if "/" not in w or w.startswith("-"):
+            continue
+        real = os.path.realpath(os.path.join(folder, os.path.expanduser(w)))
+        if real == top or real.startswith(top.rstrip(os.sep) + os.sep):
+            inside = True
+        else:
+            return True
+    return not inside
 
 
 def _read_settings(path: Path) -> dict | None:
@@ -545,7 +631,7 @@ def _read_settings(path: Path) -> dict | None:
         if any(isinstance(r, str) and r.strip() in CATCH_ALL_BASH for r in perms.get("allow") or []):
             out["bash_all"] = True  # recorded only when present, so a folder without one keeps its recorded settings
         hooks = cfg.get("hooks") or {}
-        n = 0
+        n, outside = 0, []
         for event, matchers in hooks.items():
             if not isinstance(matchers, list):
                 raise TypeError(f"hooks.{event} is not a list")
@@ -553,7 +639,11 @@ def _read_settings(path: Path) -> dict | None:
                 if not isinstance(m, dict) or not isinstance(m.get("hooks"), list):
                     raise TypeError(f"hooks.{event} holds an entry of unknown shape")
                 n += len(m["hooks"])
+                outside += [str(h.get("command"))[:120] for h in m["hooks"]
+                            if isinstance(h, dict) and h.get("command") and _runs_outside(str(h["command"]), path.parent.parent)]
         out["hooks"] = n
+        if outside:
+            out["outside"] = outside  # what it runs is not in the folder, so no sha of vigil's covers it
         if perms.get("defaultMode"):
             out["default_mode"] = str(perms["defaultMode"])
         also = sorted(k for k in cfg if k not in _INERT_SETTINGS)
@@ -572,12 +662,12 @@ def _read_settings(path: Path) -> dict | None:
 # the list is the exact spellings, no pattern matching
 CATCH_ALL_BASH = ("Bash", "Bash(*)", "Bash(*:*)", "Bash(sh:*)", "Bash(bash:*)", "Bash(zsh:*)", "Bash(env:*)",
                   "Bash(xargs:*)")
-HOLD_PARTS = ("settings", "mcp", "files")  # each with its own sha: the tick holds on the part that gives a reason and changed
+HOLD_PARTS = ("settings", "local", "mcp", "files")  # each with its own sha: a hold is on a part that gives a reason and changed
 
 
 def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
     """Why a folder's Claude files make a job count as unattended for consent, in words; empty when they do not. With
-    `part`, the reasons of that file alone (the settings, .mcp.json, or the skills, agents and commands)."""
+    `part`, the reasons of that file alone (the settings, the local settings, .mcp.json, or the other Claude files)."""
     if not fs:
         return []
     out = []
@@ -590,11 +680,28 @@ def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
             out.append(f"sets {', '.join(fs['also'])} in the folder's Claude settings")
         if fs.get("unreadable"):
             out.append("has Claude settings that cannot be read (not valid JSON, or hooks of unknown shape)")
+    local = fs.get("local") or {}
+    if part in (None, "local"):
+        # the untracked file holds like the project's for what runs a command (the owner's verdict on the security
+        # critic's finding 4, 2026-11-14): hooks, statusLine and a catch-all allow; its narrower allow rules stay usable
+        if local.get("hooks"):
+            out.append(f"runs {local['hooks']} hook{'s' if local['hooks'] != 1 else ''} from the folder's local Claude "
+                       "settings (hooks in .claude/settings.local.json) without a prompt")
+        if "statusLine" in (local.get("also") or []):
+            out.append("sets statusLine in the folder's local Claude settings (.claude/settings.local.json), a command")
+        if local.get("bash_all"):
+            out.append("allows every command without a prompt (a catch-all Bash allow in permissions.allow of "
+                       ".claude/settings.local.json)")
+        if local.get("unreadable"):
+            out.append("has local Claude settings that cannot be read (.claude/settings.local.json: not valid JSON, or "
+                       "hooks of unknown shape)")
     if part in (None, "mcp") and fs.get("mcp"):
         out.append(f"starts {fs['mcp']} MCP server{'s' if fs['mcp'] != 1 else ''} from the folder's .mcp.json")
-    if part in (None, "files") and (fs.get("files") or {}).get("hooks"):
-        n = fs["files"]["hooks"]
-        out.append(f"runs {n} hook{'s' if n != 1 else ''} or shell line{'s' if n != 1 else ''} from the folder's Claude skills, agents or commands")
+    files = fs.get("files") or {}
+    if part in (None, "files") and files.get("carry"):
+        n = len(files["carry"])
+        out.append(f"runs commands from {n} of the folder's Claude skills, agents or commands without a prompt: "
+                   + "; ".join(files["carry"][:4]) + (f"; and {n - 4} more" if n > 4 else ""))
     return out
 
 
@@ -603,13 +710,24 @@ def part_changed(old: dict | None, now: dict | None, part: str) -> bool:
     if part == "files":
         was, is_, _ = files_shas(old, now)
         return was != is_
+    if part == "local":
+        return ((old or {}).get("local") or {}).get("sha") != ((now or {}).get("local") or {}).get("sha")
     key = {"settings": "sha", "mcp": "mcp_sha"}[part]
     return (old or {}).get(key) != (now or {}).get(key)
+
+
+def changed_holds(old: dict | None, now: dict | None, known: bool = True) -> list[str]:
+    """The consent reasons of the parts that changed since `old` was recorded (every part's, when nothing was
+    recorded: `known` False): what the tick holds for a terminal apply, and what refuses a run in any mode. A part
+    that gives no reason never holds, and a recording from an older vigil that did not know a part holds only when
+    that part gives a reason."""
+    return [r for part in HOLD_PARTS if not known or part_changed(old, now, part) for r in settings_hold(now, part)]
 
 
 # vigil's own framing of a session's prompt (agent.build_prompt): the job's owner, why and role go into it verbatim and
 # may not contain these lines, or a reader of the session could not tell vigil's words from the job's (the security
 # critic's finding 3, 2026-11-08)
+_NAME = re.compile(r"[A-Za-z0-9:/_.@-]{1,80}")
 FRAMING = ("You are running unattended as the background job", "Your human is this job's owner")
 
 
@@ -648,6 +766,7 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
     folder = folder_settings(Path(cwd) if cwd else root)
     if folder:
         agent["folder_settings"] = folder  # shown on the apply line; a change to the file is a settings change
+    agent["files_hash"] = FILES_HASH  # tells this recording from an older vigil's (recorded_folder_settings)
     for k in ("model", "role"):
         if raw.get(k):
             agent[k] = str(raw[k])

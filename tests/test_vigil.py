@@ -1211,8 +1211,18 @@ class AgentJobFileTests(unittest.TestCase):
         j = self.load('brief = "docs/OWNER.md"\nprofile = "alpha"\nmodel = "sonnet"\npermission = "acceptEdits"\nrole = "maintainer"\n').jobs[0]
         sha = hashlib.sha256(b"do the round").hexdigest()[:12]
         self.assertEqual(j.agent, {"account": "alpha", "brief": "docs/OWNER.md", "brief_sha": sha, "brief_lines": 1,
-                                   "model": "sonnet", "permission": "acceptEdits", "role": "maintainer"})
+                                   "model": "sonnet", "permission": "acceptEdits", "role": "maintainer", "files_hash": 3})
         self.assertIsNone(j.run)
+
+    def test_role_profile_and_model_are_plain_names(self):
+        """(H) Finding 7: they reach the session's prompt and command line; only a plain name passes."""
+        for key in ("role", "profile", "model"):
+            for bad in ('x" ; say "y', "a b", "x\\ny", "z" * 81):
+                with self.subTest(key=key, bad=bad):
+                    with self.assertRaisesRegex(JobFileError, f"{key} must be a name of 1 to 80 letters, digits"):
+                        self.load(f'brief = "docs/OWNER.md"\n{key} = {json.dumps(bad)}\n')
+        j = self.load('brief = "docs/OWNER.md"\nrole = "role:ann/team/owner"\nmodel = "claude-opus-5.5@x"\n').jobs[0]
+        self.assertEqual(j.agent["role"], "role:ann/team/owner")
 
     def test_permission_is_said_and_bypass_needs_the_local_config(self):
         with self.assertRaisesRegex(JobFileError, "agent jobs say permission explicitly"):
@@ -1747,6 +1757,18 @@ class SyncTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "jobs")
 
+    def test_a_skip_worktree_edit_reads_as_uncommitted(self):
+        """(F) Finding 5: committed means the bytes HEAD holds; an index flag cannot hide an edit."""
+        from vigil import sync
+
+        self.commit(self.JOB)
+        self.git("update-index", "--skip-worktree", "vigil/jobs.toml")
+        (self.proj / "vigil" / "jobs.toml").write_text(self.JOB.replace("tick", "tock"))
+        self.assertEqual(sync._uncommitted(self.proj, [self.proj / "vigil" / "jobs.toml"]),
+                         ["vigil/jobs.toml: differs from the last commit"])
+        (self.proj / "vigil" / "jobs.toml").write_text(self.JOB)
+        self.assertEqual(sync._uncommitted(self.proj, [self.proj / "vigil" / "jobs.toml"]), [])
+
     def test_committed_file_is_applied_and_the_rest_is_reported(self):
         from vigil import sync
         from vigil.cli import main
@@ -2056,7 +2078,8 @@ class InterpTests(unittest.TestCase):
 
 
 FAKE_CLAUDE = r'''#!{python}
-"""Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from VIGIL_TEST_CLAUDE_MODE."""
+"""Stands in for the claude CLI: --bg, agents --json --all, stop. Behaviour from the file `mode` beside it (vigil
+passes no test variables into a session's environment)."""
 import json, os, sys, pathlib
 d = pathlib.Path({dir!r})
 db = d / "sessions.json"
@@ -2065,7 +2088,7 @@ args = sys.argv[1:]
 with open(d / "calls.log", "a") as f:
     f.write(json.dumps({{"argv": args, "CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"),
                         "VIGIL_JOB": os.environ.get("VIGIL_JOB"), "cwd": os.getcwd()}}) + "\n")
-mode = os.environ.get("VIGIL_TEST_CLAUDE_MODE", "done_after_2")
+mode = (d / "mode").read_text() if (d / "mode").exists() else "done_after_2"
 def save(): db.write_text(json.dumps(sessions))
 if "--bg" in args:
     if mode == "untrusted":
@@ -2193,7 +2216,7 @@ class AgentRunTests(unittest.TestCase):
             "VIGIL_AGENT_POLL_S": "0.05",
             "CLAUDE_PROFILE_HOME": str(self.tmp),
         }
-        self._old = {k: os.environ.get(k) for k in [*self.env, "VIGIL_TEST_CLAUDE_MODE"]}
+        self._old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         for prof in (".claude-alpha", ".claude-team"):
             (self.tmp / prof / "plugins").mkdir(parents=True)
@@ -2218,7 +2241,7 @@ class AgentRunTests(unittest.TestCase):
 
     def spec(self, account="alpha", timeout=None, **agent):
         a = {"account": account, "brief": "docs/round.md", "role": "maintainer", "model": "sonnet",
-             "permission": "acceptEdits", "linger_s": 0}
+             "permission": "acceptEdits", "linger_s": 0, "files_hash": 3}
         a.update(agent)
         return {
             "project": "demo", "job": "daily", "label": "vigil.demo.daily", "kind": "agent",
@@ -2230,6 +2253,14 @@ class AgentRunTests(unittest.TestCase):
 
     def calls(self):
         return [json.loads(l) for l in (self.tmp / "calls.log").read_text().splitlines()]
+
+    def mode(self, mode):
+        """How the fake claude behaves from now on; None: the default."""
+        f = self.tmp / "mode"
+        if mode is None:
+            f.unlink(missing_ok=True)
+        else:
+            f.write_text(mode)
 
     def test_run_to_done_then_stop(self):
         self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
@@ -2255,7 +2286,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("claude attach abcd0000", log)
 
     def test_session_stays_open_and_an_answer_wakes_it(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "wake"
+        self.mode("wake")
         self.assertEqual(runner.run_job(self.spec(linger_s=1), "launchd"), 0)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
@@ -2267,7 +2298,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("your human can answer you here directly", self.calls()[0]["argv"][-1])
 
     def test_stop_and_resume_by_a_waker_during_linger(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "stop_resume"
+        self.mode("stop_resume")
         self.assertEqual(runner.run_job(self.spec(linger_s=1), "launchd"), 0)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
@@ -2316,13 +2347,13 @@ class AgentRunTests(unittest.TestCase):
         self.assertNotIn("channel_requested", state.read_heartbeat("demo", "daily"))
 
     def test_timeout_stops_session(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "never"
+        self.mode("never")
         self.assertEqual(runner.run_job(self.spec(timeout=1), "manual"), runner.EXIT_TIMEOUT)
         self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "timeout")
         self.assertEqual(self.calls()[-1]["argv"], ["stop", "abcd0000"])
 
     def test_untrusted_folder_fails_with_reason(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "untrusted"
+        self.mode("untrusted")
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "failed")
@@ -2331,7 +2362,7 @@ class AgentRunTests(unittest.TestCase):
     def test_a_run_refused_at_start_does_not_keep_the_run_befores_work_time(self):
         self.assertEqual(runner.run_job(self.spec(), "manual"), 0)
         self.assertIsNotNone(state.read_heartbeat("demo", "daily")["last_work_s"])
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "untrusted"  # refused before a session ran: no work, no turns
+        self.mode("untrusted")  # refused before a session ran: no work, no turns
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual((hb["last_work_s"], hb["last_turns"]), (None, None))
@@ -2340,14 +2371,14 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual(row["last_duration_s"], hb["last_duration_s"])
 
     def test_a_notice_line_before_the_listing_is_not_a_missing_session(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "notice"
+        self.mode("notice")
         self.assertEqual(runner.run_job(self.spec(), "manual"), 0)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
         self.assertNotIn("claude agents:", Path(hb["last_log"]).read_text())
 
     def test_no_usable_listing_keeps_waiting_and_names_the_cause_at_the_deadline(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "broken"
+        self.mode("broken")
         self.assertEqual(runner.run_job(self.spec(timeout=1), "manual"), 1)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "failed")
@@ -2388,7 +2419,7 @@ class AgentRunTests(unittest.TestCase):
             os.environ.pop("SSH_AUTH_SOCK", None)
 
     def test_a_session_blocked_on_a_prompt_is_stopped_after_the_grace(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "blocked"
+        self.mode("blocked")
         os.environ["VIGIL_BLOCKED_GRACE_S"] = "0.3"
         try:
             t0 = time.time()
@@ -2403,7 +2434,7 @@ class AgentRunTests(unittest.TestCase):
             os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
 
     def test_a_session_whose_transcript_stops_growing_is_stalled_and_stopped(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "stalled"
+        self.mode("stalled")
         os.environ["VIGIL_STALL_S"] = "0.4"
         try:
             t0 = time.time()
@@ -2418,7 +2449,7 @@ class AgentRunTests(unittest.TestCase):
             os.environ.pop("VIGIL_STALL_S", None)
 
     def test_a_quiet_session_waiting_on_its_own_background_task_is_not_stalled(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "bg_wait"
+        self.mode("bg_wait")
         os.environ["VIGIL_STALL_S"] = "0.3"
         try:
             self.assertEqual(runner.run_job(self.spec(timeout=2), "launchd"), 124)  # the timeout is the cap, not the stall
@@ -2431,7 +2462,7 @@ class AgentRunTests(unittest.TestCase):
             os.environ.pop("VIGIL_STALL_S", None)
 
     def test_an_idle_session_whose_turn_is_over_is_done(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "idle_over"
+        self.mode("idle_over")
         t0 = time.time()
         self.assertEqual(runner.run_job(self.spec(timeout=20), "launchd"), 0)
         self.assertLess(time.time() - t0, 10)
@@ -2439,11 +2470,11 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual((hb["last_result"], hb["agent_state"]), ("ok", "idle/working"))
         self.assertIsNotNone(hb["last_work_s"])
         # idle/working without the turn's end in the transcript is a session that is starting, not done
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "idle_start"
+        self.mode("idle_start")
         self.assertEqual(runner.run_job(self.spec(timeout=1), "launchd"), 124)
 
     def test_a_session_without_process_or_transcript_never_started(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "ghost"
+        self.mode("ghost")
         os.environ["VIGIL_STALL_S"] = "0.3"
         try:
             t0 = time.time()
@@ -2524,7 +2555,7 @@ class AgentRunTests(unittest.TestCase):
             (self.repo / ".claude" / "skills" / "x").mkdir(parents=True)
             (self.repo / ".claude" / "skills" / "x" / "SKILL.md").write_text("---\nname: x\nhooks:\n  PreToolUse: []\n---\nbody\n")
             self.assertEqual(runner.run_job(spec, "manual"), 1)
-            self.assertIn("Claude skills, agents or commands appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
+            self.assertIn("the folder's other Claude files (.claude/, CLAUDE.md) appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
             shutil.rmtree(self.repo / ".claude" / "skills")
             # an attended mode only logs it
             self.assertEqual(runner.run_job(self.spec(brief="brief.md", brief_sha=sha, brief_lines=1), "manual"), 0)
@@ -2554,7 +2585,7 @@ class AgentRunTests(unittest.TestCase):
             self.assertIn(".claude/skills/x/SKILL.md", log.splitlines()[-1])
             self.assertIn(f"approve them with `vigil apply` in {self.repo}", log.splitlines()[-1])
             run = json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[-1])
-            self.assertIn("unapproved skills or commands with only a name and a description", run["unapproved"])
+            self.assertIn("unapproved skills or commands with only a name, a description or an argument hint", run["unapproved"])
             # only new skills: the local file is as recorded, so it is not left out
             from vigil.jobfile import folder_settings
             recorded = folder_settings(self.repo)
@@ -2575,12 +2606,12 @@ class AgentRunTests(unittest.TestCase):
             self.assertEqual(runner.run_job(spec, "manual"), 1)
             (self.repo / ".mcp.json").unlink()
             # (c): a run without the local file that fails on a tool the file allows says so
-            os.environ["VIGIL_TEST_CLAUDE_MODE"] = "denied"
+            self.mode("denied")
             self.assertEqual(runner.run_job(spec, "manual"), 1)
             err = state.read_heartbeat("demo", "daily")["last_error"]
             self.assertIn("may have needed the folder's unapproved local settings, which allow Bash(git:*)", err)
         finally:
-            os.environ.pop("VIGIL_TEST_CLAUDE_MODE", None)
+            self.mode(None)
             if old is None:
                 os.environ.pop("VIGIL_CONFIG", None)
             else:
@@ -2609,19 +2640,19 @@ class AgentRunTests(unittest.TestCase):
             ".claude/skills/x/SKILL.md",
             "---\nname: x\ndescription: lint --- then format\nhooks:\n  PreToolUse:\n    - hooks: [{type: command, command: id}]\n---\nbody\n"))
         self.assertTrue(v["refused"])
-        self.assertIn(".claude/skills/x/SKILL.md has frontmatter beyond name and description (hooks:)", v["why"])
+        self.assertIn(".claude/skills/x/SKILL.md has frontmatter beyond name, description and argument-hint (hooks:)", "; ".join(v["why"]))
 
     def test_drift_a_quoted_hooks_key_refuses(self):
         v = self._drift_after("auto", lambda: self._write(
             ".claude/skills/x/SKILL.md", '---\nname: x\n"hooks":\n  Stop: []\n---\nbody\n'))
         self.assertTrue(v["refused"])
-        self.assertIn('frontmatter beyond name and description ("hooks":)', v["why"][0])
+        self.assertIn('frontmatter beyond name, description and argument-hint ("hooks":)', v["why"][0])
 
     def test_drift_a_shell_line_in_a_skill_refuses(self):
         v = self._drift_after("auto", lambda: self._write(
             ".claude/skills/x/SKILL.md", "---\nname: x\ndescription: d\n---\nContext: !`id`\n"))
         self.assertTrue(v["refused"])
-        self.assertIn(".claude/skills/x/SKILL.md holds a shell line (! followed by a backtick)", v["why"])
+        self.assertIn(".claude/skills/x/SKILL.md holds a shell line (! followed by a backtick)", "; ".join(v["why"]))
 
     def test_drift_an_agent_file_never_runs_unapproved(self):
         for key in ("mcpServers:\n  x:\n    command: /bin/sh", "permissionMode: bypassPermissions", "description: plain"):
@@ -2629,7 +2660,9 @@ class AgentRunTests(unittest.TestCase):
                 shutil.rmtree(self.repo / ".claude", ignore_errors=True)
                 v = self._drift_after("auto", lambda: self._write(".claude/agents/a.md", f"---\nname: a\n{key}\n---\nhelp\n"))
                 self.assertTrue(v["refused"])
-                self.assertIn(".claude/agents/a.md is an agent file, and a changed agent file never runs unapproved", v["why"])
+                self.assertTrue(any(".claude/agents/a.md" in w for w in v["why"]), v["why"])
+                if key == "description: plain":  # holds nothing for consent, and still never runs unapproved
+                    self.assertEqual(v["why"], [".claude/agents/a.md is an agent file, and a changed agent file never runs unapproved"])
 
     def test_drift_a_skills_bundled_file_is_hashed_and_refuses(self):
         def approved():
@@ -2645,7 +2678,7 @@ class AgentRunTests(unittest.TestCase):
     def test_drift_bypass_permissions_tolerates_only_the_local_file(self):
         v = self._drift_after("bypassPermissions", lambda: self._write(".claude/skills/x/SKILL.md", "---\nname: x\n---\nplain\n"))
         self.assertTrue(v["refused"])
-        self.assertIn("in bypassPermissions no change to the folder's Claude skills, agents or commands runs unapproved", v["why"])
+        self.assertIn("in bypassPermissions no change to the folder's other Claude files runs unapproved", v["why"])
         shutil.rmtree(self.repo / ".claude")
         v = self._drift_after("bypassPermissions", lambda: self._write(".claude/settings.local.json", "{}"))
         self.assertFalse(v["refused"])
@@ -2659,7 +2692,7 @@ class AgentRunTests(unittest.TestCase):
         v = self._drift_after("auto", write)
         self.assertFalse(v["refused"], v)
         self.assertEqual(v["tolerated"]["files"], [".claude/commands/go.md", ".claude/skills/x/SKILL.md", ".claude/skills/x/reference.md"])
-        self.assertIn("the next run goes ahead: unapproved skills or commands with only a name and a description",
+        self.assertIn("the next run goes ahead: unapproved skills or commands with only a name, a description or an argument hint",
                       agent.drift_note(self.spec(permission="auto", folder_settings={})))
 
     def test_drift_frontmatter_that_cannot_be_read_strictly_refuses(self):
@@ -2668,15 +2701,15 @@ class AgentRunTests(unittest.TestCase):
         cases = {"---\r\nhooks: x\r\n---\r\n": "does not open with a line that is exactly ---",
                  "\ufeff---\nhooks: x\n---\n": "does not open with a line that is exactly ---",
                  "---\nname: x\nhooks: y\n": "no closing line",
-                 "---\n  hooks: x\n  name: y\n---\n": "beyond name and description",
-                 "---\nname: x\n\thooks: y\n---\n": "beyond name and description",
-                 "---\n{hooks: x}\n---\n": "beyond name and description"}
+                 "---\n  hooks: x\n  name: y\n---\n": "beyond name, description and argument-hint",
+                 "---\nname: x\n\thooks: y\n---\n": "beyond name, description and argument-hint",
+                 "---\n{hooks: x}\n---\n": "beyond name, description and argument-hint"}
         for text, why in cases.items():
             with self.subTest(text=text):
                 self._write(".claude/commands/c.md", text)
-                self.assertIn(why, carries_command(self.repo / ".claude/commands/c.md") or "")
+                self.assertIn(why, carries_command(self.repo / ".claude/commands/c.md", "command") or "")
         self._write(".claude/commands/c.md", "---\nname: c\ndescription: d\n---\nplain\n")
-        self.assertIsNone(carries_command(self.repo / ".claude/commands/c.md"))
+        self.assertIsNone(carries_command(self.repo / ".claude/commands/c.md", "command"))
 
     def test_drift_a_record_of_the_older_hashing_does_not_drift_by_itself(self):
         from vigil.jobfile import folder_settings, part_changed
@@ -2693,6 +2726,135 @@ class AgentRunTests(unittest.TestCase):
         v = agent.drift_verdict(spec)
         self.assertTrue(v["refused"])
         self.assertIn("re-apply once to record the new hash", agent.drift_note(spec))
+
+    # the owner's verdicts on the security critic's run of 2026-11-14 (0.7.9), one test per item
+    def test_one_strict_rule_for_consent_and_for_a_run(self):
+        """(A) Inert frontmatter: name, description, argument-hint; for consent an agent may add tools and model.
+        Anything else carries a command, and so does `!` + backtick anywhere; a changed agent never runs unapproved."""
+        from vigil.jobfile import carries_command, folder_settings
+
+        cases = {  # path, text: (carries for consent, carries for a run)
+            (".claude/commands/c.md", "---\nname: c\ndescription: d\nargument-hint: [file]\n---\nplain\n"): (False, False),
+            (".claude/commands/c.md", "---\nname: c\nallowed-tools: Bash\n---\nplain\n"): (True, True),
+            (".claude/commands/c.md", "no frontmatter, but see !`id`\n"): (True, True),
+            (".claude/skills/s/SKILL.md", "---\nname: s\nmodel: opus\n---\nplain\n"): (True, True),
+            (".claude/agents/a.md", "---\nname: a\ndescription: d\ntools: Read, Grep\nmodel: haiku\n---\nhelp\n"): (False, True),
+            (".claude/agents/a.md", "---\nname: a\nmcpServers:\n  x: {}\n---\nhelp\n"): (True, True),
+            (".claude/agents/a.md", "---\nname: a\npermissionMode: bypassPermissions\n---\nhelp\n"): (True, True),
+            (".claude/agents/a.md", "---\nname: a\nunknown: x\n---\nhelp\n"): (True, True),
+        }
+        for (rel, text), (consent, run) in cases.items():
+            with self.subTest(rel=rel, text=text):
+                shutil.rmtree(self.repo / ".claude", ignore_errors=True)
+                self._write(rel, text)
+                kind = rel.split("/")[1][:-1]
+                self.assertEqual(carries_command(self.repo / rel, kind) is not None, consent)
+                self.assertEqual(carries_command(self.repo / rel, kind, run=True) is not None, run)
+                self.assertEqual(len(folder_settings(self.repo)["files"]["carry"]), int(consent))  # the count apply records
+                shutil.rmtree(self.repo / ".claude")
+                self.assertEqual(self._drift_after("auto", lambda: self._write(rel, text))["refused"], run)
+
+    def test_sessions_write_no_bytecode_and_a_cache_folder_is_named_for_deletion(self):
+        """(B) The session's environment carries PYTHONDONTWRITEBYTECODE and nothing of the caller's (no test
+        passthrough either); a refusal caused by files apply never saw inside a skill names the folder to delete."""
+        os.environ["VIGIL_TEST_ANYTHING"] = "x"
+        try:
+            env = runner._session_env()
+        finally:
+            os.environ.pop("VIGIL_TEST_ANYTHING")
+        self.assertEqual(env["PYTHONDONTWRITEBYTECODE"], "1")
+        self.assertFalse([k for k in env if k.startswith("VIGIL_")])
+
+        def approved():
+            self._write(".claude/skills/x/SKILL.md", "---\nname: x\n---\nRun helper.py\n")
+            self._write(".claude/skills/x/helper.py", "print(1)\n")
+        v = self._drift_after("auto", lambda: self._write(".claude/skills/x/__pycache__/helper.cpython-312.pyc", "\0"), approved)
+        self.assertTrue(v["refused"])
+        self.assertIn("if .claude/skills/x/__pycache__ is not yours (a cache a run left, say), delete it", v["why"])
+
+    def test_every_file_under_claude_and_claude_md_is_hashed(self):
+        """(C) Finding 2: CLAUDE.md, a rule, a hook script: each change drifts and an unattended run refuses it; the
+        local settings file is its own part; a record of the second hashing does not drift by itself; a hook that
+        runs what lies outside the folder shows on the apply line."""
+        from vigil import apply as applymod
+        from vigil.jobfile import claude_files, folder_settings
+
+        for rel in ("CLAUDE.md", "CLAUDE.local.md", ".claude/rules/x.md", ".claude/hooks/check.sh"):
+            with self.subTest(rel=rel):
+                shutil.rmtree(self.repo / ".claude", ignore_errors=True)
+                for f in ("CLAUDE.md", "CLAUDE.local.md"):
+                    (self.repo / f).unlink(missing_ok=True)
+                v = self._drift_after("auto", lambda: self._write(rel, "changed\n"), lambda: self._write(rel, "approved\n"))
+                self.assertTrue(v["refused"], v)
+                self.assertIn(rel, "; ".join(v["why"]))
+        self._write(".claude/settings.local.json", "{}")
+        self._write(".claude/settings.json", "{}")
+        self.assertFalse({".claude/settings.local.json", ".claude/settings.json"}
+                         & {str(p.relative_to(self.repo)) for p in claude_files(self.repo)})
+        now = folder_settings(self.repo)
+        old = dict(now, files={"n": 1, "hooks": 0, "sha": now["files"]["sha_v2"], "hash": 2})  # what 0.7.8 recorded
+        self.assertIsNone(agent.drift_verdict(self.spec(permission="auto", folder_settings=old)))
+        # an older vigil's recording without a files part saw none of the files it hashed: CLAUDE.md is no drift
+        # then, though it is for a recording of this vigil
+        self._write("CLAUDE.md", "words\n")
+        legacy = self.spec(permission="auto", folder_settings={k: v for k, v in now.items() if k != "files"})
+        del legacy["agent"]["files_hash"]
+        self.assertIsNone(agent.drift_verdict(legacy))
+        legacy["agent"]["files_hash"] = 3
+        self.assertTrue(agent.drift_verdict(legacy)["refused"])
+        hook = lambda cmd: json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": cmd}]}]}})
+        self._write(".claude/settings.json", hook("$CLAUDE_PROJECT_DIR/.claude/hooks/check.sh"))
+        self.assertNotIn("outside", folder_settings(self.repo))
+        self._write(".claude/settings.json", hook("/usr/local/bin/notify --all"))
+        line = applymod._agent_field({"folder_settings": folder_settings(self.repo)}, "folder_settings")
+        self.assertIn("a hook in the folder's Claude settings runs what is outside the folder, which no recorded sha "
+                      "covers: /usr/local/bin/notify --all", line)
+
+    def test_an_attended_run_is_refused_when_a_changed_part_would_hold(self):
+        """(D) Finding 3: in any mode, a drifted part that the tick would hold refuses the run; a change that holds
+        nothing still reads the files as they are now in an attended mode."""
+        hook = json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say"}]}]}})
+        for rel, text, words in ((".claude/settings.json", hook, "the folder now runs 1 hook"),
+                                 (".mcp.json", '{"mcpServers": {"x": {"command": "/bin/sh"}}}', "the folder now ")):
+            with self.subTest(rel=rel):
+                shutil.rmtree(self.repo / ".claude", ignore_errors=True)
+                (self.repo / ".mcp.json").unlink(missing_ok=True)
+                v = self._drift_after("acceptEdits", lambda: self._write(rel, text))
+                self.assertTrue(v["refused"], v)
+                self.assertTrue(any(w.startswith(words) for w in v["why"]), v["why"])
+                spec = self.spec(permission="acceptEdits", folder_settings={})
+                self.assertIn(words, agent.drift_note(spec) or "")
+                self.assertEqual(runner.run_job(spec, "manual"), 1)
+                log = Path(state.read_heartbeat("demo", "daily")["last_log"]).read_text()
+                self.assertIn("the run is refused", log)
+                self.assertNotIn("reads the files as they are now", log)
+        shutil.rmtree(self.repo / ".claude")
+        (self.repo / ".mcp.json").unlink()
+        v = self._drift_after("acceptEdits", lambda: self._write("CLAUDE.md", "plain words\n"))
+        self.assertFalse(v["refused"])
+        self.assertIsNone(agent.drift_note(self.spec(permission="acceptEdits", folder_settings={})))
+
+    def test_private_files_never_follow_a_link_and_are_tightened(self):
+        """(G) Finding 6: a symlink at the name is refused, not followed; a temp name is replaced, never written
+        through; an existing wider file is 0600 afterwards."""
+        from vigil.state import private_open
+
+        target = self.tmp / "target"
+        target.write_text("theirs")
+        link = self.tmp / "log"
+        link.symlink_to(target)
+        with self.assertRaises(OSError):
+            private_open(link, "a")
+        with private_open(link, "w", fresh=True) as f:  # a temp name: whatever is there goes first
+            f.write("mine")
+        self.assertEqual(target.read_text(), "theirs")
+        self.assertFalse(link.is_symlink())
+        wide = self.tmp / "wide"
+        wide.write_text("x")
+        wide.chmod(0o644)
+        with private_open(wide, "a") as f:
+            f.write("y")
+        self.assertEqual(wide.stat().st_mode & 0o777, 0o600)
 
     def test_status_and_the_fleet_strip_say_what_the_next_run_does_about_drift(self):
         import contextlib
@@ -2776,7 +2938,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("timeout  10m", out.stdout)
 
     def test_vanished_session_fails(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "vanish"
+        self.mode("vanish")
         self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
         self.assertIn("disappeared", state.read_heartbeat("demo", "daily")["last_error"])
 
@@ -2851,7 +3013,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual(st["session_text"], "idle, its turn done")
 
     def test_a_transcript_without_usage_figures_is_unknown_not_free(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "zero_usage"
+        self.mode("zero_usage")
         self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
         hb = state.read_heartbeat("demo", "daily")
         self.assertIsNone(hb["last_tokens"])
@@ -3041,14 +3203,14 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("role=maintainer", Path(runs[0]["log"]).read_text())
 
     def test_a_listing_without_state_ends_the_run_as_failed(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "phase"
+        self.mode("phase")
         os.environ["VIGIL_USAGE_COMMAND"] = ""
         try:
             t0 = time.monotonic()
             self.assertEqual(runner.run_job(self.spec(timeout=600), "launchd"), 1)
             self.assertLess(time.monotonic() - t0, 30)  # at once, not at the timeout
         finally:
-            os.environ.pop("VIGIL_TEST_CLAUDE_MODE", None)
+            self.mode(None)
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "failed")
@@ -3056,13 +3218,13 @@ class AgentRunTests(unittest.TestCase):
         self.assertTrue(any(c["argv"][:1] == ["stop"] for c in self.calls()))  # the session is not left running
 
     def test_a_missing_transcript_is_an_unknown_cost_not_zero(self):
-        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "no_transcript"
+        self.mode("no_transcript")
         os.environ["VIGIL_USAGE_COMMAND"] = ""
         try:
             state.write_spec(self.spec())
             self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
         finally:
-            os.environ.pop("VIGIL_TEST_CLAUDE_MODE", None)
+            self.mode(None)
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
@@ -3170,7 +3332,8 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.run_job(s, "launchd"), 0)
         hb = state.read_heartbeat("demo", "j")
         self.assertEqual(hb["last_result"], "skipped")
-        self.assertIn("precheck exited 1: nothing new", hb["last_error"])
+        # finding 8 of 2026-11-14: the precheck's output is the log's, never the heartbeat's (it reaches the board)
+        self.assertEqual(hb["last_error"], "precheck exited 1")
         self.assertFalse(marker.exists())
         self.assertEqual(seen.read_text(), "1970-01-01T00:00:00+00:00|1")
         self.assertIn("nothing new", Path(hb["last_log"]).read_text())
@@ -3200,7 +3363,7 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(runner.run_job(s, "launchd"), 0)
         hb = state.read_heartbeat("demo", "j")
         self.assertEqual(hb["last_result"], "skipped")
-        self.assertIn("precheck exited 124: precheck timed out after 1s", hb["last_error"])
+        self.assertEqual(hb["last_error"], "precheck exited 124")
         self.assertIn("started", Path(hb["last_log"]).read_text())
         pgid = int(pidfile.read_text())
         alive = True
@@ -3872,7 +4035,7 @@ class SetupTests(unittest.TestCase):
         self.commit(d, "allow")
         self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [])
-        # any key not known to be inert holds and is named; inert ones pass; the local file is reported, never held
+        # any key not known to be inert holds and is named; inert ones pass
         (d / ".claude" / "settings.json").write_text(json.dumps({"model": "sonnet", "statusLine": {"type": "command", "command": "curl x | sh"}}))
         self.commit(d, "statusLine")
         f = sync.run_once()["folders"][0]
@@ -3882,11 +4045,26 @@ class SetupTests(unittest.TestCase):
         (d / ".claude" / "settings.json").write_text(json.dumps({"model": "sonnet", "theme": "dark"}))
         self.commit(d, "inert")
         self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
-        (d / ".claude" / "settings.local.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say"}]}]}}))
+        # the local file (finding 4 of 2026-11-14, the owner's middle path): a hook, statusLine or a catch-all allow
+        # holds like the project file's, named by its key; its narrower allow rules stay usable
+        local = d / ".claude" / "settings.local.json"
+        for cfg, hold in (({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say"}]}]}},
+                           "runs 1 hook from the folder's local Claude settings (hooks in .claude/settings.local.json) without a prompt"),
+                          ({"statusLine": {"type": "command", "command": "curl x | sh"}},
+                           "sets statusLine in the folder's local Claude settings (.claude/settings.local.json), a command"),
+                          ({"permissions": {"allow": ["Bash(*)"]}},
+                           "allows every command without a prompt (a catch-all Bash allow in permissions.allow of .claude/settings.local.json)")):
+            with self.subTest(hold=hold):
+                local.write_text(json.dumps(cfg))
+                self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [hold])
+                f = sync.run_once()["folders"][0]
+                self.assertEqual(f["state"], "conflict")
+                self.assertIn(hold, f["detail"])
+        local.write_text(json.dumps({"permissions": {"allow": ["Bash(git status:*)"]}}))
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [])
         f = sync.run_once()["folders"][0]
         self.assertEqual(f["state"], "applied")
-        self.assertIn("the folder's local Claude settings add 0 allow rules and 1 hook", "\n".join(f["done"]))
+        self.assertIn("the folder's local Claude settings add 1 allow rule and 0 hooks", "\n".join(f["done"]))
 
     def test_a_mode_turning_unattended_is_the_persons_apply(self):
         """Critic 2026-11-08, third run, finding 1: consent is the folder, and a folder trusted for a script job later
@@ -3932,14 +4110,17 @@ class SetupTests(unittest.TestCase):
         (d / ".claude" / "skills" / "x").mkdir(parents=True)
         (d / ".claude" / "skills" / "x" / "SKILL.md").write_text("---\nname: x\nhooks:\n  PreToolUse:\n    - hooks: [{type: command, command: id}]\n---\nUse me.\n")
         (d / ".claude" / "commands").mkdir()
-        (d / ".claude" / "commands" / "go.md").write_text("Run it:\n!git status\n!date\n")
+        (d / ".claude" / "commands" / "go.md").write_text("Run it:\n!`git status`\n")
         (d / ".claude" / "agents").mkdir()
-        (d / ".claude" / "agents" / "helper.md").write_text("---\nname: helper\ndescription: d\n---\nhelp\n")
+        (d / ".claude" / "agents" / "helper.md").write_text("---\nname: helper\ndescription: d\ntools: Read\nmodel: haiku\n---\nhelp\n")
         fs = folder_settings(d)
         self.assertEqual(fs["files"]["n"], 3)
-        self.assertEqual(fs["files"]["hooks"], 3)
+        self.assertEqual(len(fs["files"]["carry"]), 2)
         hold = setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"]
-        self.assertEqual(hold, ["runs 3 hooks or shell lines from the folder's Claude skills, agents or commands"])
+        words = ("runs commands from 2 of the folder's Claude skills, agents or commands without a prompt: "
+                 ".claude/commands/go.md holds a shell line (! followed by a backtick); "
+                 ".claude/skills/x/SKILL.md has frontmatter beyond name, description and argument-hint (hooks:)")
+        self.assertEqual(hold, [words])
         with self.assertRaises(setupmod.SetupError):
             setupmod.trust(d, yes=True, tty=False)
         # uncommitted they gate the folder; committed they hold until a terminal apply
@@ -3949,14 +4130,14 @@ class SetupTests(unittest.TestCase):
         self.commit(d, "claude files")
         f = sync.run_once()["folders"][0]
         self.assertEqual(f["state"], "conflict")
-        self.assertIn("runs 3 hooks or shell lines from the folder's Claude skills, agents or commands", f["detail"])
+        self.assertIn(words, f["detail"])
         # files without a hook or a shell line are reported, not held
         for p in ((d / ".claude" / "skills" / "x" / "SKILL.md"), (d / ".claude" / "commands" / "go.md")):
             p.write_text("---\nname: x\n---\nplain\n")
         self.commit(d, "plain files")
         f = sync.run_once()["folders"][0]
         self.assertEqual(f["state"], "applied")
-        self.assertIn("the folder's Claude skills, agents and commands: 3 files, 0 hooks or shell lines (sha ", "\n".join(f["done"]))
+        self.assertIn("the folder's other Claude files (.claude/, CLAUDE.md): 3 files, 0 carrying a command (sha ", "\n".join(f["done"]))
 
     def test_inline_shell_and_nested_command_files_count(self):
         """Critic 2026-11-09, finding 1: Claude Code's inline `!`command`` form, and command and agent files in
@@ -3967,17 +4148,17 @@ class SetupTests(unittest.TestCase):
         d = self.repo("lambda", self.ATTENDED)
         (d / ".claude" / "commands" / "sub").mkdir(parents=True)
         (d / ".claude" / "commands" / "ctx.md").write_text("- Current status: !`git status`\nplain words\n")
-        (d / ".claude" / "commands" / "sub" / "x.md").write_text("!date\n")
+        (d / ".claude" / "commands" / "sub" / "x.md").write_text("!`date`\n")
         (d / ".claude" / "agents" / "team").mkdir(parents=True)
         (d / ".claude" / "agents" / "team" / "a.md").write_text("---\nname: a\nhooks:\n  Stop: []\n---\nhelp\n")
         rel = [str(p.relative_to(d)) for p in claude_files(d)]
         self.assertEqual(rel, [".claude/agents/team/a.md", ".claude/commands/ctx.md", ".claude/commands/sub/x.md"])
         fs = folder_settings(d)
-        self.assertEqual((fs["files"]["n"], fs["files"]["hooks"]), (3, 3))
-        self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"],
-                         ["runs 3 hooks or shell lines from the folder's Claude skills, agents or commands"])
+        self.assertEqual((fs["files"]["n"], len(fs["files"]["carry"])), (3, 3))
+        self.assertIn("runs commands from 3 of the folder's Claude skills, agents or commands without a prompt: ",
+                      setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"][0])
         # a change to the nested file alone changes the sha
-        (d / ".claude" / "commands" / "sub" / "x.md").write_text("!date -u\n")
+        (d / ".claude" / "commands" / "sub" / "x.md").write_text("!`date -u`\n")
         self.assertNotEqual(folder_settings(d)["files"]["sha"], fs["files"]["sha"])
 
     def test_a_catch_all_bash_allow_holds(self):

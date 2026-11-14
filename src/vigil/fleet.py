@@ -30,7 +30,7 @@ def sessions() -> tuple[list[dict], str | None]:
 
 
 def open_asks() -> tuple[int | None, str | None]:
-    """(count, problem): the open questions put to the person, from `axos asks --json` (AXOS 0.25.5); (None, why)
+    """(count, problem): the open questions put to the person, from `axos asks --json`; (None, why)
     without the axos command or a usable answer. Called by name; vigil holds nothing of AXOS."""
     import json
     import shutil
