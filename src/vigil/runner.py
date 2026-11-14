@@ -147,9 +147,13 @@ def _complete_once(spec: dict) -> None:
 
 def _proc_start(pid: int) -> str | None:
     """When the process started, as ps reports it: with the pid it identifies the process, so a pid that another
-    process got after the recorded one died is never signalled or reported as this job's."""
+    process got after the recorded one died is never signalled or reported as this job's. ps writes it in the caller's
+    locale and time zone, so it runs in one fixed environment (the C locale, the system zone), the one launchd gives the
+    wrapper that records it: a shell with another LANG or TZ would read every running job as gone otherwise."""
+    env = {k: v for k, v in os.environ.items() if not (k == "LANG" or k == "TZ" or k.startswith("LC_"))}
+    env["LC_ALL"] = "C"
     try:
-        res = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        res = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip() or None
@@ -364,13 +368,22 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         settings_now = agent.folder_settings_changed(spec)
         if settings_now:
             drift.append(settings_now)
+        tolerated = agent.tolerable_drift(spec) if drift and unattended else None
         for line in drift:
-            log.write(f"# {line}; " + ("an unattended job runs only what apply recorded"
+            log.write(f"# {line}; " + ("the run goes ahead" if tolerated else "an unattended job runs only what apply recorded"
                                        if unattended else "the session reads the files as they are now")
                       + f"; run `vigil apply` in {spec['root']}\n")
+        run_spec = spec
         try:
-            if drift and unattended:
+            if drift and unattended and not tolerated:
                 raise agent.AgentError("; ".join(drift) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
+            if tolerated:
+                # only a local settings file, or skills, agents or commands without hooks or shell lines: nothing in
+                # them runs a command, so the run goes ahead, without the local file, and says so
+                extra["unapproved"] = agent.describe_tolerated(tolerated, spec["root"])
+                log.write(f"# vigil: {extra['unapproved']}\n")
+                if tolerated["leave_out_local"]:
+                    run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
             limit = spec["agent"].get("max_usage")
             if limit is not None:  # the one usage reading of a run: the gate's; tokens are what a run cost
                 go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model") or agent.profile_model(account))
@@ -385,7 +398,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
                     raise agent.AgentError(f"no consent for {mode}: {', '.join(folders)} not in trusted_roots of "
                                            f"{config.path()}; list it there, then `vigil apply` in {spec['root']}")
-            info = agent.start(spec, env, log, trigger)
+            info = agent.start(run_spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
             log.flush()
             state.update_heartbeat(
@@ -414,6 +427,14 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 tpath = agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
                 state.update_heartbeat(project, job, transcript=str(tpath))  # the session may have moved (worktree)
                 extra["session_uuid"] = info["session_uuid"]
+                if tolerated and tolerated["leave_out_local"] and result != "ok":
+                    blocked = bool(error and error.startswith("blocked on a prompt"))
+                    rules = agent.local_allows(spec["cwd"], agent.denied_tools(tpath), blocked)
+                    if rules:
+                        note = (f"it may have needed the folder's unapproved local settings, which allow "
+                                f"{', '.join(rules[:5])}; `vigil apply` in {spec['root']} approves them")
+                        error = f"{error}; {note}" if error else note
+                        log.write(f"# vigil: {note}\n")
                 reply = agent.last_reply(tpath)
                 if reply:
                     log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
@@ -440,7 +461,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         finally:
             for s, h in old.items():
                 signal.signal(s, h)
-        log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s\n")
+        log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s"
+                  + (f"; {extra['unapproved']}" if extra.get("unapproved") else "") + "\n")
     _prune_logs(log_path.parent)
     return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra)
 
@@ -504,9 +526,9 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     if "tokens" in extra:
         fields["last_tokens"] = extra["tokens"]["total"] if extra["tokens"] else None
         fields["last_tokens_error"] = extra.get("tokens_error")
-    if "work_s" in extra:
-        fields["last_work_s"] = extra["work_s"]
-        fields["last_turns"] = extra["turns"]
+    if extra.get("kind") == "agent":  # every agent run sets both, a refused one to None: TOOK is never the run before's
+        fields["last_work_s"] = extra.get("work_s")
+        fields["last_turns"] = extra.get("turns")
     state.update_heartbeat(project, job, **fields)
     cost.append_run(project, job, {
         "project": project, "job": job, "trigger": trigger,

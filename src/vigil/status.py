@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from vigil import launchd, state
-from vigil.jobfile import JOB_FILE, this_host
+from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, this_host
 from vigil.runner import _same_process, healthy_life_s
 from vigil.schedule import Schedule
 
@@ -21,6 +21,16 @@ def _blank(project: str, job: str, st: str, **more) -> dict:
                wrapper_crashed=False, error=None)
     row.update(more)
     return row
+
+
+_SYNC = (RESERVED_PROJECT, "sync")
+
+
+def _sync_waits() -> bool:
+    """The tick's last report names a folder whose job file nobody consented to: nothing failed, a person is due."""
+    from vigil import sync
+
+    return any(f.get("state") == "new" for f in (sync.last_report() or {}).get("folders") or [])
 
 
 def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetime) -> dict:
@@ -91,6 +101,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         st = "late"
     elif hb.get("last_result") == "skipped" and hb.get("last_held"):
         st = "held"  # due, but the profile's usage was over the job's limit
+    elif spec.get("builtin") and (project, job) == _SYNC and hb.get("last_result") == "ok" and _sync_waits():
+        st = "held"  # the tick ran fine; a folder with a job file waits for the person's consent (vigil trust)
     elif hb.get("last_result") in ("stopped", "skipped"):
         st = hb["last_result"]
     elif not hb.get("last_end"):

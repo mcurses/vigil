@@ -1,7 +1,7 @@
 """vigil's own board in vinea: this Mac's jobs, what needs a look, and what the runs cost.
 
 `vigil board connect` applies the definition shipped here (board.json) to a board of this Mac through the vinea
-command and installs one vigil job, vigil/board-feed, that pushes the data every few minutes, also through the vinea
+command and installs one vigil job, this-mac/board-feed, that pushes the data every few minutes, also through the vinea
 command. vinea's address and token stay in vinea's own configuration: vigil never reads or holds them, it only runs
 `vinea`. Without the vinea command there is no board, and nothing else changes.
 """
@@ -31,7 +31,7 @@ KINDS = {
     "board": {"job": JOB, "definition": DEFINITION, "suffix": "vigil", "every_s": DEFAULT_EVERY_S,
               "what": "this Mac's vigil board"},
     "fleet": {"job": "fleet-feed", "definition": Path(__file__).with_name("fleet.json"), "suffix": "fleet",
-              "every_s": 60, "what": "this Mac's fleet strip (live Claude sessions and jobs that are not ok)"},
+              "every_s": 300, "what": "this Mac's fleet strip (live Claude sessions and jobs that are not ok)"},
 }
 
 

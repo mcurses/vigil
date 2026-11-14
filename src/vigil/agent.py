@@ -169,6 +169,83 @@ def _ending(spec: dict, axos: bool = True) -> str:
                if axos and spec["agent"].get("role") else "."))
 
 
+def tolerable_drift(spec: dict) -> dict | None:
+    """When the folder's Claude files drifted since apply only in ways a run can go ahead with, what the run does about
+    it; None when anything else drifted (the run is then refused, as before). Two drifts are tolerated: a new or
+    changed `.claude/settings.local.json`, which the run leaves out (claude starts with `--setting-sources
+    user,project`), and new or changed skills, agents or commands that hold no hook and no shell line, which run as
+    they are. The brief, the project settings and .mcp.json must be as recorded (the owner's verdict, 2026-11-14)."""
+    from vigil.jobfile import claude_files, folder_settings
+
+    if brief_changed(spec) or not spec.get("cwd"):
+        return None
+    cwd = Path(spec["cwd"])
+    recorded = (spec.get("agent") or {}).get("folder_settings") or {}
+    now = folder_settings(cwd) or {}
+    if recorded.get("sha") != now.get("sha") or recorded.get("mcp_sha") != now.get("mcp_sha"):
+        return None
+    local = (recorded.get("local") or {}).get("sha") != (now.get("local") or {}).get("sha")
+    rf, nf = recorded.get("files") or {}, now.get("files") or {}
+    files = rf.get("sha") != nf.get("sha")
+    if files and nf.get("hooks"):
+        return None  # a hook or a shell line: a command no one approved
+    if not (local or files):
+        return None
+    names: list[str] = []
+    if files:  # apply records one sha over all of them: the files written since apply, else every one there is
+        since = state.parse_iso(spec.get("applied_at"))
+        present = claude_files(cwd)
+        for f in present:
+            try:
+                if since is None or f.stat().st_mtime > since.timestamp():
+                    names.append(str(f.relative_to(cwd)))
+            except OSError:
+                continue
+        names = names or [str(f.relative_to(cwd)) for f in present]
+    return {"leave_out_local": local, "files_changed": files, "files": names}
+
+
+def describe_tolerated(tol: dict, root: str) -> str:
+    """The run's note on what it left out and what runs unapproved, with the command that approves it."""
+    parts = []
+    if tol["leave_out_local"]:
+        parts.append("left out the folder's local Claude settings (.claude/settings.local.json changed since apply)")
+    if tol["files_changed"]:
+        what = ", ".join(tol["files"][:8]) + (f" and {len(tol['files']) - 8} more" if len(tol["files"]) > 8 else "") \
+            if tol["files"] else "some were removed"
+        parts.append(f"unapproved skills, agents or commands without hooks or shell lines run as they are ({what})")
+    return "; ".join(parts) + f"; approve them with `vigil apply` in {root}"
+
+
+_DENIED_RE = re.compile(r"Permission to use (\S+?) has been denied")
+
+
+def denied_tools(path: Path) -> set[str]:
+    """The tools a session was refused, from the denials Claude writes into its transcript's tool results."""
+    try:
+        return set(_DENIED_RE.findall(path.read_text(errors="replace")))
+    except OSError:
+        return set()
+
+
+def local_allows(cwd: str, tools: set[str], blocked: bool = False) -> list[str]:
+    """The allow rules of the folder's local settings file that would have let one of these tools through; with
+    `blocked` (the session sat on a prompt whose tool is not named), every rule, since any of them might have."""
+    try:
+        cfg = json.loads((Path(cwd) / ".claude" / "settings.local.json").read_text())
+        rules = [r for r in ((cfg.get("permissions") or {}).get("allow") or []) if isinstance(r, str)]
+    except (OSError, ValueError, AttributeError):
+        return []
+    if blocked and not tools:
+        return rules
+    out = []
+    for r in rules:
+        name = r.split("(", 1)[0].strip()
+        if any(t == name or t.startswith(name + "__") for t in tools):
+            out.append(r)
+    return out
+
+
 def start_argv(spec: dict, prompt: str) -> list[str]:
     """`claude --bg` with the job's options and the prompt last. `--add-dir` takes a list of directories and eats
     every argument up to the next option, so it comes first and `-n` closes it: with it last, the prompt became a
@@ -182,6 +259,8 @@ def start_argv(spec: dict, prompt: str) -> list[str]:
         argv += ["--model", a["model"]]
     if a.get("permission"):
         argv += ["--permission-mode", a["permission"]]
+    if a.get("setting_sources"):  # set for one run only, when it leaves out the folder's unapproved local settings
+        argv += ["--setting-sources", a["setting_sources"]]
     argv.append(prompt)
     return argv
 
@@ -304,6 +383,51 @@ def last_reply(path: Path, limit: int = 4000) -> str | None:
     except OSError:
         return None
     return text[-limit:] if text else None
+
+
+_TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
+
+
+def turn_state(path: Path) -> tuple[bool, set[str]]:
+    """(the turn is over, the background tasks still open), read from the transcript. A turn is over when its last
+    message is followed by Claude's turn_duration record and nothing was queued for it since. A background task opens
+    with a Bash command moved to the background (backgroundTaskId) or a subagent launched async (agentId), and closes
+    with its task-notification. A session that ended its turn to wait for its own task is waiting, not quiet."""
+    over, opened, closed = False, set(), set()
+    try:
+        fh = open(path)
+    except OSError:
+        return False, set()
+    with fh:
+        for line in fh:
+            try:
+                e = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            t = e.get("type")
+            if t in ("user", "assistant"):
+                over = False
+                r = e.get("toolUseResult")
+                if isinstance(r, dict):
+                    if r.get("backgroundTaskId"):
+                        opened.add(str(r["backgroundTaskId"]))
+                    if r.get("status") == "async_launched" and r.get("agentId"):
+                        opened.add(str(r["agentId"]))
+            elif t == "system" and e.get("subtype") == "turn_duration":
+                over = True
+            elif t == "queue-operation":
+                if e.get("operation") == "enqueue":
+                    over = False  # something waits to be handed to the session: a new turn is coming
+                note = e.get("content")
+            elif t == "attachment":
+                note = (e.get("attachment") or {}).get("prompt")
+            else:
+                continue
+            if t in ("queue-operation", "attachment") and isinstance(note, str) and note.startswith("<task-notification>"):
+                m = _TASK_ID.search(note)
+                if m:
+                    closed.add(m.group(1).strip())
+    return over, opened - closed
 
 
 USAGE_FRESH_S = 15 * 60
@@ -443,6 +567,7 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
     blocked_since: float | None = None  # on a permission prompt (status waiting, or blocked with a process)
     tp: Path | None = None  # the transcript, once the listing names the session
     last_size, last_grew = -1, time.time()  # the transcript's size and when it last grew
+    waiting_logged = False  # the note that a quiet session waits on its own background tasks
     problem: str | None = None  # the last poll gave no usable listing
     turns = 0
     while True:
@@ -485,7 +610,7 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 # same id: during the linger time that counts as still lingering, not as the session ending
                 if now - done_since >= linger or now >= deadline:
                     return "ok", 0, None
-            elif item.get("state") == "done":
+            elif item.get("state") == "done" or _idle_and_over(item, tp):
                 if done_since is None:
                     done_since = now
                     turns += 1
@@ -516,11 +641,27 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                         size = tp.stat().st_size
                     except OSError:
                         size = None
-                    if size is None or size != last_size:
-                        last_size, last_grew = size if size is not None else -1, now
+                    if size is None:
+                        # never written: a session listed as working without a process, whose transcript has not
+                        # appeared in the stall time, never started (it would otherwise hold the lock to the timeout)
+                        if last_size < 0 and "pid" not in item and now - last_grew >= stall_seconds():
+                            return "failed", 1, (f"never started: listed as working without a process, and its "
+                                                 f"transcript did not appear in {int((now - last_grew) // 60)} min; stopped")
+                        if last_size >= 0:
+                            last_size, last_grew = -1, now  # gone (moved to a worktree): not judged
+                    elif size != last_size:
+                        last_size, last_grew = size, now
                     elif now - last_grew >= stall_seconds():
-                        return "failed", 1, (f"stalled: no message or tool result for {int((now - last_grew) // 60)} min "
-                                             "while the session was listed as working; stopped")
+                        open_tasks = _turn_state_cached(tp)[1]
+                        if not open_tasks:
+                            return "failed", 1, (f"stalled: no message or tool result for {int((now - last_grew) // 60)} "
+                                                 "min while the session was listed as working; stopped")
+                        if not waiting_logged:  # it waits for its own background work; the timeout stays the cap
+                            log.write(f"# {state.iso(state.now())} quiet, but the session waits on its own background "
+                                      f"task{'s' if len(open_tasks) != 1 else ''} ({', '.join(sorted(open_tasks))}); "
+                                      "waiting on until they report or the timeout\n")
+                            log.flush()
+                            waiting_logged = True
                 if blocked:
                     # a permission prompt (or any dialog) in an unattended session: nobody answers it; after the
                     # grace the run ends and the session is stopped, instead of holding the lock until the timeout
@@ -540,6 +681,32 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
             return "timeout", 124, None
         nxt = deadline if done_since is None else min(deadline, done_since + linger)
         _sleep_until(min(nxt, time.time() + poll_interval()), should_stop)
+
+
+_turns_read: dict[str, tuple[int, tuple[bool, set[str]]]] = {}  # transcript -> (its size, its turn state then)
+
+
+def _turn_state_cached(tp: Path) -> tuple[bool, set[str]]:
+    """turn_state, read again only when the transcript has grown: a poll every ten seconds must not reread it."""
+    try:
+        size = tp.stat().st_size
+    except OSError:
+        return False, set()
+    hit = _turns_read.get(str(tp))
+    if hit and hit[0] == size:
+        return hit[1]
+    got = turn_state(tp)
+    _turns_read[str(tp)] = (size, got)
+    return got
+
+
+def _idle_and_over(item: dict, tp: Path | None) -> bool:
+    """Idle, its turn over and no background task open: done, though the listing still says working.
+    A session that just started is idle/working for a moment too; it has no turn_duration yet, so it is not done."""
+    if item.get("status") != "idle" or item.get("state") not in (None, "working") or tp is None:
+        return False
+    over, open_tasks = _turn_state_cached(tp)
+    return over and not open_tasks
 
 
 def _td(seconds: float):

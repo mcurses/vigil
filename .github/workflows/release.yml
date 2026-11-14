@@ -1,7 +1,7 @@
 # A `v<version>` tag builds the wheel and the sdist with uv and attaches them to the GitHub release of that tag.
 # `workflow_dispatch` builds the same files as a downloadable artifact and publishes nothing.
 # Install from a release with `uv tool install <wheel url>`, or from the tag with
-# `uv tool install git+https://github.com/mcurses/vigil@v<version>`.
+# `uv tool install git+https://github.com/<owner>/vigil@v<version>`.
 name: Release
 
 on:

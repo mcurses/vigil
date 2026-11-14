@@ -464,6 +464,31 @@ class ApplyTests(unittest.TestCase):
         (self.proj / "vigil" / "jobs.toml").write_text(textwrap.dedent(body))
         return load(self.proj / "vigil" / "jobs.toml")
 
+    def test_a_project_job_ref_works_from_a_folder_without_a_job_file(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.mkdir()
+        here = os.getcwd()
+        os.chdir(elsewhere)
+        try:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["run", "demo/tick"]), 0)
+                self.assertEqual(main(["logs", "demo/tick"]), 0)
+                self.assertEqual(main(["stop", "demo/tick"]), 0)
+            self.assertIn("demo/tick: ok", out.getvalue())
+            self.assertIn("tick", out.getvalue())
+            with self.assertRaises(SystemExit) as bare:  # a bare name needs the project's folder
+                main(["run", "tick"])
+            self.assertIn("name a job as project/job", str(bare.exception))
+        finally:
+            os.chdir(here)
+
     JOB = """
         project = "demo"
         [job.tick]
@@ -1549,10 +1574,10 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(main(["fleet", "connect", "--board", "ann/mac/fleet"]), 0)
         d = json.loads(Path(self.calls()[0]["argv"][1]).read_text())
         self.assertEqual((d["project"], d["board"], d["widgets"][0]["emphasis"]), ("ann/mac", "fleet", "hero"))
-        self.assertTrue(all(w["ttl_s"] == 180 for w in d["widgets"]))  # every 1m by default
+        self.assertTrue(all(w["ttl_s"] == 660 for w in d["widgets"]))  # every 5m by default
         fs = state.read_spec("this-mac", "fleet-feed")
         self.assertEqual((fs["builtin"], fs["board"], fs["schedule"], fs["run"][1:]),
-                         (True, "ann/mac/fleet", {"every_s": 60}, ["-P", "-m", "vigil", "fleet", "feed", "--board", "ann/mac/fleet"]))
+                         (True, "ann/mac/fleet", {"every_s": 300}, ["-P", "-m", "vigil", "fleet", "feed", "--board", "ann/mac/fleet"]))
         self.assertEqual(board.kind_of_job("fleet-feed"), "fleet")
         self.assertIn("removed this-mac/fleet-feed", board.disconnect("fleet"))
 
@@ -2068,6 +2093,21 @@ if "--bg" in args:
         sub = t.with_suffix("") / "subagents"
         sub.mkdir(parents=True, exist_ok=True)
         (sub / "agent-x.jsonl").write_text(msg("s1", "claude-haiku-5-5", 11, "sub done", True))
+    if mode in ("bg_wait", "idle_over", "idle_start"):  # the turn ended (bg_wait: waiting on its own Bash task)
+        with open(t, "a") as f:
+            if mode == "bg_wait":
+                f.write(json.dumps({{"type": "user", "toolUseResult": {{"backgroundTaskId": "btask1"}}}}) + "\n")
+                f.write(json.dumps({{"type": "user", "toolUseResult": {{"status": "async_launched", "agentId": "a77"}}}}) + "\n")
+                f.write(json.dumps({{"type": "queue-operation", "operation": "enqueue",
+                                    "content": "<task-notification>\n<task-id>a77</task-id>\n<status>completed</status>"}}) + "\n")
+            if mode != "idle_start":
+                f.write(json.dumps({{"type": "system", "subtype": "turn_duration"}}) + "\n")
+    if mode == "denied":  # a tool refused in a mode that does not ask
+        with open(t, "a") as f:
+            f.write(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result", "is_error": True,
+                "content": "Permission to use Bash has been denied because Claude Code is running in don't ask mode."}}]}}}}) + "\n")
+    if mode == "ghost":  # listed as working, no process, and no transcript ever
+        t.unlink()
     print("backgrounded · %s · vigil job" % sid)
 elif args[:1] == ["agents"]:
     out = []
@@ -2092,6 +2132,18 @@ elif args[:1] == ["agents"]:
         if mode == "stalled":  # working forever, and the transcript (written at start) never grows
             item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
                      "status": "busy", "state": "working"}}
+            if s["stopped"]:
+                item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "done"}}
+            out.append(item)
+            continue
+        if mode == "denied":  # it gives up: ended, failed
+            out.append({{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "failed"}})
+            continue
+        if mode in ("bg_wait", "idle_over", "idle_start", "ghost"):
+            item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
+                     "status": "busy" if mode == "bg_wait" else "idle", "state": "working"}}
+            if mode == "ghost":
+                item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "working"}}
             if s["stopped"]:
                 item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "done"}}
             out.append(item)
@@ -2276,6 +2328,17 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual(hb["last_result"], "failed")
         self.assertIn("Workspace not trusted", hb["last_error"])
 
+    def test_a_run_refused_at_start_does_not_keep_the_run_befores_work_time(self):
+        self.assertEqual(runner.run_job(self.spec(), "manual"), 0)
+        self.assertIsNotNone(state.read_heartbeat("demo", "daily")["last_work_s"])
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "untrusted"  # refused before a session ran: no work, no turns
+        self.assertEqual(runner.run_job(self.spec(), "manual"), 1)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual((hb["last_work_s"], hb["last_turns"]), (None, None))
+        row = statusmod.job_status(self.spec(), {}, state.now())
+        self.assertIsNone(row["last_work_s"])  # so TOOK is this run's duration, not the previous run's work
+        self.assertEqual(row["last_duration_s"], hb["last_duration_s"])
+
     def test_a_notice_line_before_the_listing_is_not_a_missing_session(self):
         os.environ["VIGIL_TEST_CLAUDE_MODE"] = "notice"
         self.assertEqual(runner.run_job(self.spec(), "manual"), 0)
@@ -2354,6 +2417,42 @@ class AgentRunTests(unittest.TestCase):
         finally:
             os.environ.pop("VIGIL_STALL_S", None)
 
+    def test_a_quiet_session_waiting_on_its_own_background_task_is_not_stalled(self):
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "bg_wait"
+        os.environ["VIGIL_STALL_S"] = "0.3"
+        try:
+            self.assertEqual(runner.run_job(self.spec(timeout=2), "launchd"), 124)  # the timeout is the cap, not the stall
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "timeout")
+            log = Path(hb["last_log"]).read_text()
+            self.assertIn("waits on its own background task (btask1)", log)  # a77 reported back, btask1 did not
+            self.assertNotIn("stalled", log)
+        finally:
+            os.environ.pop("VIGIL_STALL_S", None)
+
+    def test_an_idle_session_whose_turn_is_over_is_done(self):
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "idle_over"
+        t0 = time.time()
+        self.assertEqual(runner.run_job(self.spec(timeout=20), "launchd"), 0)
+        self.assertLess(time.time() - t0, 10)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual((hb["last_result"], hb["agent_state"]), ("ok", "idle/working"))
+        self.assertIsNotNone(hb["last_work_s"])
+        # idle/working without the turn's end in the transcript is a session that is starting, not done
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "idle_start"
+        self.assertEqual(runner.run_job(self.spec(timeout=1), "launchd"), 124)
+
+    def test_a_session_without_process_or_transcript_never_started(self):
+        os.environ["VIGIL_TEST_CLAUDE_MODE"] = "ghost"
+        os.environ["VIGIL_STALL_S"] = "0.3"
+        try:
+            t0 = time.time()
+            self.assertEqual(runner.run_job(self.spec(timeout=30), "launchd"), 1)
+            self.assertLess(time.time() - t0, 10)
+            self.assertIn("never started", state.read_heartbeat("demo", "daily")["last_error"])
+        finally:
+            os.environ.pop("VIGIL_STALL_S", None)
+
     def test_a_dead_wrapper_leaves_no_session_behind(self):
         # the heartbeat of a run whose wrapper died: a pid that is not the wrapper any more, and a session
         state.write_spec(self.spec())
@@ -2422,10 +2521,6 @@ class AgentRunTests(unittest.TestCase):
             self.assertEqual(runner.run_job(spec, "manual"), 1)
             self.assertIn("the folder's .mcp.json appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
             (self.repo / ".mcp.json").unlink()
-            (self.repo / ".claude" / "settings.local.json").write_text('{"hooks": {}}')
-            self.assertEqual(runner.run_job(spec, "manual"), 1)
-            self.assertIn("local Claude settings file appeared since apply", state.read_heartbeat("demo", "daily")["last_error"])
-            (self.repo / ".claude" / "settings.local.json").unlink()
             (self.repo / ".claude" / "skills" / "x").mkdir(parents=True)
             (self.repo / ".claude" / "skills" / "x" / "SKILL.md").write_text("---\nname: x\nhooks:\n  PreToolUse: []\n---\nbody\n")
             self.assertEqual(runner.run_job(spec, "manual"), 1)
@@ -2434,6 +2529,58 @@ class AgentRunTests(unittest.TestCase):
             # an attended mode only logs it
             self.assertEqual(runner.run_job(self.spec(brief="brief.md", brief_sha=sha, brief_lines=1), "manual"), 0)
         finally:
+            if old is None:
+                os.environ.pop("VIGIL_CONFIG", None)
+            else:
+                os.environ["VIGIL_CONFIG"] = old
+
+    def test_an_unattended_run_goes_ahead_without_a_new_local_file_and_with_plain_new_skills(self):
+        cfg = self.tmp / "config.toml"
+        cfg.write_text(f'trusted_roots = ["{self.repo}"]\n')
+        old = os.environ.get("VIGIL_CONFIG")
+        os.environ["VIGIL_CONFIG"] = str(cfg)
+        try:
+            spec = self.spec(permission="auto")
+            (self.repo / ".claude" / "skills" / "x").mkdir(parents=True)
+            (self.repo / ".claude" / "settings.local.json").write_text('{"permissions": {"allow": ["Bash(git:*)"]}}')
+            (self.repo / ".claude" / "skills" / "x" / "SKILL.md").write_text("---\nname: x\n---\nsay hello\n")
+            self.assertEqual(runner.run_job(spec, "manual"), 0)  # (a): neither part runs a command
+            argv = self.calls()[0]["argv"]
+            self.assertEqual(argv[argv.index("--setting-sources") + 1], "user,project")  # the local file is left out
+            hb = state.read_heartbeat("demo", "daily")
+            log = Path(hb["last_log"]).read_text()
+            self.assertIn("result=ok", log)
+            self.assertIn("left out the folder's local Claude settings", log.splitlines()[-1])
+            self.assertIn(".claude/skills/x/SKILL.md", log.splitlines()[-1])
+            self.assertIn(f"approve them with `vigil apply` in {self.repo}", log.splitlines()[-1])
+            run = json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[-1])
+            self.assertIn("unapproved skills, agents or commands", run["unapproved"])
+            # only new skills: the local file is as recorded, so it is not left out
+            from vigil.jobfile import folder_settings
+            recorded = folder_settings(self.repo)
+            recorded["files"] = None
+            spec2 = self.spec(permission="auto", folder_settings={k: v for k, v in recorded.items() if v})
+            self.assertEqual(runner.run_job(spec2, "manual"), 0)
+            self.assertNotIn("--setting-sources", self.calls()[-2]["argv"])
+            # (b): a shell line in a new command, project settings, or .mcp.json still refuse
+            (self.repo / ".claude" / "commands").mkdir()
+            (self.repo / ".claude" / "commands" / "go.md").write_text("run !`date`\n")
+            self.assertEqual(runner.run_job(spec, "manual"), 1)
+            self.assertIn("the apply gate has not seen this", state.read_heartbeat("demo", "daily")["last_error"])
+            (self.repo / ".claude" / "commands" / "go.md").unlink()
+            (self.repo / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Read"]}}')
+            self.assertEqual(runner.run_job(spec, "manual"), 1)
+            (self.repo / ".claude" / "settings.json").unlink()
+            (self.repo / ".mcp.json").write_text('{"mcpServers": {}}')
+            self.assertEqual(runner.run_job(spec, "manual"), 1)
+            (self.repo / ".mcp.json").unlink()
+            # (c): a run without the local file that fails on a tool the file allows says so
+            os.environ["VIGIL_TEST_CLAUDE_MODE"] = "denied"
+            self.assertEqual(runner.run_job(spec, "manual"), 1)
+            err = state.read_heartbeat("demo", "daily")["last_error"]
+            self.assertIn("may have needed the folder's unapproved local settings, which allow Bash(git:*)", err)
+        finally:
+            os.environ.pop("VIGIL_TEST_CLAUDE_MODE", None)
             if old is None:
                 os.environ.pop("VIGIL_CONFIG", None)
             else:
@@ -2797,6 +2944,26 @@ class AgentRunTests(unittest.TestCase):
     def test_missing_profile_fails(self):
         self.assertEqual(runner.run_job(self.spec(account="ghost"), "manual"), 1)
         self.assertIn("does not exist", state.read_heartbeat("demo", "daily")["last_error"])
+
+
+class ProcessIdentityTests(unittest.TestCase):
+    def test_a_process_start_reads_the_same_in_any_locale_and_time_zone(self):
+        # launchd's wrapper records its start in the C locale and the system zone; `vigil status` from a German
+        # shell, or one with TZ set, must read the same text, or a running keepalive job shows down
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            with mock.patch.dict(os.environ, {"LANG": "C"}, clear=False):
+                os.environ.pop("TZ", None)
+                os.environ.pop("LC_ALL", None)
+                recorded = runner._proc_start(proc.pid)
+            self.assertTrue(recorded)
+            with mock.patch.dict(os.environ, {"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8", "LC_TIME": "de_DE.UTF-8",
+                                              "TZ": "Pacific/Kiritimati"}):
+                self.assertEqual(runner._proc_start(proc.pid), recorded)
+                self.assertTrue(runner._same_process(proc.pid, recorded))
+        finally:
+            proc.kill()
+            proc.wait()
 
 
 class RunnerTests(unittest.TestCase):
@@ -3236,6 +3403,54 @@ class GuardTests(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+class SyncHeldTests(unittest.TestCase):
+    """A pass whose only open point is a folder waiting for consent is not a failure: the tick shows held."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self._old = os.environ.get("VIGIL_STATE_DIR")
+        os.environ["VIGIL_STATE_DIR"] = str(self.tmp / "state")
+
+    def tearDown(self):
+        if self._old is None:
+            os.environ.pop("VIGIL_STATE_DIR", None)
+        else:
+            os.environ["VIGIL_STATE_DIR"] = self._old
+
+    def test_a_folder_waiting_for_consent_holds_the_tick_and_a_conflict_fails_it(self):
+        import contextlib
+        import io
+
+        from vigil import sync
+        from vigil.cli import main
+
+        spec = sync.tick_job().to_spec()
+        state.write_spec(spec)
+        state.update_heartbeat(sync.PROJECT, sync.JOB, last_result="ok", last_end=state.iso(state.now()),
+                               last_start=state.iso(state.now()), state="ok")
+
+        def passing(folders):
+            def run_once():
+                report = {"at": state.iso(state.now()), "folders": folders}
+                state.ensure_dir(sync.report_path().parent)
+                sync.report_path().write_text(json.dumps(report))
+                return report
+            return run_once
+
+        new = {"root": "/x/ann", "state": "new", "detail": "1 job, not consented", "done": []}
+        fine = {"root": "/x/bob", "state": "unchanged", "detail": "bob", "done": []}
+        with mock.patch.object(sync, "run_once", passing([fine, new])), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["sync", "run"]), 0)
+        loaded = {spec["label"]: None}
+        self.assertEqual(statusmod.job_status(spec, loaded, state.now())["state"], "held")
+        with mock.patch.object(sync, "run_once", passing([fine])), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["sync", "run"]), 0)
+        self.assertEqual(statusmod.job_status(spec, loaded, state.now())["state"], "ok")
+        conflict = {"root": "/x/cid", "state": "conflict", "detail": "c/j: edited by hand", "done": []}
+        with mock.patch.object(sync, "run_once", passing([new, conflict])), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["sync", "run"]), 1)
+
+
 class SetupTests(unittest.TestCase):
     """`vigil setup` and `vigil trust`: consent per repository, written into the config's one line; the tick's
     report of a new repository and its file-as-is gate for a folder that is no repository."""

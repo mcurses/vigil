@@ -125,7 +125,8 @@ STATE_LEGEND = {
     "late": "no run finished within the interval (or since the calendar time) plus the run's timeout",
     "stopped": "the last run was stopped with vigil stop",
     "skipped": "the last run found nothing to do (its precheck said so)",
-    "held": "due, but the profile's usage was over the job's limit; it turns late when the interval passes",
+    "held": "due, but the profile's usage was over the job's limit, it turns late when the interval passes; or the "
+            "sync tick, which found a folder whose job file waits for your consent (vigil sync)",
     "waiting": "installed, hasn't run yet, not overdue",
     "done": "a one-off that has had its run",
     "down": "a keepalive job that isn't running",
@@ -432,7 +433,8 @@ def cmd_sync(args) -> int:
         report = sync.run_once()
         for line in sync.lines(report, sync.connected()):
             print(line)
-        return 0 if all(f["state"] in ("applied", "unchanged", "uncommitted") for f in report["folders"]) else 1
+        # a folder that waits for consent is the person's to decide, not a failed pass: status shows the tick held
+        return 0 if all(f["state"] in ("applied", "unchanged", "uncommitted", "new") for f in report["folders"]) else 1
     for line in sync.lines(sync.last_report(), sync.connected()):
         print(line)
     return 0
@@ -699,7 +701,7 @@ def main(argv: list[str] | None = None) -> int:
     bsub = p.add_subparsers(dest="board_cmd")
     bp = bsub.add_parser("connect", help="apply the fleet board to vinea and install the feed job (a launch agent)")
     bp.add_argument("--board", help="board id <owner>/<project>/<board>; default <user>/<host>/fleet")
-    bp.add_argument("--every", help="feed interval (default 1m)")
+    bp.add_argument("--every", help="feed interval (default 5m)")
     bsub.add_parser("disconnect", help="remove the feed job; the board stays in vinea")
     bp = bsub.add_parser("feed", help="push this Mac's sessions and jobs to the fleet board once")
     bp.add_argument("--board", help="board id (default: the connected one)")

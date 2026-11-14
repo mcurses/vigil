@@ -73,7 +73,7 @@ interpreters): do not run it for them; name it.
 
 - `vigil status` (`-v` for the why, the last error, the agent session, the interpreter macOS grants access to).
 - `vigil run <project>/<job>` runs one by hand now; `vigil logs <project>/<job>` shows the last run's output.
-- `vigil cost` sums tokens and the weekly allowance the agent runs used; `vigil board` shows the jobs board in vinea.
+- `vigil cost` sums the tokens the agent runs used; `vigil board` shows the jobs board in vinea.
 - `vigil stop <project>/<job>` stops a running one; `vigil apply` after removing the entry uninstalls it.
 
 ## The guard
