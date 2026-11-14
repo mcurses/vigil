@@ -273,7 +273,7 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
     turns protected (it would run on the Full Disk Access interpreter), and a folder's Claude files that run commands
     (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil apply` loads them: the person
     reads the plan there. A job already protected, or settings already consented and unchanged, pass."""
-    from vigil.jobfile import HOLD_PARTS, settings_hold, settings_sha
+    from vigil.jobfile import HOLD_PARTS, part_changed, settings_hold
 
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return ("reads protected data (Full Disk Access): the tick does not load that on a commit; `vigil apply` on a "
@@ -289,7 +289,7 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
     # per file (the settings, .mcp.json, the skills, agents and commands): a reason to hold, and that file new or
     # changed since the recorded apply; a file that gives no reason (skills without a hook) never holds, and a
     # recording from an older vigil that did not know a file holds only when that file gives a reason
-    reasons = [r for part in HOLD_PARTS if old_spec is None or settings_sha(old, part) != settings_sha(fs, part)
+    reasons = [r for part in HOLD_PARTS if old_spec is None or part_changed(old, fs, part)
                for r in settings_hold(fs, part)]
     if reasons:
         return ("its folder's Claude files " + "; ".join(reasons) + ": the tick does not load that on a commit; "

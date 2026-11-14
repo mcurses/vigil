@@ -398,37 +398,131 @@ _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "them
 
 def claude_files(folder: Path) -> list[Path]:
     """The folder's committed Claude files that can carry a command besides the settings: a skill's or a subagent's
-    frontmatter may define hooks, and a command file runs shell through a line that starts with `!` or holds the inline
-    form `` !`command` `` (the security critic's runs of 2026-11-08 and 2026-11-09). Agents and commands are read in
-    subdirectories too, where Claude Code namespaces them. Sorted, so their sha is stable."""
+    frontmatter may define hooks, a command or skill file runs shell through the inline form `` !`command` `` (the
+    security critic's runs of 2026-11-08 and 2026-11-09), and a skill's folder holds the scripts and files its SKILL.md
+    may run or read, so every file under `skills/<name>/` counts (the critic, 2026-11-14). Agents and commands are read
+    in subdirectories too, where Claude Code namespaces them. A symlinked directory inside a skill counts as the link
+    itself; `.DS_Store` (Finder's) is left out. Sorted, so their sha is stable."""
     base = folder / ".claude"
     out = []
-    for pattern in ("agents/**/*.md", "skills/*/SKILL.md", "commands/**/*.md"):
+    for pattern in ("agents/**/*.md", "commands/**/*.md"):
         out += [p for p in base.glob(pattern) if p.is_file()]
+    skills = base / "skills"
+    try:
+        tops = [d for d in skills.iterdir() if d.is_dir()]
+    except OSError:
+        tops = []
+    for top in tops:
+        for dirpath, dirnames, filenames in os.walk(top):
+            here = Path(dirpath)
+            out += [here / n for n in dirnames if (here / n).is_symlink()]
+            out += [here / n for n in filenames if n != ".DS_Store"]
     return sorted(out)
 
 
-def _read_claude_files(folder: Path) -> dict | None:
-    """Their count, the hooks blocks and shell lines they hold, and one sha over all of them; None when there are none."""
-    import hashlib
+FILES_HASH = 2  # 2: every file of a skill's folder, and each file's own sha; 1 (unmarked, before 0.7.8): SKILL.md only
 
-    files = claude_files(folder)
+
+def _file_bytes(p: Path) -> bytes:
+    """What the files sha takes of one file: a symlink by its target as well, so a link moved elsewhere is a change."""
+    try:
+        link = b"symlink:" + os.readlink(p).encode() + b"\0" if p.is_symlink() else b""
+    except OSError:
+        link = b"symlink:?\0"
+    try:
+        return link + (p.read_bytes() if p.is_file() else b"")
+    except OSError:
+        return link + b"?"
+
+
+def _legacy_files_sha(folder: Path) -> str | None:
+    """The files sha as vigil recorded it before the hash covered a skill's whole folder (FILES_HASH 1), so an install
+    recorded then is compared with what it recorded and does not drift merely because the hashing changed."""
+    base = folder / ".claude"
+    files = sorted(p for pattern in ("agents/**/*.md", "skills/*/SKILL.md", "commands/**/*.md")
+                   for p in base.glob(pattern) if p.is_file())
     if not files:
         return None
     h = hashlib.sha256()
-    hooks = 0
     for p in files:
         try:
             data = p.read_bytes()
         except OSError:
             data = b"?"
         h.update(str(p.relative_to(folder)).encode() + b"\0" + data + b"\0")
+    return h.hexdigest()[:12]
+
+
+def _read_claude_files(folder: Path) -> dict | None:
+    """Their count, the hooks blocks and shell lines they hold, one sha over all of them and one per file (`each`, so
+    a run can tell which changed), and the sha of the older hashing; None when there are none."""
+    files = claude_files(folder)
+    if not files:
+        return None
+    h = hashlib.sha256()
+    hooks = 0
+    each = {}
+    for p in files:
+        data = _file_bytes(p)
+        rel = str(p.relative_to(folder))
+        h.update(rel.encode() + b"\0" + data + b"\0")
+        each[rel] = hashlib.sha256(data).hexdigest()[:12]
         text = data.decode("utf-8", "replace")
         front = text.split("---", 2)[1] if text.startswith("---") and text.count("---") >= 2 else ""
         hooks += sum(1 for line in front.splitlines() if re.match(r"^hooks\s*:", line))
         if p.relative_to(folder / ".claude").parts[0] == "commands":
             hooks += sum(1 for line in text.splitlines() if line.startswith("!") or "!`" in line)
-    return {"n": len(files), "hooks": hooks, "sha": h.hexdigest()[:12]}
+    return {"n": len(files), "hooks": hooks, "sha": h.hexdigest()[:12], "hash": FILES_HASH, "each": each,
+            "sha_v1": _legacy_files_sha(folder)}
+
+
+def files_shas(recorded: dict | None, now: dict | None) -> tuple[str | None, str | None, bool]:
+    """The recorded files sha and the one to compare it with now, and whether the record is of the older hashing:
+    then the comparison is by the older hashing, so nothing drifts merely because the hashing changed."""
+    rf, nf = (recorded or {}).get("files") or {}, (now or {}).get("files") or {}
+    if rf and rf.get("hash") != FILES_HASH:
+        return rf.get("sha"), nf.get("sha_v1"), True
+    return rf.get("sha"), nf.get("sha"), False
+
+
+_FRONT_KEY = re.compile(r"(name|description):(\s|$)")
+
+
+def carries_command(path: Path) -> str | None:
+    """Why a changed skill or command file counts as carrying a command, in words; None when it holds only a name, a
+    description and text. One strict rule (the owner's verdict on the critic's finding 1, 2026-11-14): any frontmatter
+    key other than `name` and `description`, or a `!` followed by a backtick anywhere, carries one. The frontmatter is
+    the lines after a first line that is exactly `---`, up to the next line that is exactly `---`; anything that cannot
+    be read that way, a file that is not Markdown, or a symlink carries one too."""
+    if path.is_symlink():
+        return "is a symlink"
+    if path.suffix != ".md":
+        return "is not a Markdown file (a script or file the skill may run)"
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return "cannot be read as UTF-8 text"
+    if "!`" in text:
+        return "holds a shell line (! followed by a backtick)"
+    lines = text.split("\n")
+    if lines[0] != "---":
+        if text.lstrip("\ufeff \t\r\n").startswith("---"):
+            return "has frontmatter that does not open with a line that is exactly ---"
+        return None
+    try:
+        close = lines.index("---", 1)
+    except ValueError:
+        return "has frontmatter with no closing line that is exactly ---"
+    first = True
+    for line in lines[1:close]:
+        if not line.strip() or line.startswith("#"):
+            continue
+        if line.startswith(" ") and not first:
+            continue  # a value's continuation: the mapping's keys are at column 0
+        if not _FRONT_KEY.match(line):
+            return f"has frontmatter beyond name and description ({line.strip()[:40]})"
+        first = False
+    return None
 
 
 def _read_settings(path: Path) -> dict | None:
@@ -504,9 +598,13 @@ def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
     return out
 
 
-def settings_sha(fs: dict | None, part: str) -> str | None:
-    fs = fs or {}
-    return {"settings": fs.get("sha"), "mcp": fs.get("mcp_sha"), "files": (fs.get("files") or {}).get("sha")}[part]
+def part_changed(old: dict | None, now: dict | None, part: str) -> bool:
+    """Whether one part of the recorded folder settings differs now; the files by the hashing they were recorded with."""
+    if part == "files":
+        was, is_, _ = files_shas(old, now)
+        return was != is_
+    key = {"settings": "sha", "mcp": "mcp_sha"}[part]
+    return (old or {}).get(key) != (now or {}).get(key)
 
 
 # vigil's own framing of a session's prompt (agent.build_prompt): the job's owner, why and role go into it verbatim and

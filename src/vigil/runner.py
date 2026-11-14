@@ -371,10 +371,10 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         run_spec = spec
         try:
             if drift and unattended and not tolerated:
-                raise agent.AgentError("; ".join(drift) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
+                raise agent.AgentError("; ".join(drift + verdict.get("why", [])) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
             if tolerated:
-                # only a local settings file, or skills, agents or commands without hooks or shell lines: nothing in
-                # them runs a command, so the run goes ahead, without the local file, and says so
+                # only a local settings file, or (in auto) skills or commands with only a name and a description and
+                # no shell line: nothing in them runs a command, so the run goes ahead, without the local file, and says so
                 extra["unapproved"] = agent.describe_tolerated(tolerated, spec["root"])
                 log.write(f"# vigil: {extra['unapproved']}\n")
                 if tolerated["leave_out_local"]:
