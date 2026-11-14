@@ -362,13 +362,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
         unattended = spec["agent"].get("permission") in config.UNATTENDED_MODES
-        drift = []
-        if agent.brief_changed(spec):
-            drift.append(f"brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha']})")
-        settings_now = agent.folder_settings_changed(spec)
-        if settings_now:
-            drift.append(settings_now)
-        tolerated = agent.tolerable_drift(spec) if drift and unattended else None
+        verdict = agent.drift_verdict(spec) or {"drift": [], "tolerated": None}  # the same reading vigil status shows
+        drift, tolerated = verdict["drift"], verdict["tolerated"]
         for line in drift:
             log.write(f"# {line}; " + ("the run goes ahead" if tolerated else "an unattended job runs only what apply recorded"
                                        if unattended else "the session reads the files as they are now")

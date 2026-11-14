@@ -136,6 +136,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "last_work_s": hb.get("last_work_s"),  # agent runs: start to the first done; the linger is not work
         "last_turns": hb.get("last_turns"),
         "brief_changed": _brief_changed(spec),  # the brief on disk differs from the one apply recorded
+        "drift": _drift(spec),  # an unattended job's files drifted since apply: what its next run does, and the approve command
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
@@ -162,7 +163,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
-    "last_work_s", "last_turns", "brief_changed",
+    "last_work_s", "last_turns", "brief_changed", "drift",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
@@ -190,6 +191,14 @@ def _brief_changed(spec: dict) -> bool | None:
     from vigil.agent import brief_changed
 
     return brief_changed(spec)
+
+
+def _drift(spec: dict) -> str | None:
+    if spec.get("kind") != "agent":
+        return None
+    from vigil.agent import drift_note
+
+    return drift_note(spec)
 
 
 def _session_words(agent_state: str | None) -> str | None:

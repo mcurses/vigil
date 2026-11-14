@@ -187,6 +187,9 @@ def cmd_status(args) -> int:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     seen = sorted({j["state"] for j in data["jobs"]}, key=list(STATE_LEGEND).index)
     print("\n" + "; ".join(f"{st}: {STATE_LEGEND[st]}" for st in seen))
+    for j in data["jobs"]:  # an unattended job whose folder drifted since apply: what its next run does, how to approve
+        if j.get("drift"):
+            print(f"drift: {j['project']}/{j['job']}: {j['drift']}")
     sync = data.get("sync") or {}
     if sync.get("on") and not args.project and not args.owner:
         from vigil.sync import attention

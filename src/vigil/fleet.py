@@ -112,7 +112,10 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
     from vigil.board import OLD_PROJECT, PROJECT
 
     jobs = [j for j in data["jobs"] if not (j["project"] in (PROJECT, OLD_PROJECT) and j["job"] in ("board-feed", "fleet-feed"))]
-    not_ok = attention_items(jobs, data.get("sync"))
+    # an unattended job whose folder drifted since apply waits for the person's `vigil apply`, whatever its state
+    drifted = [{"label": f"{j['project']}/{j['job']}", "state": "warn", "detail": f"drift: {j['drift']}"[:300]}
+               for j in jobs if j.get("drift")]
+    not_ok = attention_items(jobs, data.get("sync")) + drifted
     failing = sum(1 for i in not_ok if i["state"] == "bad")
     lit = waiting + len(not_ok) + (n_asks or 0)
 

@@ -2586,6 +2586,53 @@ class AgentRunTests(unittest.TestCase):
             else:
                 os.environ["VIGIL_CONFIG"] = old
 
+    def test_status_and_the_fleet_strip_say_what_the_next_run_does_about_drift(self):
+        import contextlib
+        import io
+
+        from vigil import fleet
+        from vigil.cli import main
+
+        cfg = self.tmp / "config.toml"
+        cfg.write_text(f'trusted_roots = ["{self.repo}"]\n')
+        lc = self.tmp / "lc"
+        lc.mkdir()
+        old = {k: os.environ.get(k) for k in ("VIGIL_CONFIG", "VIGIL_LAUNCHCTL")}
+        os.environ.update(VIGIL_CONFIG=str(cfg), VIGIL_LAUNCHCTL=str(_fake_launchctl(lc)))
+        try:
+            spec = self.spec(permission="auto")
+            state.write_spec(spec)
+            self.assertIsNone(statusmod.job_status(spec, {}, state.now())["drift"])  # as applied: nothing to say
+            (self.repo / ".claude").mkdir()
+            (self.repo / ".claude" / "settings.local.json").write_text('{"permissions": {"allow": ["Read"]}}')
+            row = statusmod.job_status(spec, {}, state.now())
+            self.assertIn("the next run goes ahead: left out the folder's local Claude settings", row["drift"])
+            self.assertIn(f"approve them with `vigil apply` in {self.repo}", row["drift"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(["status"])
+            self.assertIn("drift: demo/daily: the next run goes ahead", out.getvalue())
+            (self.repo / ".mcp.json").write_text('{"mcpServers": {}}')
+            row = statusmod.job_status(spec, {}, state.now())
+            self.assertTrue(row["drift"].startswith("the next run is refused: "))
+            self.assertIn("the folder's .mcp.json appeared since apply", row["drift"])
+            self.assertIn(f"approve with `vigil apply` in {self.repo}", row["drift"])
+            w = fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())
+            item = next(i for i in w["jobs"][1]["items"] if i["detail"].startswith("drift:"))  # beside its "unloaded" item
+            self.assertEqual(item["label"], "demo/daily")
+            self.assertEqual(item["state"], "warn")  # waits for the person, like a session that waits
+            self.assertIn("drift: the next run is refused", item["detail"])
+            self.assertIn("vigil apply", item["detail"])
+            self.assertEqual(w["summary"][1]["figures"][3]["value"], 2)  # unloaded, and the drift
+            # an attended job's run reads the files as they are: nothing to approve, no line
+            self.assertIsNone(statusmod.job_status(self.spec(), {}, state.now())["drift"])
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+
     def test_the_run_log_says_when_the_brief_changed_since_apply(self):
         brief = self.repo / "brief.md"
         brief.write_text("the brief\n")

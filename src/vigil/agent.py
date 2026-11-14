@@ -217,6 +217,37 @@ def describe_tolerated(tol: dict, root: str) -> str:
     return "; ".join(parts) + f"; approve them with `vigil apply` in {root}"
 
 
+def drift_verdict(spec: dict) -> dict | None:
+    """What a run of this agent job would do about drift since apply, for the run itself and for `vigil status` and
+    the fleet strip: {"drift": [sentences], "unattended": bool, "tolerated": tolerable_drift or None, "refused": bool};
+    None when nothing drifted. Read from the files as they are now; nothing is stored."""
+    if spec.get("kind") != "agent":
+        return None
+    drift = []
+    if brief_changed(spec):
+        drift.append(f"brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha']})")
+    settings_now = folder_settings_changed(spec)
+    if settings_now:
+        drift.append(settings_now)
+    if not drift:
+        return None
+    unattended = spec["agent"].get("permission") in config.UNATTENDED_MODES
+    tolerated = tolerable_drift(spec) if unattended else None
+    return {"drift": drift, "unattended": unattended, "tolerated": tolerated, "refused": unattended and not tolerated}
+
+
+def drift_note(spec: dict) -> str | None:
+    """One sentence for a person: an unattended job whose folder drifted since apply, what its next run does (goes
+    ahead, saying what it leaves out and what runs unapproved, or is refused), and the command that approves it. None
+    for an attended job: its run reads the files as they are, and its log says so."""
+    v = drift_verdict(spec)
+    if not v or not v["unattended"]:
+        return None
+    if v["refused"]:
+        return (f"the next run is refused: {'; '.join(v['drift'])}; approve with `vigil apply` in {spec['root']}")
+    return f"the next run goes ahead: {describe_tolerated(v['tolerated'], spec['root'])}"
+
+
 _DENIED_RE = re.compile(r"Permission to use (\S+?) has been denied")
 
 
