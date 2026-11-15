@@ -88,10 +88,12 @@ class Job:
         """The agent table as the spec stores it. A session whose cwd is another folder gets the job's own root as an
         additional working directory (add_dirs): its brief, settings and reports live there, and a session that must
         ask about every read and write in its own repo is half a job (owner's go, 2026-11-07). Only the root; a change
-        to it is a settings change the gate sees."""
+        to it is a settings change the gate sees. Claude Code loads skills and commands from a folder named that way,
+        so its Claude files are recorded, counted, drift-checked and gated exactly like the cwd's (`dir_settings`; the
+        security critic, 2026-11-15, finding 1)."""
         if self.kind != "agent" or not self.cwd or self.cwd == self.root:
             return self.agent
-        return dict(self.agent, add_dirs=[self.root])
+        return dict(self.agent, add_dirs=[self.root], dir_settings={self.root: folder_settings(Path(self.root)) or {}})
 
     def to_spec(self) -> dict:
         """What the run wrapper needs, stored in the state directory at apply time."""
@@ -478,6 +480,30 @@ def _legacy_files_shas(folder: Path) -> dict:
             "sha_v2": _files_sha(folder, sorted(v2), _file_bytes) if v2 else None}
 
 
+def session_folders(spec: dict) -> list[tuple[str, Path, dict | None]]:
+    """Every folder an agent session loads Claude files from, with what apply recorded of it: (where, folder,
+    recorded). `where` is "" for the folder it works in and "in the added folder <d>: " for each `--add-dir`; recorded
+    is None for an added folder an older vigil did not record (nothing to compare with until a re-apply)."""
+    a = spec.get("agent") or {}
+    rec = recorded_folders(a)
+    dirs = ([("", spec["cwd"])] if spec.get("cwd") else []) + [(_added(d), d) for d in a.get("add_dirs") or []]
+    return [(where, Path(d), rec[where]) for where, d in dirs]
+
+
+def _added(d: str) -> str:
+    return f"in the added folder {d}: "
+
+
+def recorded_folders(agent: dict | None) -> dict[str, dict | None]:
+    """{where: recorded} of a spec's agent table (see session_folders), also for the tick's old spec against its new."""
+    a = agent or {}
+    out: dict[str, dict | None] = {"": recorded_folder_settings(a)}
+    for d in a.get("add_dirs") or []:
+        rec = (a.get("dir_settings") or {}).get(d)
+        out[_added(d)] = None if rec is None else recorded_folder_settings({"folder_settings": rec, "files_hash": FILES_HASH})
+    return out
+
+
 def recorded_folder_settings(agent: dict | None) -> dict:
     """What apply recorded of the folder, for a comparison. Apply marks its recordings (`files_hash`); one without
     the mark and without a files part is an older vigil's that saw no file its hashing took, so it compares with that
@@ -537,9 +563,9 @@ _INERT_FRONT_AGENT = ("tools", "model")
 def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
     """Why a Claude file counts as carrying a command, in words; None when it does not. One strict rule for both gates
     (the owner's verdicts on the security critic's finding 1, 2026-11-14): in a skill, command or agent file, any
-    frontmatter key outside the inert ones, or a `!` followed by a backtick anywhere. The frontmatter is the lines
-    after a first line that is exactly `---`, up to the next line that is exactly `---`; anything that cannot be read
-    that way carries one too.
+    frontmatter key outside the inert ones, or a shell line anywhere (`!` followed by a backtick, or the fenced form,
+    three backticks followed by `!`). The frontmatter is the lines after a first line that is exactly `---`, up to the
+    next line that is exactly `---`; anything that cannot be read that way carries one too.
 
     `run`: for an unattended run that goes ahead with an unapproved change, only a skill or command Markdown file can
     pass; an agent, a script or other file, CLAUDE.md, a rule or a symlink carry one. Without it (consent), only
@@ -562,6 +588,8 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
         return "cannot be read as UTF-8 text"
     if "!`" in text:
         return "holds a shell line (! followed by a backtick)"
+    if "```!" in text:  # Claude Code's fenced form, a block opened with three backticks and ! (the critic, 2026-11-15)
+        return "holds a shell block (three backticks followed by !)"
     lines = text.split("\n")
     if lines[0] != "---":
         if text.lstrip("﻿ \t\r\n").startswith("---"):
@@ -585,30 +613,65 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
     return None
 
 
-def _runs_outside(command: str, folder: Path) -> bool:
-    """Whether a hook command runs something that is not a file in the folder, so the files sha cannot cover it (the
-    security critic, 2026-11-14, finding 2): a path in it outside the folder, or no path into the folder at all (a
-    program from PATH). `$CLAUDE_PROJECT_DIR` is the folder."""
-    import shlex
+# what a hook command may hold for vigil to follow it to the files it runs (the owner's verdict on the security
+# critic's finding 3, 2026-11-15): no shell operator, no variable but these, no URL; a program by path, a system
+# program, or a plain interpreter with a script
+_SHELL_OPERATORS = (";", "|", "&", "<", ">", "`", "$(", "\n")
+_INTERPRETERS = {"sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "osascript"}
+_SYSTEM_BIN = ("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/")
+_INLINE = ("-c", "-e", "-m", "-r", "--eval", "--require", "--command")  # code or a module given inline
+_PASS_ON = {"env", "xargs", "nohup", "exec", "command", "sudo", "nice", "time", "caffeinate"}  # run the next word
 
+
+def hook_files(command: str, folder: Path) -> list[Path] | None:
+    """The files a hook command runs or names, resolved the way Claude Code runs it (in the folder, with
+    `$CLAUDE_PROJECT_DIR` the folder), inside or outside the folder: the program when it is a path, and every argument
+    that is a path or a file in the folder (an interpreter's script). [] for a system program with plain arguments.
+    None when vigil cannot follow it: a shell operator, a variable other than `$CLAUDE_PROJECT_DIR` and `$HOME`, a
+    URL, an assignment in front, inline code or a module (`-c`, `-e`, `-m`), an interpreter without a script, or a program found on PATH outside the system's folders."""
+    import shlex
+    import shutil
+
+    if any(op in command for op in _SHELL_OPERATORS):
+        return None
     try:
         words = shlex.split(command)
     except ValueError:
-        words = command.split()
-    inside = False
-    top = os.path.realpath(folder)
-    for w in words:
-        for var in ("${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR"):
-            if w.startswith(var):
-                w = str(folder) + w[len(var):]
-        if "/" not in w or w.startswith("-"):
-            continue
-        real = os.path.realpath(os.path.join(folder, os.path.expanduser(w)))
-        if real == top or real.startswith(top.rstrip(os.sep) + os.sep):
-            inside = True
-        else:
-            return True
-    return not inside
+        return None
+    if not words:
+        return None
+    home = str(Path.home())
+    for i, w in enumerate(words):
+        for var, val in (("${CLAUDE_PROJECT_DIR}", str(folder)), ("$CLAUDE_PROJECT_DIR", str(folder)),
+                         ("${HOME}", home), ("$HOME", home)):
+            w = w.replace(var, val)
+        if w.startswith("~/"):
+            w = home + w[1:]
+        if "$" in w or "://" in w:
+            return None
+        words[i] = w
+    prog, args = words[0], words[1:]
+    name = os.path.basename(prog)
+    interp = name in _INTERPRETERS
+    if "=" in prog or name in _PASS_ON or (interp and any(a in _INLINE for a in args)):
+        return None
+    named = []
+    if "/" in prog:
+        named.append(prog)
+    elif not interp and not (shutil.which(prog) or "").startswith(_SYSTEM_BIN):
+        return None
+    files = [a for a in args if not a.startswith("-") and ("/" in a or (folder / a).is_file())]
+    if interp and not files:  # an interpreter that reads its program from stdin or a module path: nothing to hash
+        return None
+    return [Path(os.path.normpath(os.path.join(folder, a))) for a in named + files]
+
+
+def _hook_key(p: Path, folder: Path) -> str:
+    """A hook file by its path from the folder, or from home (`~/...`), or absolute."""
+    for top, show in ((str(folder), ""), (str(Path.home()), "~/")):
+        if str(p).startswith(top.rstrip(os.sep) + os.sep):
+            return show + str(p)[len(top.rstrip(os.sep)) + 1:]
+    return str(p)
 
 
 def _read_settings(path: Path) -> dict | None:
@@ -631,7 +694,8 @@ def _read_settings(path: Path) -> dict | None:
         if any(isinstance(r, str) and r.strip() in CATCH_ALL_BASH for r in perms.get("allow") or []):
             out["bash_all"] = True  # recorded only when present, so a folder without one keeps its recorded settings
         hooks = cfg.get("hooks") or {}
-        n, outside = 0, []
+        n, files, unresolved = 0, {}, []
+        folder = path.parent.parent
         for event, matchers in hooks.items():
             if not isinstance(matchers, list):
                 raise TypeError(f"hooks.{event} is not a list")
@@ -639,11 +703,24 @@ def _read_settings(path: Path) -> dict | None:
                 if not isinstance(m, dict) or not isinstance(m.get("hooks"), list):
                     raise TypeError(f"hooks.{event} holds an entry of unknown shape")
                 n += len(m["hooks"])
-                outside += [str(h.get("command"))[:120] for h in m["hooks"]
-                            if isinstance(h, dict) and h.get("command") and _runs_outside(str(h["command"]), path.parent.parent)]
+                for h in m["hooks"]:
+                    if not isinstance(h, dict) or not h.get("command"):
+                        continue
+                    named = hook_files(str(h["command"]), folder)
+                    if named is None:
+                        unresolved.append(str(h["command"])[:120])
+                    for f in named or []:
+                        files[_hook_key(f, folder)] = hashlib.sha256(_file_bytes(f)).hexdigest()[:12]
         out["hooks"] = n
-        if outside:
-            out["outside"] = outside  # what it runs is not in the folder, so no sha of vigil's covers it
+        if n:
+            # the files the hooks run, inside or outside the folder (the security critic, 2026-11-15, finding 3): a
+            # change to one is a change to this part. Recorded whenever there is a hook, so a recording without the
+            # key is an older vigil's, which compares the settings file alone
+            out["hook_files"] = dict(sorted(files.items()))
+            out["hook_sha"] = (hashlib.sha256(json.dumps(out["hook_files"]).encode()).hexdigest()[:12]
+                               if files else None)
+        if unresolved:
+            out["unresolved"] = unresolved  # what no sha covers: one yes at a terminal apply, again when the file changes
         if perms.get("defaultMode"):
             out["default_mode"] = str(perms["defaultMode"])
         also = sorted(k for k in cfg if k not in _INERT_SETTINGS)
@@ -674,6 +751,8 @@ def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
     if part in (None, "settings"):
         if fs.get("hooks"):
             out.append(f"runs {fs['hooks']} hook{'s' if fs['hooks'] != 1 else ''} from the folder's Claude settings without a prompt")
+        if fs.get("unresolved"):
+            out.append(_unresolved_words(fs["unresolved"], "the folder's Claude settings"))
         if fs.get("bash_all"):
             out.append("allows every command without a prompt (a catch-all Bash allow is bypassPermissions for commands)")
         if fs.get("also"):
@@ -687,6 +766,8 @@ def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
         if local.get("hooks"):
             out.append(f"runs {local['hooks']} hook{'s' if local['hooks'] != 1 else ''} from the folder's local Claude "
                        "settings (hooks in .claude/settings.local.json) without a prompt")
+        if local.get("unresolved"):
+            out.append(_unresolved_words(local["unresolved"], "the folder's local Claude settings"))
         if "statusLine" in (local.get("also") or []):
             out.append("sets statusLine in the folder's local Claude settings (.claude/settings.local.json), a command")
         if local.get("bash_all"):
@@ -705,15 +786,29 @@ def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
     return out
 
 
+def _unresolved_words(commands: list[str], where: str) -> str:
+    n = len(commands)
+    return (f"runs {n} hook command{'s' if n != 1 else ''} from {where} that vigil cannot follow to a file, so no sha "
+            "covers what it runs: " + "; ".join(commands[:3]) + (f"; and {n - 3} more" if n > 3 else ""))
+
+
+def settings_file_changed(old: dict | None, now: dict | None) -> bool:
+    """Whether one recorded settings file (the project's or the local one) differs now: the file, or a file its
+    hooks run. A recording without `hook_sha` is an older vigil's, which did not follow the hooks: the file alone."""
+    old, now = old or {}, now or {}
+    return old.get("sha") != now.get("sha") or ("hook_sha" in old and old["hook_sha"] != now.get("hook_sha"))
+
+
 def part_changed(old: dict | None, now: dict | None, part: str) -> bool:
     """Whether one part of the recorded folder settings differs now; the files by the hashing they were recorded with."""
     if part == "files":
         was, is_, _ = files_shas(old, now)
         return was != is_
     if part == "local":
-        return ((old or {}).get("local") or {}).get("sha") != ((now or {}).get("local") or {}).get("sha")
-    key = {"settings": "sha", "mcp": "mcp_sha"}[part]
-    return (old or {}).get(key) != (now or {}).get(key)
+        return settings_file_changed((old or {}).get("local"), (now or {}).get("local"))
+    if part == "settings":
+        return settings_file_changed(old, now)
+    return (old or {}).get("mcp_sha") != (now or {}).get("mcp_sha")
 
 
 def changed_holds(old: dict | None, now: dict | None, known: bool = True) -> list[str]:

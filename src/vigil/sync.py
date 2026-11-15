@@ -108,8 +108,9 @@ def run_once() -> dict:
         if not as_is:
             paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
             for j in project.jobs:  # the folder's own Claude files shape an agent run (hooks, allow rules, MCP servers): gated too
-                if j.kind == "agent":
-                    here = Path(j.cwd or j.root)
+                if j.kind != "agent":
+                    continue
+                for here in dict.fromkeys([Path(j.cwd or j.root), Path(j.root)]):  # and the folder added with --add-dir
                     for f in [here / ".claude" / "settings.json", here / ".mcp.json", *claude_files(here)]:
                         if f.exists() and f not in paths and f.name not in UNTRACKED_CLAUDE_FILES:
                             paths.append(f)

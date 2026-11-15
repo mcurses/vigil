@@ -68,6 +68,8 @@ def preview(file: Path) -> list[dict]:
             cwd = j.get("cwd")
             folder = (root / os.path.expanduser(str(cwd))).resolve() if cwd else root
             hold += settings_hold(folder_settings(folder))
+            if cwd and folder != root.resolve():  # the session gets the job's own folder with --add-dir: its Claude files count alike
+                hold += [f"in the added folder {root}: {r}" for r in settings_hold(folder_settings(root))]
         jobs.append({"name": name, "kind": j.get("kind") or "?", "when": when, "mode": mode,
                      "unattended": mode in config.UNATTENDED_MODES, "protected": bool(j.get("protected")),
                      "hold": hold, "why": j.get("why") or ""})

@@ -89,6 +89,9 @@ def _agent_field(a: dict, sub: str) -> str:
         return f"brief {v} (content not recorded; apply records it)"
     if sub == "add_dirs":
         return "also works in " + ", ".join(v)
+    if sub == "dir_settings":
+        return "; ".join(f"in the added folder {d}: " + (_agent_field({"folder_settings": fs}, "folder_settings")
+                                                          if fs else "no Claude files") for d, fs in v.items())
     if sub == "folder_settings":
         parts = []
         if "sha" in v:
@@ -105,9 +108,13 @@ def _agent_field(a: dict, sub: str) -> str:
                 parts.append(f"the folder's Claude skills, agents and commands: {f['n']} file{'s' if f['n'] != 1 else ''}, "
                              f"{f['hooks']} hook{'s' if f['hooks'] != 1 else ''} or shell line{'s' if f['hooks'] != 1 else ''} (sha {f['sha']})")
         for where, d in (("the folder's Claude settings", v), ("the folder's local Claude settings", v.get("local") or {})):
-            if d.get("outside"):
-                parts.append(f"a hook in {where} runs what is outside the folder, which no recorded sha covers: "
-                             + "; ".join(d["outside"][:3]))
+            if d.get("hook_files"):
+                k = len(d["hook_files"])
+                parts.append(f"the hooks in {where} run {k} file{'s' if k != 1 else ''} (sha {d['hook_sha']}): "
+                             + ", ".join(list(d["hook_files"])[:4]) + (f" and {k - 4} more" if k > 4 else ""))
+            if d.get("unresolved"):
+                parts.append(f"a hook in {where} runs what vigil cannot follow to a file, which no recorded sha covers: "
+                             + "; ".join(d["unresolved"][:3]))
         if v.get("mcp_sha"):
             parts.append(f"the folder's .mcp.json starts {v['mcp']} MCP server{'s' if v.get('mcp') != 1 else ''} (sha {v['mcp_sha']})")
         return "; ".join(parts)
@@ -285,7 +292,7 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
     turns protected (it would run on the Full Disk Access interpreter), and a folder's Claude files that run commands
     (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil apply` loads them: the person
     reads the plan there. A job already protected, or settings already consented and unchanged, pass."""
-    from vigil.jobfile import changed_holds, recorded_folder_settings
+    from vigil.jobfile import changed_holds, recorded_folders
 
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return ("reads protected data (Full Disk Access): the tick does not load that on a commit; `vigil apply` on a "
@@ -296,9 +303,11 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
         # (the security critic's third run, 2026-11-08): a mode turning unattended is the person's apply
         return (f"would act as you without a prompt ({mode}): the tick does not load that on a commit; `vigil apply` on a "
                 "terminal does")
-    fs = (spec.get("agent") or {}).get("folder_settings")
-    old = recorded_folder_settings((old_spec or {}).get("agent"))
-    reasons = changed_holds(old, fs, known=old_spec is not None)  # the same reading a run refuses on
+    # every folder the session loads Claude files from, by the same reading a run refuses on; a folder the old spec
+    # did not record (new, or an older vigil's) holds only for what gives a reason
+    old = recorded_folders((old_spec or {}).get("agent")) if old_spec is not None else {}
+    reasons = [where + r for where, fs in recorded_folders(spec.get("agent")).items()
+               for r in changed_holds(old.get(where), fs, known=old.get(where) is not None)]
     if reasons:
         return ("its folder's Claude files " + "; ".join(reasons) + ": the tick does not load that on a commit; "
                 "`vigil apply` on a terminal does")
@@ -442,6 +451,9 @@ def describe(spec: dict, key: str) -> str:
             out.append(_agent_field(a, "folder_settings"))
         if a.get("add_dirs"):
             out.append(_agent_field(a, "add_dirs"))
+            for d, fs in (a.get("dir_settings") or {}).items():
+                if fs:
+                    out.append(f"in the added folder {d}: " + _agent_field({"folder_settings": fs}, "folder_settings"))
         for k in ("model", "role"):
             if a.get(k):
                 out.append(f"{k} {a[k]}")

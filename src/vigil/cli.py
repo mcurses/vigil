@@ -480,9 +480,16 @@ def _board_cmd(args, kind: str) -> int:
 
 
 def cmd_internal_run(args) -> int:
-    spec = state.read_spec(args.project, args.job)
-    if not spec:
-        print(f"vigil: no spec for {args.project}/{args.job}; was it removed?", file=sys.stderr)
+    """What a launchd agent runs. Only a job folder inside vigil's own state directory whose spec, written there by
+    apply, carries that job's label (the security critic, 2026-11-15, finding 4): a path, `..`, or a spec.json written
+    anywhere else is no job."""
+    label = f"vigil.{args.project}.{args.job}"
+    root = os.path.realpath(state.state_root())
+    where = os.path.realpath(state.job_dir(args.project, args.job)) if is_job_ref(args.project, args.job) else ""
+    spec = state.read_spec(args.project, args.job) if where.startswith(root.rstrip(os.sep) + os.sep) else None
+    if not spec or spec.get("label") != label:
+        print(f"vigil: {args.project}/{args.job} is no installed job (no spec of {label} in vigil's state directory); "
+              "was it removed?", file=sys.stderr)
         return 2
     return runner.run_job(spec, "launchd")
 

@@ -111,12 +111,21 @@ def brief_changed(spec: dict) -> bool | None:
 
 
 def folder_settings_changed(spec: dict) -> str | None:
-    """A sentence when the folder's own Claude settings differ from what apply recorded (added, removed or
-    changed), else None. Skills, agents and commands recorded by an older vigil are compared by its hashing."""
-    from vigil.jobfile import files_shas, folder_settings, recorded_folder_settings
+    """A sentence when the Claude files of a folder the session loads from (the one it works in, and each added one)
+    differ from what apply recorded (added, removed or changed), else None. Files recorded by an older vigil are
+    compared by its hashing; an added folder an older vigil did not record is not compared."""
+    from vigil.jobfile import folder_settings, session_folders
 
-    recorded = recorded_folder_settings(spec.get("agent"))
-    now = (folder_settings(Path(spec["cwd"])) or {}) if spec.get("cwd") else {}
+    parts = []
+    for where, folder, recorded in session_folders(spec):
+        if recorded is not None:
+            parts += [where + p for p in _changed_parts(recorded, folder_settings(folder) or {})]
+    return "; ".join(parts) or None
+
+
+def _changed_parts(recorded: dict, now: dict) -> list[str]:
+    from vigil.jobfile import files_shas
+
     files_was, files_now, old_hash = files_shas(recorded, now)
     parts = []
     for name, was, is_ in (("the folder's own Claude settings file", recorded.get("sha"), now.get("sha")),
@@ -129,7 +138,13 @@ def folder_settings_changed(spec: dict) -> str | None:
             parts.append(f"{name} {what} since apply (recorded sha {was or '-'}, now {is_ or '-'})")
             if name.endswith("CLAUDE.md)") and old_hash:
                 parts[-1] += " (recorded by an older vigil that hashed fewer of them: re-apply once to record the new hash)"
-    return "; ".join(parts) or None
+    for name, old, cur in (("the folder's Claude settings", recorded, now),
+                           ("the folder's local Claude settings", recorded.get("local") or {}, now.get("local") or {})):
+        if "hook_sha" in old and old.get("sha") == cur.get("sha") and old["hook_sha"] != cur.get("hook_sha"):
+            was, is_ = old.get("hook_files") or {}, cur.get("hook_files") or {}
+            names = sorted(k for k in set(was) | set(is_) if was.get(k) != is_.get(k))
+            parts.append(f"a file the hooks in {name} run changed since apply ({', '.join(names[:4])})")
+    return parts
 
 
 def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
@@ -181,42 +196,56 @@ def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
     run as they are. Anything else among the other Claude files (an agent, a script, CLAUDE.md, a rule, a hook
     script) is never tolerated; nor is any change to files recorded by an older vigil's hashing. The brief, the project
     settings and .mcp.json must be as recorded."""
-    from vigil.jobfile import carries_command, claude_file_kind, files_shas, folder_settings, recorded_folder_settings
+    from vigil.jobfile import folder_settings, session_folders
 
     why = why if why is not None else []
     if brief_changed(spec) or not spec.get("cwd"):
         return None
-    cwd = Path(spec["cwd"])
-    recorded = recorded_folder_settings(spec.get("agent"))
-    now = folder_settings(cwd) or {}
-    if recorded.get("sha") != now.get("sha") or recorded.get("mcp_sha") != now.get("mcp_sha"):
+    mode = (spec.get("agent") or {}).get("permission")
+    local, files, names = False, False, []
+    for where, folder, recorded in session_folders(spec):
+        if recorded is None:
+            continue
+        one = _tolerable(folder, recorded, folder_settings(folder) or {}, mode, why, where)
+        if one is None:
+            return None
+        local, files = local or one[0], files or one[1]
+        names += [n if not where else str(folder / n) for n in one[2]]
+    if not (local or files):
         return None
-    local = (recorded.get("local") or {}).get("sha") != (now.get("local") or {}).get("sha")
+    return {"leave_out_local": local, "files_changed": files, "files": names}
+
+
+def _tolerable(folder: Path, recorded: dict, now: dict, mode: str | None, why: list[str],
+               where: str = "") -> tuple[bool, bool, list[str]] | None:
+    """tolerable_drift for one folder: (local changed, files changed, the changed file names), or None."""
+    from vigil.jobfile import carries_command, claude_file_kind, files_shas, part_changed
+
+    if part_changed(recorded, now, "settings") or part_changed(recorded, now, "mcp"):
+        return None
+    local = part_changed(recorded, now, "local")
     was, is_, old_hash = files_shas(recorded, now)
     files = was != is_
     names: list[str] = []
     if files:
-        mode = (spec.get("agent") or {}).get("permission")
         if mode != "auto":
-            why.append(f"in {mode} no change to the folder's other Claude files runs unapproved")
+            why.append(f"{where}in {mode} no change to the folder's other Claude files runs unapproved")
             return None
         if old_hash:
-            why.append("the folder's other Claude files were recorded by an older vigil: re-apply once to record the new hash")
+            why.append(f"{where}the folder's other Claude files were recorded by an older vigil: re-apply once to record the new hash")
             return None
         rec_each, now_each = _each(recorded), _each(now)
         names = sorted({n for n in now_each if rec_each.get(n) != now_each[n]} | (set(rec_each) - set(now_each)))
         for n in names:
             kind = claude_file_kind(n)
             if n in now_each:
-                reason = carries_command(cwd / n, kind, run=True)
+                reason = carries_command(folder / n, kind, run=True)
             else:  # removed: nothing to read, but an agent or another file is never tolerated
                 reason = None if kind in ("skill", "command") else "is gone, and only skill and command files may change unapproved"
             if reason:
-                why.append(f"{n} {reason}")
+                why.append(f"{where}{n} {reason}")
                 return None
-    if not (local or files):
-        return None
-    return {"leave_out_local": local, "files_changed": files, "files": names}
+    return local, files, names
 
 
 def _each(fs: dict) -> dict:
@@ -225,25 +254,26 @@ def _each(fs: dict) -> dict:
 
 def new_skill_folders(spec: dict) -> list[str]:
     """The folders inside a recorded skill that hold only files apply never saw (a cache a run left, say): the
-    refusal names them, so a person can delete one that is not theirs instead of approving it."""
-    from vigil.jobfile import FILES_HASH, claude_file_kind, folder_settings
+    refusal names them, so a person can delete one that is not theirs instead of approving it. Those of an added
+    folder by their full path."""
+    from vigil.jobfile import FILES_HASH, claude_file_kind, folder_settings, session_folders
 
-    recorded = (spec.get("agent") or {}).get("folder_settings") or {}
-    if not spec.get("cwd") or (recorded.get("files") or {}).get("hash") != FILES_HASH:
-        return []
-    rec = _each(recorded)
-    seen_dirs = {str(Path(n).parent) for n in rec} | {str(q) for n in rec for q in Path(n).parents}
-    skills = {Path(n).parts[2] for n in rec if claude_file_kind(n) == "skill"}
     out: set[str] = set()
-    for n in _each(folder_settings(Path(spec["cwd"])) or {}):
-        parts = Path(n).parts
-        if n in rec or claude_file_kind(n) != "skill" or parts[2] not in skills:
+    for where, folder, recorded in session_folders(spec):
+        if recorded is None or (recorded.get("files") or {}).get("hash") != FILES_HASH:
             continue
-        for i in range(4, len(parts)):  # the topmost folder below the skill's own that apply never saw
-            d = str(Path(*parts[:i]))
-            if d not in seen_dirs:
-                out.add(d)
-                break
+        rec = _each(recorded)
+        seen_dirs = {str(Path(n).parent) for n in rec} | {str(q) for n in rec for q in Path(n).parents}
+        skills = {Path(n).parts[2] for n in rec if claude_file_kind(n) == "skill"}
+        for n in _each(folder_settings(folder) or {}):
+            parts = Path(n).parts
+            if n in rec or claude_file_kind(n) != "skill" or parts[2] not in skills:
+                continue
+            for i in range(4, len(parts)):  # the topmost folder below the skill's own that apply never saw
+                d = str(Path(*parts[:i]))
+                if d not in seen_dirs:
+                    out.add(d if not where else str(folder / d))
+                    break
     return sorted(out)
 
 
@@ -266,7 +296,7 @@ def drift_verdict(spec: dict) -> dict | None:
     either the job is unattended and the drift is not tolerated, or a changed part of the folder's Claude files gives
     a consent reason (`changed_holds`, the reading the tick holds on), in any mode (the security critic, 2026-11-14,
     finding 3). Read from the files as they are now; nothing is stored."""
-    from vigil.jobfile import changed_holds, folder_settings, recorded_folder_settings
+    from vigil.jobfile import changed_holds, folder_settings, session_folders
 
     if spec.get("kind") != "agent":
         return None
@@ -282,8 +312,10 @@ def drift_verdict(spec: dict) -> dict | None:
     why: list[str] = []
     held = []
     if settings_now:
-        held = changed_holds(recorded_folder_settings(spec["agent"]), folder_settings(Path(spec["cwd"])) or {})
-        why += [f"the folder now {r}" for r in held]
+        for where, folder, recorded in session_folders(spec):
+            if recorded is not None:
+                held += [f"{where}the folder now {r}" for r in changed_holds(recorded, folder_settings(folder) or {})]
+        why += held
     tolerated = tolerable_drift(spec, why if not held else []) if unattended and not held else None
     refused = bool(held) or (unattended and not tolerated)
     if refused:

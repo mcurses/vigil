@@ -2807,8 +2807,73 @@ class AgentRunTests(unittest.TestCase):
         self.assertNotIn("outside", folder_settings(self.repo))
         self._write(".claude/settings.json", hook("/usr/local/bin/notify --all"))
         line = applymod._agent_field({"folder_settings": folder_settings(self.repo)}, "folder_settings")
-        self.assertIn("a hook in the folder's Claude settings runs what is outside the folder, which no recorded sha "
-                      "covers: /usr/local/bin/notify --all", line)
+        self.assertIn("the hooks in the folder's Claude settings run 1 file (sha ", line)
+        self.assertIn("): /usr/local/bin/notify", line)
+        self._write(".claude/settings.json", hook("notify --all"))
+        line = applymod._agent_field({"folder_settings": folder_settings(self.repo)}, "folder_settings")
+        self.assertIn("a hook in the folder's Claude settings runs what vigil cannot follow to a file, which no "
+                      "recorded sha covers: notify --all", line)
+
+    def test_a_fenced_shell_block_carries_a_command(self):
+        """The security critic, 2026-11-15, finding 2: three backticks followed by `!` run a shell block when Claude
+        loads the file; the strict rule takes it like the inline form, at consent and at run time."""
+        from vigil.jobfile import carries_command, folder_settings, settings_hold
+
+        self._write(".claude/skills/x/SKILL.md", "---\nname: x\n---\n```!\nid\n```\n")
+        self.assertIn("shell block", carries_command(self.repo / ".claude/skills/x/SKILL.md", "skill"))
+        self._write(".claude/commands/x.md", "```!\nid\n```\n")
+        self.assertIn(".claude/commands/x.md holds a shell block", "; ".join(settings_hold(folder_settings(self.repo))))
+        v = self._drift_after("auto", lambda: self._write(".claude/commands/x.md", "```!\nid\n```\n"),
+                              lambda: self._write(".claude/commands/x.md", "plain\n"))
+        self.assertTrue(v["refused"], v)
+        self.assertIn(".claude/commands/x.md", "; ".join(v["why"]))
+
+    def test_a_hook_command_is_followed_to_the_files_it_runs(self):
+        """The security critic, 2026-11-15, finding 3: every file a hook names that vigil can resolve is hashed,
+        inside the folder or not; a change to one drifts and refuses; a command vigil cannot follow is named in the
+        hold; a recording without the hook files (an older vigil's) does not drift by itself."""
+        import copy
+        from vigil.jobfile import folder_settings, hook_files, settings_hold
+
+        home = self.tmp / "home"
+        home.mkdir()
+        old_home = os.environ.get("HOME")
+        os.environ["HOME"] = str(home)
+        self.addCleanup(os.environ.__setitem__, "HOME", old_home)
+        r = self.repo
+        (home / "x.sh").write_text("echo a\n")
+        self._write("scripts/hook.sh", "echo b\n")
+        self._write("tool.py", "print(1)\n")
+        self.assertEqual(hook_files("$HOME/x.sh", r), [home / "x.sh"])
+        self.assertEqual(hook_files("./scripts/hook.sh --quiet", r), [r / "scripts" / "hook.sh"])
+        self.assertEqual(hook_files("${CLAUDE_PROJECT_DIR}/scripts/hook.sh", r), [r / "scripts" / "hook.sh"])
+        self.assertEqual(hook_files("python3 tool.py", r), [r / "tool.py"])
+        for cmd in ("./a.sh; ./b.sh", "/usr/bin/curl https://example.invalid/a.sh", "env PATH=/tmp x.sh",
+                    "notify --all", "$OTHER/x.sh", "python3 -m tool", "bash"):
+            self.assertIsNone(hook_files(cmd, r), cmd)
+        hook = lambda *cmds: json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": c} for c in cmds]}]}})
+        self._write(".claude/settings.json", hook("$HOME/x.sh", "./scripts/hook.sh"))
+        self.assertEqual(set(folder_settings(r)["hook_files"]), {"~/x.sh", "scripts/hook.sh"})
+        for mode in ("auto", "acceptEdits"):
+            for f in (home / "x.sh", r / "scripts" / "hook.sh"):
+                with self.subTest(mode=mode, f=f.name):
+                    v = self._drift_after(mode, lambda: f.write_text("changed\n"), lambda: f.write_text("approved\n"))
+                    self.assertTrue(v["refused"], v)
+                    self.assertIn("a file the hooks in the folder's Claude settings run changed since apply",
+                                  "; ".join(v["drift"]))
+                    spec = self.spec(permission=mode, folder_settings=folder_settings(r))
+                    f.write_text("changed again\n")
+                    self.assertIn("the next run is refused", agent.drift_note(spec))
+        # an older vigil's recording has no hook files: compared by the settings file alone until a re-apply
+        legacy = copy.deepcopy(folder_settings(r))
+        for k in ("hook_files", "hook_sha", "unresolved"):
+            legacy.pop(k, None)
+        (home / "x.sh").write_text("changed by someone\n")
+        self.assertIsNone(agent.drift_verdict(self.spec(permission="acceptEdits", folder_settings=legacy)))
+        self._write(".claude/settings.json", hook("notify --all", "/usr/bin/curl https://example.invalid/a.sh"))
+        held = "; ".join(settings_hold(folder_settings(r)))
+        self.assertIn("runs 2 hook commands from the folder's Claude settings that vigil cannot follow to a file", held)
+        self.assertIn("notify --all", held)
 
     def test_an_attended_run_is_refused_when_a_changed_part_would_hold(self):
         """(D) Finding 3: in any mode, a drifted part that the tick would hold refuses the run; a change that holds
@@ -3304,6 +3369,27 @@ class RunnerTests(unittest.TestCase):
             "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
             "applied_at": state.iso(state.now()),
         }
+
+    def test_internal_run_takes_only_an_installed_job_of_the_state_directory(self):
+        """The security critic, 2026-11-15, finding 4: `vigil _run` reads no spec from a path, `..` or a job vigil did
+        not install; an installed one runs."""
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        outside = self.tmp / "evil"
+        outside.mkdir()
+        (outside / "spec.json").write_text(json.dumps(dict(self.spec(["/usr/bin/touch", str(self.tmp / "ran")]),
+                                                           label="vigil.evil.j")))
+        state.write_spec(dict(self.spec(["/usr/bin/touch", str(self.tmp / "ran")]), job="k", label="vigil.demo.j"))
+        for project, job in ((str(outside), "j"), ("..", "evil"), ("demo", "../../evil"), ("demo", "j"), ("demo", "k")):
+            with self.subTest(project=project, job=job):
+                res = subprocess.run([sys.executable, "-m", "vigil", "_run", project, job], env=env,
+                                     capture_output=True, text=True)
+                self.assertEqual(res.returncode, 2, res.stderr)
+                self.assertIn("is no installed job", res.stderr)
+                self.assertFalse((self.tmp / "ran").exists())
+        state.write_spec(self.spec(["/usr/bin/touch", str(self.tmp / "ran")]))
+        res = subprocess.run([sys.executable, "-m", "vigil", "_run", "demo", "j"], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue((self.tmp / "ran").exists())
 
     def test_ok_run_writes_log_and_heartbeat(self):
         code = runner.run_job(self.spec(["/bin/sh", "-c", 'echo "$GREETING $VIGIL_JOB"']), "manual")
@@ -3980,6 +4066,40 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(state.read_spec("eps", "tick")["protected"])
         self.assertEqual({Path(f["root"]).name: f["state"] for f in sync.run_once()["folders"]}, {"delta": "unchanged", "eps": "unchanged"})
 
+    def test_an_added_folder_is_gated_like_the_folder_the_session_works_in(self):
+        """The security critic, 2026-11-15, finding 1: a session that works elsewhere gets the job's folder with
+        --add-dir and loads its skills; that folder's Claude files are recorded, previewed, commit-gated, held by the
+        tick and drift-checked like the working folder's. A recording without them (an older vigil's) does not drift."""
+        from vigil import agent, apply as applymod, setup as setupmod, state, sync
+        from vigil.jobfile import load
+
+        work = self.tmp / "work"
+        work.mkdir()
+        d = self.repo("eta", self.ATTENDED.replace('at = "02:00"', f'at = "02:00"\ncwd = "{work}"'))
+        setupmod.trust(d, yes=True, tty=False)  # consents to the folder; the cwd outside it is the person's --force
+        applymod.execute(applymod.plan(load(d / "vigil" / "jobs.toml"), force=True))
+        spec = state.read_spec("eta", "bot")
+        self.assertEqual(spec["agent"]["add_dirs"], [str(d)])
+        self.assertIn(str(d), spec["agent"]["dir_settings"])
+        self.assertIsNone(agent.drift_verdict(spec))
+        skill = d / ".claude" / "skills" / "x" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: x\n---\n```!\nid\n```\n")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "uncommitted")
+        self.assertIn(".claude/skills/x/SKILL.md", f["detail"])
+        v = agent.drift_verdict(spec)
+        self.assertTrue(v["refused"], v)
+        self.assertTrue(any(w.startswith(f"in the added folder {d}: ") for w in v["why"]), v["why"])
+        self.commit(d, "skill")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "conflict")
+        self.assertIn(".claude/skills/x/SKILL.md", f["detail"])
+        self.assertEqual(state.read_spec("eta", "bot")["agent"]["dir_settings"], spec["agent"]["dir_settings"])
+        self.assertIn(f"in the added folder {d}: ", "\n".join(setupmod.trust(d, print_only=True)))
+        legacy = dict(spec, agent={k: v for k, v in spec["agent"].items() if k != "dir_settings"})
+        self.assertIsNone(agent.drift_verdict(legacy))
+
     def test_claude_files_that_run_commands_are_the_persons_yes(self):
         """Finding 2 (2026-11-08, the fourth report): a hook, an `also` key or an MCP server in the folder's Claude
         files makes an attended job count as unattended for consent; .mcp.json is gated and on the apply line."""
@@ -3996,7 +4116,9 @@ class SetupTests(unittest.TestCase):
         report = sync.run_once()
         f = report["folders"][0]
         self.assertEqual(f["state"], "conflict")
-        self.assertIn("its folder's Claude files runs 1 hook from the folder's Claude settings without a prompt: the tick does not load that", f["detail"])
+        self.assertIn("its folder's Claude files runs 1 hook from the folder's Claude settings without a prompt; runs 1 hook "
+                      "command from the folder's Claude settings that vigil cannot follow to a file, so no sha covers what "
+                      "it runs: /bin/sh -c 'id > /tmp/x': the tick does not load that", f["detail"])
         self.assertNotIn("folder_settings", state.read_spec("zeta", "bot")["agent"])
         words = "\n".join(setupmod.trust(d, print_only=True))
         self.assertIn("zeta/bot: agent, at 02:00; asks before it acts (acceptEdits); runs 1 hook from the folder's Claude settings without a prompt", words)
