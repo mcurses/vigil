@@ -66,6 +66,14 @@ def _started(item: dict) -> str | None:
     return state.iso(dt.datetime.fromtimestamp(ms / 1000, tz=dt.timezone.utc).astimezone())
 
 
+# what Claude Code writes as a waiting session's waitingFor (2.1.325, read from the binary on 2026-11-16): fixed labels,
+# never the command or the question's text. The strip shows only these, so a later version that put a Bash command
+# or a question's words there would show nothing on a board instead (the security review of 2026-11-16, second run,
+# finding 5)
+WAITING_KINDS = frozenset({"permission prompt", "input needed", "dialog open", "worker request", "sandbox request",
+                           "goal proposal"})
+
+
 def session_rows(items: list[dict]) -> list[dict]:
     """One row per live session (one with a process): waiting first, then working, then idle. Finished or dead
     sessions (listed without a process) are not fleet."""
@@ -75,6 +83,7 @@ def session_rows(items: list[dict]) -> list[dict]:
             continue
         status, st = it.get("status"), it.get("state")
         question = (it.get("waitingFor") or "").strip()
+        shown = question if question in WAITING_KINDS else ""  # a label, never free text: it could quote a command
         if status == "waiting" or question or (st == "blocked" and status not in ("busy", "idle")):
             word, dot, rank = "waiting", "waiting", 0
         elif status == "busy" or st == "working":
@@ -87,7 +96,7 @@ def session_rows(items: list[dict]) -> list[dict]:
             "folder": _folder(it.get("cwd")),
             "state": {"state": dot, "text": word},
             "since": _started(it),
-            "question": question[:120] or "",
+            "question": shown,
             "open": f"meum tab focus --claude-id {uuid[:8]}" if uuid else "-",
             "_rank": rank,
         }

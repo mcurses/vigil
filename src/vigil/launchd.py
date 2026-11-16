@@ -68,6 +68,11 @@ def write_launcher(spec: dict) -> Path:
     return path
 
 
+def job_path() -> str:
+    """The PATH a job runs with; apply resolves a bare program name on it once (jobfile.resolve_program)."""
+    return f"{os.path.expanduser('~')}/.local/bin:{DEFAULT_PATH}"
+
+
 def wrapper_argv(project: str, job: str) -> list[str]:
     return [str(launcher_path(project, job))]
 
@@ -81,7 +86,7 @@ def render(spec: dict) -> bytes:
         "ProgramArguments": wrapper_argv(spec["project"], spec["job"]),
         "WorkingDirectory": spec["cwd"],
         "EnvironmentVariables": {
-            "PATH": f"{home}/.local/bin:{DEFAULT_PATH}",
+            "PATH": job_path(),
             "VIGIL_STATE_DIR": str(state.state_root()),
         },
         "StandardOutPath": str(jdir / "launchd.log"),

@@ -122,14 +122,17 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     jobs = preview(file)
     if not jobs:
         raise SetupError(f"nothing to consent to: {file} names no job")
+    from vigil import sync
+
+    seen = sync.trust_snapshot(folder)  # the bytes the question shows: the tick applies those and no others
     text = question(folder, jobs)
     if print_only:
         return text.splitlines()
     tty = sys.stdin.isatty() if tty is None else tty
     if yes:
-        held = [j for j in jobs if j["hold"]]
+        held = held_jobs(folder)
         if held:
-            raise SetupError(held_words(held) + f": that yes is theirs, on a terminal: `vigil trust {config.short(folder)}`; "
+            raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {config.short(folder)}`; "
                              "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands")
     elif not tty:
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
@@ -142,39 +145,52 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
             return ["nothing changed"]
-    return consent_and_apply(folder)
+    return consent_and_apply(folder, by_hand=not yes, seen=seen)
 
 
-def consent_and_apply(folder: Path) -> list[str]:
+def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None) -> list[str]:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
     load minutes later what nobody saw applied (the security critic's second run, 2026-11-08). A conflict is not a
     failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there."""
     with config.provisional(folder):
         try:
-            applied = apply_now(folder, applied_by="trust")
+            applied = apply_now(folder, applied_by="trust", by_hand=by_hand)
         except (SystemExit, RuntimeError, OSError) as e:
             raise SetupError(f"not applied and not consented: {e}; nothing changed, run `vigil trust {config.short(folder)}` "
                              "again when it is fixed") from None
     if applied and applied[0].startswith("not applied: "):
         raise SetupError(f"{applied[0]}; the folder is not consented, nothing changed")
+    from vigil import sync
+
+    sync.record_trust(folder, seen)
     return [config.add_trusted(folder)] + applied
 
 
-def held_words(held: list[dict]) -> str:
-    """The jobs whose yes is the person's own, each with its reasons, as `--yes` refuses them."""
-    return "; ".join(f"{j['name']} " + " and ".join(j["hold"]) for j in held)
+def held_jobs(folder: Path) -> list[str]:
+    """The jobs of a folder whose yes is the person's own on a terminal, each with its reason: the one rule apply, the
+    tick and `--yes` share (`apply._held`), read as if the folder were consented. A file that does not load, or a
+    launchd that gives no listing, holds nothing here: the apply then fails and consents nothing."""
+    from vigil import apply as applymod
+
+    with config.provisional(folder):
+        try:
+            plan = applymod.plan(load(folder / JOB_FILE), by_hand=False)
+        except (JobFileError, SystemExit, RuntimeError, OSError):  # applying it fails the same way, and consents nothing
+            return []
+    return [f"{c.job} {c.held}" for c in plan.conflicts if c.held]
 
 
-def apply_now(folder: Path, applied_by: str) -> list[str]:
-    """Apply a consented folder's job file now, as the tick would (no question); conflicts are reported, not forced."""
+def apply_now(folder: Path, applied_by: str, by_hand: bool = True) -> list[str]:
+    """Apply a consented folder's job file now, as the tick would (no question); conflicts are reported, not forced.
+    `by_hand` False (a --yes) holds what only the person's terminal yes loads."""
     from vigil import apply as applymod
 
     try:
         project = load(folder / JOB_FILE)
     except JobFileError as e:
         return [f"not applied: {e}"]
-    plan = applymod.plan(project)
+    plan = applymod.plan(project, by_hand=by_hand)
     if plan.conflicts:
         return [f"not applied, {len(plan.conflicts)} conflict(s): " +
                 "; ".join(f"{c.project}/{c.job}: {c.detail}" for c in plan.conflicts),
@@ -247,7 +263,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     under = repositories_with_jobs(code)
     pool = trust_dirs if yes else list(dict.fromkeys(under + trust_dirs))
     candidates = [d for d in pool if not config.consented(d)]
-    held = []
+    held: dict = {}
     if yes:
         others = [d for d in under if not config.consented(d) and d not in trust_dirs]
         if others:
@@ -256,8 +272,11 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                        + "; the tick reports them, `vigil trust <folder>` loads one")
     if candidates:
         previews = {d: preview(d / JOB_FILE) for d in candidates}
+        from vigil import sync
+
+        seen = {d: sync.trust_snapshot(d) for d in candidates}  # the bytes this question names
         if yes:
-            held = [d for d in candidates if any(j["hold"] for j in previews[d])]
+            held = {d: h for d in candidates if (h := held_jobs(d))}
             candidates = [d for d in candidates if d not in held]
         if candidates:
             lines = [f"trust these {len(candidates)} folder{'s' if len(candidates) != 1 else ''}? Agent jobs there may act "
@@ -280,7 +299,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             if agreed:
                 for d in candidates:
                     try:
-                        lines = consent_and_apply(d)
+                        lines = consent_and_apply(d, by_hand=not yes, seen=seen[d])
                     except SetupError as e:
                         out.append(f"{config.short(d)}: {e}")
                         continue
@@ -288,8 +307,8 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                     out += ["  " + line for line in lines[1:]]
             else:
                 out.append("nothing trusted; `vigil trust <folder>` does one folder later")
-        for d in held:
-            out.append(f"{config.short(d)}: {held_words([j for j in previews[d] if j['hold']])}: that yes is yours, on a "
+        for d, h in held.items():
+            out.append(f"{config.short(d)}: {'; '.join(h)}: that yes is yours, on a "
                        f"terminal: `vigil trust {config.short(d)}`")
     elif not yes:
         out.append("every repository under the code folder with a job file is trusted already" if under

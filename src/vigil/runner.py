@@ -81,11 +81,17 @@ def run_job(spec: dict, trigger: str) -> int:
     if missing:
         return _refuse(spec, trigger, f"spec from an older vigil (no {', '.join(missing)}); run `vigil apply` in "
                                       f"{spec.get('root') or 'the project'}")
-    from vigil.jobfile import moved_folders
+    from vigil.jobfile import changed_programs, moved_folders, resolve_program
 
     moved = moved_folders(spec)
     if moved:
         return _refuse(spec, trigger, moved)
+    # a spec from before 0.7.13 may still hold a bare name: looked up on the job PATH here, as before, so no job that
+    # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
+    spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
+    changed = changed_programs(spec)
+    if changed and spec.get("protected"):  # on the Full Disk Access interpreter only what apply saw runs
+        return _refuse(spec, trigger, changed)
     bad = interp.planted(sys.executable)
     if bad:
         return _refuse(spec, trigger, f"the interpreter's tree holds {bad}, a file Python runs at start: vigil does not "

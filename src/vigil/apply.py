@@ -23,6 +23,7 @@ class Change:
     spec: dict | None = None
     new_plist: bytes | None = None
     runs_new_code: bool = False  # an add, or an update that changes what runs: the gate asks about these
+    held: str = ""  # a conflict that is the person's yes on a terminal: the reason (`_held`), not something to resolve
 
 
 @dataclass
@@ -47,6 +48,14 @@ def _comparable(spec: dict | None) -> dict | None:
     if isinstance(out.get("agent"), dict):  # a spec installed before the cleanup still carries the retired keys
         out["agent"] = {k: v for k, v in out["agent"].items() if k not in _GONE_AGENT_KEYS}
     return out
+
+
+def _resolved(spec: dict) -> dict:
+    """A spec with the bare program names an older vigil recorded made absolute as apply resolves them now: recording
+    the path is a quiet settings change, not new code (the security review of 2026-11-16, second run, finding 6)."""
+    from vigil.jobfile import resolve_program
+
+    return {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
 
 
 def changed_keys(old_spec: dict | None, spec: dict) -> list[str]:
@@ -109,9 +118,9 @@ def _agent_field(a: dict, sub: str) -> str:
 
 
 def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
-    """What apply would do. `by_hand` is False for the tick: it then holds, as a conflict, what consent by folder does
-    not cover without a person's word (a job turning protected, a folder's Claude files that run commands), and a
-    terminal `vigil apply` loads it."""
+    """What apply would do. `by_hand` is True only for a person at a terminal without --yes; otherwise (the tick, an
+    apply without a terminal or with --yes, `vigil trust --yes`) it holds, as a conflict marked `held`, what needs the
+    person's word (`_held`), and a terminal `vigil apply` loads it."""
     if sys.platform != "darwin":
         raise SystemExit("vigil: only launchd (macOS) is supported so far; systemd comes later")
     p = Plan()
@@ -200,10 +209,16 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
 def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str], by_hand: bool = True) -> Change:
     """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
     spec = job.to_spec()
-    if not by_hand and not force:
-        held = _held_from_the_tick(spec, old_spec)
+    for key in ("run", "precheck"):
+        if spec.get(key) and "/" not in spec[key][0]:
+            from vigil.launchd import job_path
+
+            return Change("conflict", job.project, job.name, job.label,
+                          f"{key}: no program {spec[key][0]} on the PATH a job runs with ({job_path()}); name it by its path")
+    if not by_hand:  # --force resolves conflicts; it never stands in for the person's yes
+        held = _held(spec, old_spec)
         if held:
-            return Change("conflict", job.project, job.name, job.label, held)
+            return Change("conflict", job.project, job.name, job.label, f"{held}: {HELD_SUFFIX}", held=held)
     new = launchd.render(spec)
     path = launchd.plist_path(job.label)
     recorded = (old_spec or {}).get("installed_sha")
@@ -246,7 +261,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
                       f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it")
     changed = changed_fields(old_spec, spec) if old_spec else ""
     also = f"; changed {changed}" if changed else ""
-    runs_new = old_spec is None or bool(_WHAT_RUNS & set(changed_keys(old_spec, spec)))
+    runs_new = old_spec is None or bool(_WHAT_RUNS & set(changed_keys(_resolved(old_spec), spec)))
     if existing is None:
         c = Change("add", job.project, job.name, job.label, spec_summary(spec))
     elif existing != new:
@@ -269,30 +284,34 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     return c
 
 
-def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
-    """What the tick does not load on a commit alone (the security critic's findings 1 and 2, 2026-11-08): a job that
-    turns protected (it would run on the Full Disk Access interpreter), and a folder's Claude files that run commands
-    (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil apply` loads them: the person
-    reads the plan there. A job already protected, or settings already consented and unchanged, pass."""
+# the one rule for what only the person's yes on a terminal loads: the tick, an apply without a terminal, `vigil apply
+# --yes` and `vigil trust --yes` all hold it (the security review of 2026-11-16, second run, finding 1)
+HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a terminal or with --yes; `vigil apply` on "
+               "a terminal does")
+
+
+def _held(spec: dict, old_spec: dict | None) -> str | None:
+    """Why only the person's yes on a terminal loads a job, or None (the security critic's findings 1 and 2, 2026-11-08): a job that
+    turns protected (it would run on the Full Disk Access interpreter), an agent turning unattended, and a folder's
+    Claude files that run commands (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil
+    apply` without --yes loads them: the person reads the plan there. A job already protected, or settings already
+    consented and unchanged, pass."""
     from vigil.jobfile import changed_holds, recorded_folders
 
     if spec.get("protected") and not (old_spec or {}).get("protected"):
-        return ("reads protected data (Full Disk Access): the tick does not load that on a commit; `vigil apply` on a "
-                "terminal does")
+        return "reads protected data (Full Disk Access)"
     mode = (spec.get("agent") or {}).get("permission")
     if mode in config.UNATTENDED_MODES and ((old_spec or {}).get("agent") or {}).get("permission") not in config.UNATTENDED_MODES:
         # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt
         # (the security critic's third run, 2026-11-08): a mode turning unattended is the person's apply
-        return (f"would act as you without a prompt ({mode}): the tick does not load that on a commit; `vigil apply` on a "
-                "terminal does")
+        return f"would act as you without a prompt ({mode})"
     # every folder the session loads Claude files from, by the same reading a run refuses on; a folder the old spec
     # did not record (new, or an older vigil's) holds only for what gives a reason
     old = recorded_folders((old_spec or {}).get("agent")) if old_spec is not None else {}
     reasons = [where + r for where, fs in recorded_folders(spec.get("agent")).items()
                for r in changed_holds(old.get(where), fs, known=old.get(where) is not None)]
     if reasons:
-        return ("its folder's Claude files carry commands (" + "; ".join(reasons) + "): the tick does not load that on a commit; "
-                "`vigil apply` on a terminal does")
+        return "its folder's Claude files carry commands (" + "; ".join(reasons) + ")"
     return None
 
 

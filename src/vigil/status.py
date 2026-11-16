@@ -30,7 +30,7 @@ def _sync_waits() -> bool:
     """The tick's last report names a folder whose job file nobody consented to: nothing failed, a person is due."""
     from vigil import sync
 
-    return any(f.get("state") == "new" for f in (sync.last_report() or {}).get("folders") or [])
+    return any(f.get("state") in ("new", "held") for f in (sync.last_report() or {}).get("folders") or [])
 
 
 def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetime) -> dict:
@@ -103,7 +103,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     elif hb.get("last_result") == "skipped" and hb.get("last_held"):
         st = "held"  # due, but the profile's usage was over the job's limit
     elif spec.get("builtin") and (project, job) == _SYNC and hb.get("last_result") == "ok" and _sync_waits():
-        st = "held"  # the tick ran fine; a folder with a job file waits for the person's consent (vigil trust)
+        st = "held"  # the tick ran fine; a folder with a job file waits for the person's consent (vigil trust), first or again
     elif hb.get("last_result") in ("stopped", "skipped"):
         st = hb["last_result"]
     elif not hb.get("last_end"):
@@ -196,9 +196,10 @@ def _brief_changed(spec: dict) -> bool | None:
 
 def _drift(spec: dict) -> str | None:
     from vigil.agent import drift_note
-    from vigil.jobfile import moved_folders
+    from vigil.jobfile import changed_programs, moved_folders, unresolved_programs
 
-    return moved_folders(spec) or (drift_note(spec) if spec.get("kind") == "agent" else None)
+    return (moved_folders(spec) or unresolved_programs(spec) or changed_programs(spec)
+            or (drift_note(spec) if spec.get("kind") == "agent" else None))
 
 
 def _session_words(agent_state: str | None) -> str | None:

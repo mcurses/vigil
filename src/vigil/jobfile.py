@@ -112,7 +112,7 @@ class Job:
             "owner": self.owner,
             "why": self.why,
             "root": self.root,
-            "run": self.run,
+            "run": resolve_program(self.run),
             "cwd": cwd,
             # each folder the run works in, by its real path at apply: a run refuses when a link has moved one since
             "real_dirs": {d: os.path.realpath(d) for d in [cwd, *(agent or {}).get("add_dirs", [])]},
@@ -123,7 +123,11 @@ class Job:
             "run_at_load": self.run_at_load,
             "restart_delay_s": self.restart_delay,
             "agent": agent,
-            "precheck": self.precheck,
+            "precheck": resolve_program(self.precheck),
+            # the files the run and precheck start from inside the job's root, each with its sha at apply (the security
+            # review of 2026-11-16, second run, finding 2): the tick gates them by the commit, a protected run refuses
+            # a changed one, status shows it for the others
+            "programs": program_shas(self.run, self.precheck, cwd, self.root),
             "protected": self.protected,
             **({"builtin": True, "board": self.board} if self.builtin else {}),
             **({"default_every": True} if self.builtin and self.default_every else {}),
@@ -256,9 +260,10 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         if k == "why" and v is not None and len(v) > WHY_MAX:
             # the prompt carries it whole, the trust question cuts its line at 300 (the security critic, 2026-11-09)
             raise JobFileError(f"why is longer than {WHY_MAX} characters: say it shorter; the trust question shows it whole")
-    for k in ("role", "profile", "model"):
-        # names, not prose: a role is placed inside vigil's own sentence in the prompt, so a quote or a sentence in
-        # it would speak in vigil's voice (the security critic, 2026-11-14)
+    for k in ("owner", "role", "profile", "model"):
+        # names, not prose: a role or an owner is placed inside vigil's own sentence in the prompt, so a quote or a
+        # sentence in it would speak in vigil's voice (the security critic, 2026-11-14; the owner since the security
+        # review of 2026-11-16, second run, finding 4)
         v = raw.get(k)
         if isinstance(v, str) and not _NAME.fullmatch(v):
             raise JobFileError(f"{k} must be a name of 1 to 80 letters, digits and : / _ . @ -, got {v[:80]!r}")
@@ -367,6 +372,73 @@ def _parse_run(value, root: Path, cwd: str | None) -> list[str]:
     else:
         argv[0] = first
     return argv
+
+
+def resolve_program(argv: list[str] | None) -> list[str] | None:
+    """The argv with a bare program name (no `/`) made absolute, once at apply, on the PATH launchd gives a job (the
+    security review of 2026-11-16, second run, finding 6): nothing looks the name up again at each fire. A name not
+    found stays bare, and apply refuses it."""
+    import shutil
+
+    from vigil.launchd import job_path
+
+    if not argv or "/" in argv[0]:
+        return argv
+    found = shutil.which(argv[0], path=job_path())
+    return [found, *argv[1:]] if found else argv
+
+
+def _script_of(argv: list[str], cwd: str) -> list[Path]:
+    """The files an argv starts from: its program, and for an interpreter the first argument that is not a flag (none
+    after `-c`, `-m` or `-e`, which take code, not a file), relative to the folder it runs in."""
+    if not argv:
+        return []
+    out = [Path(argv[0])]
+    name = os.path.basename(argv[0])
+    if name in _INTERPRETERS or re.fullmatch(r"python3(\.\d+)?", name):
+        for a in argv[1:]:
+            if a in ("-c", "-m", "-e"):
+                break
+            if not a.startswith("-"):
+                out.append(Path(cwd, os.path.expanduser(a)))
+                break
+    return out
+
+
+def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, root: str | Path) -> dict[str, str]:
+    """Each file `_script_of` names for the run and the precheck that lies inside the job's root, by its real path,
+    with its sha. Files the script imports or reads are not covered."""
+    top = os.path.realpath(root)
+    out = {}
+    for argv in (run, precheck):
+        for f in _script_of(resolve_program(argv) or [], cwd):
+            real = os.path.realpath(f)
+            if (real == top or real.startswith(top.rstrip(os.sep) + os.sep)) and os.path.isfile(real):
+                out[real] = _sha(_file_bytes(Path(real)))
+    return dict(sorted(out.items()))
+
+
+def unresolved_programs(spec: dict) -> str | None:
+    """A spec recorded before 0.7.13 with a bare program name, in one sentence; None when every program has its path.
+    Such a run still looks the name up on the job PATH at each fire, so no job that ran stops; the tick's quiet
+    re-record, or `vigil apply`, records the path (the security review of 2026-11-16, second run, finding 6)."""
+    bare = [spec[k][0] for k in ("run", "precheck") if spec.get(k) and "/" not in spec[k][0]]
+    if not bare:
+        return None
+    return f"bare program name {', '.join(bare)}: re-record with `vigil apply` in {spec['root']}"
+
+
+def changed_programs(spec: dict) -> str | None:
+    """The recorded programs whose bytes changed since apply, in one sentence; None when all are as recorded, or none
+    is recorded (an older vigil's spec, until the tick records it)."""
+    changed = []
+    for f, sha in (spec.get("programs") or {}).items():
+        now = _sha(_file_bytes(Path(f))) if os.path.isfile(f) else None
+        if now != sha:
+            changed.append(f"{f} ({'gone' if now is None else f'sha {now}, not {sha}'})")
+    if not changed:
+        return None
+    return f"the program it runs changed since apply: {', '.join(changed)}; `vigil apply` in {spec['root']} records it"
 
 
 def folder_settings(folder: Path) -> dict | None:
@@ -610,7 +682,7 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
 # critic's finding 3, 2026-11-15): no shell operator, no variable but these, no URL; a program by path, a system
 # program, or a plain interpreter with a script
 _SHELL_OPERATORS = (";", "|", "&", "<", ">", "`", "$(", "\n")
-_INTERPRETERS = {"sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "osascript"}
+_INTERPRETERS = {"sh", "bash", "zsh", "dash", "python", "python3", "node", "bun", "deno", "ruby", "perl", "osascript"}
 _PASS_ON = {"env", "xargs", "nohup", "exec", "command", "sudo", "nice", "time", "caffeinate"}  # run the next word
 _MACH_O = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce")
 

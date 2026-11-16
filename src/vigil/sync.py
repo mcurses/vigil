@@ -21,13 +21,13 @@ import sys
 from pathlib import Path
 
 from vigil import config, launchd, state
-from vigil.jobfile import RESERVED_PROJECT, UNTRACKED_CLAUDE_FILES, Job, JobFileError, claude_files, load, this_host
+from vigil.jobfile import RESERVED_PROJECT, UNTRACKED_CLAUDE_FILES, Job, JobFileError, claude_files, load, program_shas, this_host
 from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = RESERVED_PROJECT, "sync"
 EVERY_S = 300
 FILE = Path("vigil") / "jobs.toml"
-STATES = ("applied", "unchanged", "conflict", "uncommitted", "unloadable", "new", "no longer consented")
+STATES = ("applied", "unchanged", "conflict", "uncommitted", "held", "unloadable", "new", "no longer consented")
 
 
 def tick_job(every_s: int | None = None) -> Job:
@@ -103,21 +103,17 @@ def run_once() -> dict:
             what = " ".join(line.strip() for line in str(e).splitlines())  # the parser's first line is only the path
             entry.update(state="unloadable", detail=(what if isinstance(e, JobFileError) else f"{type(e).__name__}: {what}")[:300])
             continue
-        # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
-        # file as it is, written by the tool the person installed; the commit gate guards folders many hands write into.
-        # No repository means no .git from the folder up: with one there, a git that fails is "uncommitted", never
-        # "the file as it is" (the security review of 2026-11-16, finding 2)
-        as_is = _git_marker(root) is None
-        if not as_is:
-            paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
-            for j in project.jobs:  # the folder's own Claude files shape an agent run (hooks, allow rules, MCP servers): gated too
-                if j.kind != "agent":
-                    continue
-                for here in dict.fromkeys([Path(j.cwd or j.root), Path(j.root)]):  # and the folder added with --add-dir
-                    for f in claude_files(here):
-                        if f not in paths and f.name not in UNTRACKED_CLAUDE_FILES:
-                            paths.append(f)
-            dirty = _uncommitted(root, paths)
+        if _git_marker(root) is None:
+            # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
+            # bytes `vigil trust` saw, and only those; a changed file waits for `vigil trust` again (the security review
+            # of 2026-11-16, second run, finding 3). No repository means no .git from the folder up: with one there, a
+            # git that fails is "uncommitted" (the same review's first run, finding 2)
+            changed = changed_since_trust(root, project)
+            if changed:
+                entry.update(state="held", detail=changed[:300])
+                continue
+        else:
+            dirty = _uncommitted(root, gated_paths(root, project))
             if dirty:
                 entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
                 continue
@@ -134,8 +130,7 @@ def run_once() -> dict:
                     state.write_spec(dict(spec, applied_by="sync"))
         entry["done"] = [line.strip() for line in done]
         entry["state"] = "applied" if done else "unchanged"
-        entry["detail"] = (f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name) \
-            + (" (no repository: the file as it is)" if as_is else "")
+        entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
     consented = {f["root"] for f in folders} | {str(r) for r in _roots()}
     # a repository under the code folder with a job file that nobody consented to: reported, never loaded (rule 11:
     # a new folder needs the person's word, now one command)
@@ -167,6 +162,68 @@ def run_once() -> dict:
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
+
+
+def gated_paths(root: Path, project) -> list[Path]:
+    """The files a folder's jobs are made of, which the tick loads only as consented: the job file, the briefs, the
+    scripts the jobs start from inside the root, and an agent job's folder Claude files (hooks, allow rules, MCP
+    servers), also in the folder added with --add-dir."""
+    file = root / FILE
+    paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
+    for j in project.jobs:
+        paths += [Path(f) for f in program_shas(j.run, j.precheck, j.cwd or j.root, j.root) if Path(f) not in paths]
+    for j in project.jobs:
+        if j.kind != "agent":
+            continue
+        for here in dict.fromkeys([Path(j.cwd or j.root), Path(j.root)]):
+            for f in claude_files(here):
+                if f not in paths and f.name not in UNTRACKED_CLAUDE_FILES:
+                    paths.append(f)
+    return paths
+
+
+def _trusted_path() -> Path:
+    return state.state_root() / "trusted-files.json"
+
+
+def _shas(paths: list[Path]) -> dict[str, str]:
+    from vigil.jobfile import _file_bytes, _sha
+
+    return {str(p): (_sha(_file_bytes(p)) if p.exists() or p.is_symlink() else "gone") for p in paths}
+
+
+def trust_snapshot(root: Path) -> dict[str, str] | None:
+    """For a folder without a repository, taken before `vigil trust` asks: the sha of each file the tick would load.
+    None for a folder in a repository (the commit is its gate) or a job file that does not load (nothing is consented)."""
+    if _git_marker(root) is not None:
+        return None
+    try:
+        return _shas(gated_paths(root, load(root / FILE)))
+    except Exception:
+        return None
+
+
+def record_trust(root: Path, snapshot: dict[str, str] | None) -> None:
+    """After the consent: the bytes the person was asked about, so the tick applies those and no others."""
+    if snapshot is None:
+        return
+    data = state.read_json(_trusted_path()) or {}
+    data[str(root)] = snapshot
+    state.write_json(_trusted_path(), data)
+
+
+def changed_since_trust(root: Path, project) -> str | None:
+    """For a folder without a repository: what differs from the bytes `vigil trust` recorded, in one sentence; None
+    when nothing does. A folder trusted before the record existed has none, and waits for `vigil trust` as well."""
+    recorded = (state.read_json(_trusted_path()) or {}).get(str(root))
+    if recorded is None:
+        return f"no repository, and no record of what `vigil trust` saw (trusted by an older vigil): `vigil trust {_short(str(root))}` again"
+    now = _shas(gated_paths(root, project))
+    diff = [_short(p) for p in sorted(set(now) | set(recorded)) if now.get(p) != recorded.get(p)]
+    if not diff:
+        return None
+    return (f"no repository, and changed since `vigil trust`: {', '.join(diff)}; waits for `vigil trust "
+            f"{_short(str(root))}` again")
 
 
 def _git_marker(folder: Path) -> Path | None:
@@ -257,7 +314,7 @@ def attention(report: dict | None) -> list[dict]:
     """Folders that need a person, as Status items for the boards."""
     items = []
     for f in (report or {}).get("folders") or []:
-        if f["state"] in ("conflict", "unloadable", "no longer consented"):
+        if f["state"] in ("conflict", "held", "unloadable", "no longer consented"):
             items.append({"label": _short(f["root"]), "state": "warn", "detail": f"{f['state']}: {f['detail']}"[:160]})
         elif f["state"] == "new":
             items.append({"label": _short(f["root"]), "state": "info", "detail": f"new: {f['detail']}"[:160]})

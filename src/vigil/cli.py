@@ -72,18 +72,32 @@ def cmd_init(args) -> int:
 def cmd_apply(args) -> int:
     _retired_settings()
     project = _project(args)
-    plan = applymod.plan(project, force=args.force)
+    # only a person at a terminal, without --yes, is asked and loads what needs their word; an apply without a terminal
+    # or with --yes holds it as the tick does, and asks for nothing it cannot ask (the security review of 2026-11-16,
+    # second run, finding 1)
+    tty, yes = sys.stdin.isatty(), getattr(args, "yes", False)
+    plan = applymod.plan(project, force=args.force, by_hand=tty and not yes)
     if plan.conflicts:
         _print_plan(plan, verbose=True)
         sys.stdout.flush()
-        print("\nvigil: nothing applied; resolve the conflicts above or pass --force", file=sys.stderr)
+        if any(c.held for c in plan.conflicts):
+            print("\nvigil: nothing applied; the jobs held above are the person's yes: they type `vigil apply` on a "
+                  "terminal, without --yes", file=sys.stderr)
+        else:
+            print("\nvigil: nothing applied; resolve the conflicts above or pass --force", file=sys.stderr)
         return 1
     # the plan is printed before anything is written or loaded: a job with run_at_load, keepalive or a near one-off
     # time fires as soon as launchd has it, so the line must be read first
     _print_plan(plan, verbose=False)
     sys.stdout.flush()
-    asked = [c for c in plan.changes if c.runs_new_code and c.job != getattr(args, "yes_for", None)]
-    if asked and not getattr(args, "yes", False) and sys.stdin.isatty():
+    # `vigil once` passes the entry typed at this terminal; off one, a session typed it, and it asks like any other
+    asked = [c for c in plan.changes if c.runs_new_code and not (tty and c.job == getattr(args, "yes_for", None))]
+    if asked and not yes and not tty:
+        n = len(asked)
+        print(f"\nvigil: nothing applied; {n} job{'s' if n != 1 else ''} would run new code and no terminal is here to "
+              "ask: say to the person what it installs and why, and on their yes run `vigil apply --yes`", file=sys.stderr)
+        return 1
+    if asked and not yes:
         n = len(asked)
         try:
             answer = input(f"\nload {n} job{'s' if n != 1 else ''} that would run new code? [y/N] ")
@@ -437,7 +451,7 @@ def cmd_sync(args) -> int:
         for line in sync.lines(report, sync.connected()):
             print(line)
         # a folder that waits for consent is the person's to decide, not a failed pass: status shows the tick held
-        return 0 if all(f["state"] in ("applied", "unchanged", "uncommitted", "new") for f in report["folders"]) else 1
+        return 0 if all(f["state"] in ("applied", "unchanged", "uncommitted", "held", "new") for f in report["folders"]) else 1
     for line in sync.lines(sync.last_report(), sync.connected()):
         print(line)
     return 0
@@ -640,7 +654,7 @@ def main(argv: list[str] | None = None) -> int:
     p = with_file(sub.add_parser("apply", help="install, update and load this project's jobs as launchd agents; "
                                                "a job that leaves the file is uninstalled on the next apply"))
     p.add_argument("--force", action="store_true", help="overwrite agents edited by hand")
-    p.add_argument("--yes", action="store_true", help="on a terminal, load jobs that would run new code without asking")
+    p.add_argument("--yes", action="store_true", help="the person said yes (on a terminal, or to the session in its own words): load jobs that would run new code without asking; never protected data, an unattended mode or Claude files that run commands")
     p.set_defaults(fn=cmd_apply)
     p = with_file(sub.add_parser("diff", help="show what apply would change"))
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
@@ -693,6 +707,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--why")
     p.add_argument("--host", help="mac, any, or a machine name (default: mac)")
     p.add_argument("--no-apply", action="store_true", help="only write the entry")
+    p.add_argument("--yes", action="store_true", help="the person said yes to this one-off; needed without a terminal, as for apply")
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_once)
     p = sub.add_parser("board", help="vigil's own board in vinea: connect, disconnect, feed, or show the state")
