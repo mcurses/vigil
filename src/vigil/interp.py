@@ -8,8 +8,11 @@ vigil's own, so macOS sees two programs that are vigil's and nobody else's:
 
 - plain (org.vigil.jobs): every job runs on it; it is never granted anything;
 - granted (org.vigil.jobs.granted): only a job that says `protected = true` runs on it, never an agent job; this is
-  the one program the person allows once in System Settings, so a grant covers exactly the jobs that declared the
-  need and never an unattended Claude session (the owner's ruling, 2026-11-07).
+  the one program the person allows once in System Settings.
+
+The grant separates protected jobs from the shared interpreter, not from other code running as the user: anything
+that runs as the user can start the granted executable itself. Both copies start with -I -S, so nothing in their
+tree runs at start, and a run refuses a copy whose tree holds a .pth, sitecustomize or usercustomize file.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ SETTINGS = "System Settings > Privacy & Security > Full Disk Access"
 
 
 def home() -> Path:
-    return state.state_root() / "python"
+    return state.state_root() / "python"  # a name no project may take (jobfile.INTERNAL_FOLDERS)
 
 
 def source_tree() -> Path:
@@ -96,8 +99,8 @@ def install() -> list[str]:
             raise RuntimeError(f"codesign failed for {exe}: {(res.stderr or res.stdout).strip().splitlines()[-1:]}")
         out.append(f"{kind}: {exe} signed as {ident}")
     out.append("run `vigil apply` in each project (or wait for the tick): the launchers then start these")
-    out.append(f"grant: add {binary('granted')} under {SETTINGS} (it shows there as vigil-granted); it covers the jobs with "
-               "protected = true, no other")
+    out.append(f"grant: add {binary('granted')} under {SETTINGS} (it shows there as vigil-granted); the jobs with "
+               "protected = true run on it, and anything else running as you can start it too")
     return out
 
 
@@ -149,6 +152,25 @@ def kind_of(path: str) -> str | None:
     for kind, exe in installed().items():
         if exe == real:
             return kind
+    return None
+
+
+STARTUP_FILES = ("sitecustomize", "usercustomize")
+
+
+def planted(executable: str) -> Path | None:
+    """A file in the tree of vigil's copy `executable` that Python runs at start (a .pth, sitecustomize or
+    usercustomize), or None. Not checked for an interpreter vigil does not own: a shared venv has its own .pth files."""
+    kind = kind_of(executable)
+    if not kind:
+        return None
+    for d, _dirs, files in os.walk(home() / kind):
+        for name in files:
+            if name.endswith(".pth") or name.split(".")[0] in STARTUP_FILES:
+                return Path(d) / name
+        for name in _dirs:
+            if name in STARTUP_FILES:
+                return Path(d) / name
     return None
 
 

@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from vigil import config, cost, state
+from vigil import config, cost, interp, state
 from vigil.state import private_open
 
 KEEP_LOGS = 50
@@ -79,13 +79,17 @@ def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
     missing = [k for k in SPEC_KEYS if k not in spec]
     if missing:
-        jdir = state.ensure_dir(state.job_dir(project, job))
-        start = state.now()
-        log_path = _new_log(jdir, start, trigger)
-        error = (f"spec from an older vigil (no {', '.join(missing)}); run `vigil apply` in {spec.get('root') or 'the project'}")
-        with private_open(log_path, "w") as log:
-            log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n")
-        return _finish(project, job, start, log_path, "failed", 2, trigger, error=error)
+        return _refuse(spec, trigger, f"spec from an older vigil (no {', '.join(missing)}); run `vigil apply` in "
+                                      f"{spec.get('root') or 'the project'}")
+    from vigil.jobfile import moved_folders
+
+    moved = moved_folders(spec)
+    if moved:
+        return _refuse(spec, trigger, moved)
+    bad = interp.planted(sys.executable)
+    if bad:
+        return _refuse(spec, trigger, f"the interpreter's tree holds {bad}, a file Python runs at start: vigil does not "
+                                      "run a job on it; remove the file, or run `vigil python install` again")
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
@@ -120,6 +124,17 @@ def run_job(spec: dict, trigger: str) -> int:
     if once_at:
         _complete_once(spec)
     return code
+
+
+def _refuse(spec: dict, trigger: str, error: str) -> int:
+    """A run that does not start: a log that says why, and a failed result with the reason."""
+    project, job = spec["project"], spec["job"]
+    jdir = state.ensure_dir(state.job_dir(project, job))
+    start = state.now()
+    log_path = _new_log(jdir, start, trigger)
+    with private_open(log_path, "w") as log:
+        log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n")
+    return _finish(project, job, start, log_path, "failed", 2, trigger, error=error)
 
 
 def _complete_once(spec: dict) -> None:

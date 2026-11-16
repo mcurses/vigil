@@ -104,8 +104,10 @@ def run_once() -> dict:
             entry.update(state="unloadable", detail=(what if isinstance(e, JobFileError) else f"{type(e).__name__}: {what}")[:300])
             continue
         # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
-        # file as it is, written by the tool the person installed; the commit gate guards folders many hands write into
-        as_is = not _in_repository(root)
+        # file as it is, written by the tool the person installed; the commit gate guards folders many hands write into.
+        # No repository means no .git from the folder up: with one there, a git that fails is "uncommitted", never
+        # "the file as it is" (the security review of 2026-11-16, finding 2)
+        as_is = _git_marker(root) is None
         if not as_is:
             paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
             for j in project.jobs:  # the folder's own Claude files shape an agent run (hooks, allow rules, MCP servers): gated too
@@ -167,11 +169,12 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
 
 
-def _in_repository(root: Path) -> bool:
-    try:
-        return _git(root, "rev-parse", "--show-toplevel").returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+def _git_marker(folder: Path) -> Path | None:
+    """The nearest folder from `folder` up to the top that holds a .git (a folder or a worktree's file), or None."""
+    for d in (folder, *folder.parents):
+        if (d / ".git").exists():
+            return d
+    return None
 
 
 def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
@@ -186,9 +189,10 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
         if p.is_symlink():
             out.append(f"{_name(p, root)}: a symlink; the committed file must be the file itself")
             continue
-        repo = _repository_of(p.parent)  # the job file's root may be a subfolder of its repository
+        repo, why = _repository_of(p.parent)  # the job file's root may be a subfolder of its repository
         if repo is None:
-            out.append(f"{p}: outside any git repository, so nothing counts as committed")
+            out.append(f"{_name(p, root)}: git failed: {why}" if _git_marker(p.parent)
+                       else f"{p}: outside any git repository, so nothing counts as committed")
             continue
         rel = str(p.relative_to(repo))
         try:
@@ -199,7 +203,7 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
             in_head = blob.returncode == 0
             same = in_head and blob.stdout == p.read_bytes()
         except (OSError, subprocess.TimeoutExpired) as e:
-            out.append(f"{_name(p, root)}: git failed: {e}")
+            out.append(f"{_name(p, root)}: git failed: {_short_error(str(e))}")
             continue
         if not in_head:
             out.append(f"{_name(p, root)}: not in the last commit")
@@ -208,12 +212,20 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
     return out
 
 
-def _repository_of(folder: Path) -> Path | None:
+def _repository_of(folder: Path) -> tuple[Path | None, str]:
+    """The top of the repository `folder` is in, or None with git's short reason."""
     try:
         res = _git(folder, "rev-parse", "--show-toplevel")
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    return Path(res.stdout.strip()).resolve() if res.returncode == 0 and res.stdout.strip() else None
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return None, _short_error(str(e))
+    if res.returncode == 0 and res.stdout.strip():
+        return Path(res.stdout.strip()).resolve(), ""
+    return None, _short_error(res.stderr) or f"exit {res.returncode}"
+
+
+def _short_error(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1][:120] if lines else ""
 
 
 def _name(p: Path, root: Path) -> str:

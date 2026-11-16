@@ -218,7 +218,8 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         return Change("conflict", job.project, job.name, job.label,
                       f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
     if spec.get("cwd") and not _within(spec["cwd"], spec["root"]) and not force \
-            and (old_spec is None or old_spec.get("cwd") != spec["cwd"]):
+            and (old_spec is None or old_spec.get("cwd") != spec["cwd"]
+                 or (old_spec.get("real_dirs") or {}).get(spec["cwd"], spec["real_dirs"][spec["cwd"]]) != spec["real_dirs"][spec["cwd"]]):
         # the session edits and runs under cwd, and acceptEdits auto-accepts edits there; a script's relative run
         # resolves there, outside what the commit gate sees: a repo may not point a job at another folder without the
         # person at this machine saying so once

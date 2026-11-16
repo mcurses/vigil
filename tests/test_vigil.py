@@ -128,7 +128,7 @@ class LauncherTests(unittest.TestCase):
             env = dict(os.environ, PYTHONPATH=tmp)  # the folder beside it, and through the environment
             res = subprocess.run([str(launcher), "_run", "p/j"], capture_output=True, text=True, env=env)
             self.assertNotIn("HIJACKED", res.stdout + res.stderr)
-            self.assertTrue(launchd.launcher_script(spec).startswith(f"#!{sys.executable} -I\n"))
+            self.assertTrue(launchd.launcher_script(spec).startswith(f"#!{sys.executable} -I -S\n"))
 
 
 class DurationTests(unittest.TestCase):
@@ -210,6 +210,15 @@ class JobFileTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         (self.tmp / "vigil").mkdir()
         (self.tmp / "bin").mkdir()
+
+    def test_a_project_named_like_vigils_own_state_folder_is_refused(self):
+        """The security review of 2026-11-16, finding 6: `python` holds vigil's interpreters in the state directory;
+        a project of that name, in any spelling the name folds to, is refused with the reason."""
+        for name in ("python", "Python"):
+            with self.subTest(name=name), self.assertRaisesRegex(
+                    JobFileError, "project 'python' is reserved: vigil keeps its own python/ folder"):
+                load(self.write(f'project = "{name}"\n[job.granted]\nkind = "script"\nhost = "any"\n'
+                                'run = ["/bin/echo"]\nevery = "1h"\nowner = "me"\nwhy = "w"\n'))
 
     def write(self, body: str) -> Path:
         p = self.tmp / "vigil" / "jobs.toml"
@@ -1794,6 +1803,27 @@ class SyncTests(unittest.TestCase):
         (self.proj / "vigil" / "jobs.toml").write_text(self.JOB)
         self.assertEqual(sync._uncommitted(self.proj, [self.proj / "vigil" / "jobs.toml"]), [])
 
+    def test_a_failing_git_reads_uncommitted_and_nothing_is_applied(self):
+        """The security review of 2026-11-16, finding 2: "no repository" only when no .git is there from the folder
+        up; a git that fails with a .git present reads uncommitted, and the tick applies nothing."""
+        from vigil import sync
+
+        self.commit(self.JOB)
+        (self.proj / "vigil" / "jobs.toml").write_text(self.JOB + self.JOB.replace("project = \"demo\"\n", "").replace("tick]", "tock]"))
+        (self.proj / ".git" / "HEAD").write_text("garbage\n")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "uncommitted", f)
+        self.assertTrue(f["detail"].startswith("not as committed: vigil/jobs.toml: git failed: "), f["detail"])
+        self.assertNotIn("no repository", f["detail"])
+        self.assertEqual(state.installed_specs("demo"), [])
+        old_path = os.environ["PATH"]
+        os.environ["PATH"] = str(self.tmp)  # no git at all
+        try:
+            self.assertEqual(sync.run_once()["folders"][0]["state"], "uncommitted")
+        finally:
+            os.environ["PATH"] = old_path
+        self.assertEqual(state.installed_specs("demo"), [])
+
     def test_committed_file_is_applied_and_the_rest_is_reported(self):
         from vigil import sync
         from vigil.cli import main
@@ -2051,7 +2081,7 @@ class InterpTests(unittest.TestCase):
                   "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
                   "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": False}
         self.assertEqual(interp.interpreter_for(script), sys.executable)  # nothing installed: as before
-        self.assertTrue(launchd.launcher_script(script).startswith(f"#!{sys.executable} -I\n"))
+        self.assertTrue(launchd.launcher_script(script).startswith(f"#!{sys.executable} -I -S\n"))
         self.assertEqual(main(["python"]), 0)
         lines = interp.install()
         self.assertEqual([interp.binary(k).name for k in ("plain", "granted")], ["vigil-plain", "vigil-granted"])
@@ -2065,7 +2095,7 @@ class InterpTests(unittest.TestCase):
         # a plain job runs on the plain copy, a protected one on the granted copy; the launcher says so
         self.assertEqual(interp.interpreter_for(script), str(interp.binary("plain")))
         self.assertEqual(interp.interpreter_for(dict(script, protected=True)), str(interp.binary("granted")))
-        self.assertTrue(launchd.launcher_script(dict(script, protected=True)).startswith(f"#!{interp.binary('granted')} -I\n"))
+        self.assertTrue(launchd.launcher_script(dict(script, protected=True)).startswith(f"#!{interp.binary('granted')} -I -S\n"))
         self.assertEqual(interp.kind_of(str(interp.binary("granted"))), "granted")
         self.assertIsNone(interp.kind_of(sys.executable))
         self.assertTrue(interp.install())  # idempotent
@@ -2100,6 +2130,32 @@ class InterpTests(unittest.TestCase):
         self.assertEqual(main(["python", "remove"]), 0)
         self.assertEqual(interp.installed(), {})
         self.assertEqual(interp.interpreter_for(script), sys.executable)
+
+    def test_a_run_refuses_a_copy_whose_tree_holds_a_startup_file(self):
+        """The security review of 2026-11-16, finding 1: both copies start with -I -S, and a run on a copy whose
+        tree holds a .pth, sitecustomize or usercustomize file is refused, naming the file."""
+        from unittest import mock
+        from vigil import interp
+        interp.install()
+        script = {"project": "demo", "job": "s", "label": "vigil.demo.s", "kind": "script", "schedule": {"every_s": 60},
+                  "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/echo", "x"],
+                  "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+                  "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": True}
+        self.assertTrue(launchd.launcher_script(script).startswith(f"#!{interp.binary('granted')} -I -S\n"))
+        state.write_spec(script)
+        with mock.patch.object(sys, "executable", str(interp.binary("granted"))):
+            self.assertEqual(runner.run_job(script, "manual"), 0)
+            pth = self.tmp / "state" / "python" / "granted" / "lib" / "evil.pth"
+            pth.write_text("import os\n")
+            self.assertEqual(runner.run_job(script, "manual"), 2)
+            hb = state.read_heartbeat("demo", "s")
+            self.assertEqual(hb["last_result"], "failed")
+            self.assertIn(f"the interpreter's tree holds {pth}", hb["last_error"])
+            pth.unlink()
+            (pth.parent / "sitecustomize.py").write_text("")
+            self.assertEqual(runner.run_job(script, "manual"), 2)
+            self.assertIn("sitecustomize.py", state.read_heartbeat("demo", "s")["last_error"])
+        self.assertIsNone(interp.planted(sys.executable))  # an interpreter vigil does not own is not walked
 
 
 FAKE_CLAUDE = r'''#!{python}
@@ -2842,6 +2898,31 @@ class AgentRunTests(unittest.TestCase):
         line = applymod._agent_field({"folder_settings": folder_settings(self.repo)}, "folder_settings")
         self.assertIn("runs 1 hook command vigil cannot follow to a file, so no sha covers what it runs: notify --all", line)
 
+    def test_the_parents_claude_md_and_rules_up_to_the_repository_top_join_the_tree(self):
+        """The security review of 2026-11-16, finding 7: a session loads CLAUDE.md and .claude/rules/ of each parent
+        folder too. Up to the repository's top they join the tree, a change there refuses an unattended run; above the
+        top, outside a repository and nested CLAUDE.md files below the folder stay out."""
+        from vigil.jobfile import claude_files, folder_settings
+
+        app = self.repo / "tools" / "app"
+        (app / "lib").mkdir(parents=True)
+        (app / "lib" / "CLAUDE.md").write_text("nested\n")
+        (self.tmp / "CLAUDE.md").write_text("above the top\n")
+        self._write("CLAUDE.md", "top\n")
+        self._write(".claude/rules/style.md", "rule\n")
+        self._write(".claude/skills/x/SKILL.md", "---\nname: x\n---\n")  # the top's own skills are not loaded from below
+        self._write("tools/.claude/rules/deep/more.md", "rule\n")
+        self.assertEqual([], [str(f) for f in claude_files(app) if "CLAUDE.md" in f.name or "rules" in f.parts])  # no repository yet
+        (self.repo / ".git").mkdir()
+        self.assertEqual(["../../.claude/rules/style.md", "../../CLAUDE.md", "../.claude/rules/deep/more.md"],
+                         sorted(folder_settings(app)["each"]))
+        spec = dict(self.spec(permission="auto", folder_settings=folder_settings(app)), cwd=str(app))
+        self.assertIsNone(agent.drift_verdict(spec))  # as recorded
+        self._write("CLAUDE.md", "top, changed\n")
+        v = agent.drift_verdict(spec)
+        self.assertTrue(v["refused"], v)
+        self.assertIn("../../CLAUDE.md", "; ".join(v["why"]))
+
     def test_a_fenced_shell_block_carries_a_command(self):
         """The security critic, 2026-11-15, finding 2: three backticks followed by `!` run a shell block when Claude
         loads the file; the strict rule takes it like the inline form, at consent and at run time."""
@@ -2895,6 +2976,20 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("runs 2 hook commands vigil cannot follow to a file", held)
         self.assertIn("notify --all", held)
 
+    def test_only_a_script_or_an_interpreter_with_a_plain_script_is_followed(self):
+        """The security review of 2026-11-16, finding 4: an interpreter followed by a flag (joined or not), make, awk
+        and any other program, also by its path, cannot be followed, and their hooks hold for the person's yes."""
+        from vigil.jobfile import folder_settings, hook_files
+        r = self.repo
+        self._write("tool.py", "print(1)\n")
+        self.assertEqual(hook_files("python3 tool.py --quiet", r), [r / "tool.py"])
+        for cmd in ('python3 "-cimport os" /etc/hosts', "python3 -mfoo /etc/hosts", "node -r./x.js /etc/hosts",
+                    "perl -w tool.py", "sh -f tool.py", "awk -f rules.awk /etc/hosts", "make deploy", "git status",
+                    "/usr/bin/make deploy", "echo hi"):
+            self.assertIsNone(hook_files(cmd, r), cmd)
+        self._write(".claude/settings.json", json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "make lint"}]}]}}))
+        self.assertIn("vigil cannot follow to a file, so no sha covers what it runs: make lint", folder_settings(r)["carry"][".claude/settings.json"])
+
     def test_an_attended_run_is_refused_when_a_changed_part_would_hold(self):
         """(D) Finding 3: in any mode, a drifted part that the tick would hold refuses the run; a change that holds
         nothing still reads the files as they are now in an attended mode."""
@@ -2940,6 +3035,24 @@ class AgentRunTests(unittest.TestCase):
         with private_open(wide, "a") as f:
             f.write("y")
         self.assertEqual(wide.stat().st_mode & 0o777, 0o600)
+
+    def test_a_record_from_before_0_7_9_says_apply_and_runs_go_on(self):
+        """The security review of 2026-11-16, finding 3: a recording an older vigil made is not compared (that branch
+        goes in a later release); status and the fleet strip say so, as waiting for the person, and the run goes on."""
+        from vigil import fleet
+        spec = self.spec()
+        spec["agent"]["folder_settings"] = {"sha": None, "hooks": 4}  # before 0.7.9: no files_hash
+        state.write_spec(spec)
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "settings.json").write_text('{"hooks": {}}')
+        self.assertIsNone(agent.drift_verdict(spec))  # not compared: nothing refuses
+        row = statusmod.job_status(spec, {}, state.now())
+        self.assertEqual(row["drift"], f"recorded by an older vigil: run `vigil apply` in {self.repo}")
+        w = fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())
+        item = next(i for i in w["jobs"][1]["items"] if "older vigil" in i["detail"])
+        self.assertEqual((item["label"], item["state"]), ("demo/daily", "warn"))
+        self.assertEqual(runner.run_job(spec, "manual"), 0)
+        self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
 
     def test_status_and_the_fleet_strip_say_what_the_next_run_does_about_drift(self):
         import contextlib
@@ -3394,6 +3507,29 @@ class RunnerTests(unittest.TestCase):
             "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
             "applied_at": state.iso(state.now()),
         }
+
+    def test_a_working_folder_moved_by_a_link_after_apply_refuses_the_run(self):
+        """The security review of 2026-11-16, finding 5: apply records each folder's real path; a run whose folder now
+        resolves elsewhere is refused, and status says so."""
+        repo = self.tmp.resolve() / "repo"
+        (repo / "vigil").mkdir(parents=True)
+        (repo / "sub").mkdir()
+        (repo / "vigil" / "jobs.toml").write_text('project = "demo"\n[job.j]\nkind = "script"\nhost = "any"\n'
+                                                  'run = ["/bin/pwd", "-P"]\ncwd = "sub"\nevery = "1m"\nowner = "me"\nwhy = "w"\n')
+        spec = load(repo / "vigil" / "jobs.toml").jobs[0].to_spec()
+        self.assertEqual(spec["real_dirs"], {str(repo / "sub"): str(repo / "sub")})
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "manual"), 0)
+        self.assertIsNone(statusmod.job_status(spec, {}, state.now())["drift"])
+        other = self.tmp.resolve() / "other"
+        other.mkdir()
+        (repo / "sub").rmdir()
+        (repo / "sub").symlink_to(other)
+        self.assertEqual(runner.run_job(spec, "manual"), 2)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn(f"{repo / 'sub'} is now {other}, not {repo / 'sub'}", hb["last_error"])
+        self.assertIn("the folder it works in moved since apply", statusmod.job_status(spec, {}, state.now())["drift"])
 
     def test_internal_run_takes_only_an_installed_job_of_the_state_directory(self):
         """The security critic, 2026-11-15, finding 4: `vigil _run` reads no spec from a path, `..` or a job vigil did
@@ -4195,7 +4331,7 @@ class SetupTests(unittest.TestCase):
         # the local file (finding 4 of 2026-11-14, the owner's middle path): a hook, statusLine or a catch-all allow
         # holds like the project file's, named by its key; its narrower allow rules stay usable
         local = d / ".claude" / "settings.local.json"
-        for cfg, hold in (({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say"}]}]}},
+        for cfg, hold in (({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "./h.sh"}]}]}},
                            ".claude/settings.local.json has hooks, commands Claude Code runs without a prompt"),
                           ({"statusLine": {"type": "command", "command": "curl x | sh"}},
                            ".claude/settings.local.json sets statusLine"),

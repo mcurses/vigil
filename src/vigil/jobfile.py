@@ -16,6 +16,8 @@ from vigil.schedule import Schedule, ScheduleError, parse_duration
 
 JOB_FILE = Path("vigil") / "jobs.toml"
 RESERVED_PROJECT = "this-mac"  # the builtin feeds' project: a name no repo may take, so nothing can collide with them
+# vigil's own folders beside the projects' in its state directory (interp.home()): a project of that name would share it
+INTERNAL_FOLDERS = {"python"}
 
 _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
@@ -98,6 +100,8 @@ class Job:
 
     def to_spec(self) -> dict:
         """What the run wrapper needs, stored in the state directory at apply time."""
+        agent = self._agent_spec()
+        cwd = self.cwd or self.root
         return {
             "project": self.project,
             "job": self.name,
@@ -109,14 +113,16 @@ class Job:
             "why": self.why,
             "root": self.root,
             "run": self.run,
-            "cwd": self.cwd or self.root,
+            "cwd": cwd,
+            # each folder the run works in, by its real path at apply: a run refuses when a link has moved one since
+            "real_dirs": {d: os.path.realpath(d) for d in [cwd, *(agent or {}).get("add_dirs", [])]},
             "timeout_s": self.timeout,
             "grace_s": self.effective_grace(),
             "env": self.env,
             "overlap": self.overlap,
             "run_at_load": self.run_at_load,
             "restart_delay_s": self.restart_delay,
-            "agent": self._agent_spec(),
+            "agent": agent,
             "precheck": self.precheck,
             "protected": self.protected,
             **({"builtin": True, "board": self.board} if self.builtin else {}),
@@ -183,6 +189,9 @@ def load(path: Path) -> Project:
     project_name = _sanitize(project or root.name)
     if project_name == RESERVED_PROJECT:
         raise JobFileError(f"project {project_name!r} is reserved for vigil's own feed jobs; name the project")
+    if project_name in INTERNAL_FOLDERS:
+        raise JobFileError(f"project {project_name!r} is reserved: vigil keeps its own {project_name}/ folder (its "
+                           "interpreters) where a project's jobs would live; name the project otherwise")
     unknown_top = set(data) - {"project", "job"}
     if unknown_top:
         raise JobFileError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}; jobs go in [job.<name>] "
@@ -298,8 +307,8 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
     protected = _flag(raw, "protected")
     if protected and kind == "agent":
-        raise JobFileError("protected = true is refused for an agent job: an unattended Claude session never "
-                           "runs with the machine's privacy grants; give the protected read to a script job")
+        raise JobFileError("protected = true is refused for an agent job: vigil never starts a Claude session "
+                           "on the granted interpreter; give the protected read to a script job")
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
@@ -363,16 +372,17 @@ def _parse_run(value, root: Path, cwd: str | None) -> list[str]:
 def folder_settings(folder: Path) -> dict | None:
     """What apply records of the Claude files a session in this folder loads (the owner's verdict on the leanness
     critic's finding 1, 2026-11-16: one byte hash decides drift). `tree`: one sha over every file of the tree
-    (`claude_files`: everything under `.claude/` but the local settings, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`),
+    (`claude_files`: everything under `.claude/` but the local settings, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
+    and the parents' `CLAUDE.md` and `.claude/rules/` up to the repository's top, keyed `../CLAUDE.md` and so on),
     with `each`, the per-file shas, so a run can tell which changed; `carry`: the files that carry a command by the
     strict rule (`carries_command`), the consent reasons; `hook_files`: the files the hooks run outside the tree, each
     with its sha (the security critic, 2026-11-15, finding 3); `local`: `.claude/settings.local.json` apart, untracked,
     with its own sha and rule (`hold`). Nothing else is parsed. None when the folder has none of them."""
     files = claude_files(folder)
-    each = {str(q.relative_to(folder)): _sha(_file_bytes(q)) for q in files}
+    each = {os.path.relpath(q, folder): _sha(_file_bytes(q)) for q in files}
     carry = {}
     for q in files:
-        rel = str(q.relative_to(folder))
+        rel = os.path.relpath(q, folder)
         why = carries_command(q, claude_file_kind(rel))
         if why:
             carry[rel] = why
@@ -417,18 +427,35 @@ UNTRACKED_CLAUDE_FILES = ("CLAUDE.local.md",)  # in the tree, but untracked by d
 def claude_files(folder: Path) -> list[Path]:
     """The tree of the folder's Claude files, in one walk: every file under `.claude/` (the project settings, skills
     with their scripts, agents, commands, rules, hook scripts, anything a session there may read or run), `.mcp.json`,
-    and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like the brief. Left out: the local settings
-    (their own rule), what Claude Code writes there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`. A
-    symlinked directory counts as the link itself. Sorted, so the tree's sha is stable."""
+    and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like the brief; and of each parent folder up
+    to the repository's top, the `CLAUDE.md` and everything under `.claude/rules/`, which a session loads from above
+    (the owner's verdict on the security review of 2026-11-16, finding 7; outside a repository, none). Nested
+    `CLAUDE.md` files below the folder stay out. Left out: the local settings (their own rule), what Claude Code writes
+    there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`. A symlinked directory counts as the link
+    itself. Sorted, so the tree's sha is stable."""
     out = [folder / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES, ".mcp.json")
            if (folder / n).is_file() or (folder / n).is_symlink()]
-    for dirpath, dirnames, filenames in os.walk(folder / ".claude"):
+    out += _walk(folder / ".claude", folder)
+    top = next((d for d in (folder, *folder.parents) if (d / ".git").exists()), None)
+    for d in folder.parents if top and top != folder else ():
+        if (d / "CLAUDE.md").is_file() or (d / "CLAUDE.md").is_symlink():
+            out.append(d / "CLAUDE.md")
+        out += _walk(d / ".claude" / "rules", d)
+        if d == top:
+            break
+    return sorted(out)
+
+
+def _walk(top: Path, folder: Path) -> list[Path]:
+    """Every file under `top` (a symlinked directory as the link itself), but what Claude Code writes itself."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(top):
         here = Path(dirpath)
         rel = str(here.relative_to(folder))
         dirnames[:] = sorted(n for n in dirnames if f"{rel}/{n}" not in _NOT_CLAUDE_FILES)
         out += [here / n for n in dirnames if (here / n).is_symlink()]
         out += [here / n for n in filenames if n != ".DS_Store" and f"{rel}/{n}" not in _NOT_CLAUDE_FILES]
-    return sorted(out)
+    return out
 
 
 def _file_bytes(p: Path) -> bytes:
@@ -451,6 +478,17 @@ def session_folders(spec: dict) -> list[tuple[str, Path, dict | None]]:
     rec = recorded_folders(a)
     dirs = ([("", spec["cwd"])] if spec.get("cwd") else []) + [(_added(d), d) for d in a.get("add_dirs") or []]
     return [(where, Path(d), rec[where]) for where, d in dirs]
+
+
+def moved_folders(spec: dict) -> str | None:
+    """The folders a job works in whose real path is not the one apply recorded (a link swapped since, the security
+    review of 2026-11-16, finding 5), in one sentence; None when all are as recorded, or none is recorded (an older
+    vigil)."""
+    moved = [f"{d} is now {now}, not {real}" for d, real in (spec.get("real_dirs") or {}).items()
+             if (now := os.path.realpath(d)) != real]
+    if not moved:
+        return None
+    return f"the folder it works in moved since apply ({'; '.join(moved)}): runs are refused; `vigil apply` in {spec['root']} checks it again"
 
 
 def _added(d: str) -> str:
@@ -573,19 +611,19 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
 # program, or a plain interpreter with a script
 _SHELL_OPERATORS = (";", "|", "&", "<", ">", "`", "$(", "\n")
 _INTERPRETERS = {"sh", "bash", "zsh", "dash", "python", "python3", "node", "ruby", "perl", "osascript"}
-_SYSTEM_BIN = ("/bin/", "/usr/bin/", "/sbin/", "/usr/sbin/")
-_INLINE = ("-c", "-e", "-m", "-r", "--eval", "--require", "--command")  # code or a module given inline
 _PASS_ON = {"env", "xargs", "nohup", "exec", "command", "sudo", "nice", "time", "caffeinate"}  # run the next word
+_MACH_O = (b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf", b"\xfe\xed\xfa\xce")
 
 
 def hook_files(command: str, folder: Path) -> list[Path] | None:
     """The files a hook command runs or names, resolved the way Claude Code runs it (in the folder, with
-    `$CLAUDE_PROJECT_DIR` the folder), inside or outside the folder: the program when it is a path, and every argument
-    that is a path or a file in the folder (an interpreter's script). [] for a system program with plain arguments.
-    None when vigil cannot follow it: a shell operator, a variable other than `$CLAUDE_PROJECT_DIR` and `$HOME`, a
-    URL, an assignment in front, inline code or a module (`-c`, `-e`, `-m`), an interpreter without a script, or a program found on PATH outside the system's folders."""
+    `$CLAUDE_PROJECT_DIR` the folder), inside or outside the folder. Followed are two forms only: a script given by its
+    path, and an interpreter followed by a plain script path (each with the paths among the script's arguments).
+    Everything else is None, a command vigil cannot follow, held for the person's yes (the owner's verdict on the
+    security review of 2026-11-16, finding 4): a shell operator, a variable other than `$CLAUDE_PROJECT_DIR` and
+    `$HOME`, a URL, an assignment in front, an interpreter followed by a flag (`-c`, `-m`, `-fscript`, …) or by
+    nothing, and any other program (make, awk, git, a binary given by its path): what it reads vigil cannot know."""
     import shlex
-    import shutil
 
     if any(op in command for op in _SHELL_OPERATORS):
         return None
@@ -607,18 +645,27 @@ def hook_files(command: str, folder: Path) -> list[Path] | None:
         words[i] = w
     prog, args = words[0], words[1:]
     name = os.path.basename(prog)
-    interp = name in _INTERPRETERS
-    if "=" in prog or name in _PASS_ON or (interp and any(a in _INLINE for a in args)):
+    if "=" in prog or name in _PASS_ON:
         return None
-    named = []
-    if "/" in prog:
-        named.append(prog)
-    elif not interp and not (shutil.which(prog) or "").startswith(_SYSTEM_BIN):
+    if name in _INTERPRETERS:
+        if not args or args[0].startswith("-"):
+            return None
+        named, rest = ([prog] if "/" in prog else []) + [args[0]], args[1:]
+    elif "/" in prog and not _is_binary(Path(folder, prog)):
+        named, rest = [prog], args
+    else:
         return None
-    files = [a for a in args if not a.startswith("-") and ("/" in a or (folder / a).is_file())]
-    if interp and not files:  # an interpreter that reads its program from stdin or a module path: nothing to hash
-        return None
+    files = [a for a in rest if not a.startswith("-") and ("/" in a or (folder / a).is_file())]
     return [Path(os.path.normpath(os.path.join(folder, a))) for a in named + files]
+
+
+def _is_binary(p: Path) -> bool:
+    """A compiled program (Mach-O), not a script whose bytes are its code."""
+    try:
+        with open(p, "rb") as f:
+            return f.read(4) in _MACH_O
+    except OSError:
+        return False
 
 
 def _hook_key(p: Path, folder: Path) -> str:

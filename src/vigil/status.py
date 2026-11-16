@@ -195,11 +195,10 @@ def _brief_changed(spec: dict) -> bool | None:
 
 
 def _drift(spec: dict) -> str | None:
-    if spec.get("kind") != "agent":
-        return None
     from vigil.agent import drift_note
+    from vigil.jobfile import moved_folders
 
-    return drift_note(spec)
+    return moved_folders(spec) or (drift_note(spec) if spec.get("kind") == "agent" else None)
 
 
 def _session_words(agent_state: str | None) -> str | None:

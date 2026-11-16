@@ -299,8 +299,14 @@ def drift_verdict(spec: dict) -> dict | None:
 def drift_note(spec: dict) -> str | None:
     """One sentence for a person: a job whose folder drifted since apply and whose next run is refused, or an
     unattended one that goes ahead (saying what it leaves out and what runs unapproved), with the command that approves
-    it. None for an attended job whose drift holds nothing: its run reads the files as they are, and its log says so."""
+    it. A job whose folders an older vigil recorded (before 0.7.9: not compared, so its runs go on) says so, since
+    only the person's `vigil apply` records them (the security review of 2026-11-16, finding 3). None for an attended
+    job whose drift holds nothing: its run reads the files as they are, and its log says so."""
+    from vigil.jobfile import session_folders
+
     v = drift_verdict(spec)
+    if not (v and v["refused"]) and spec.get("kind") == "agent" and any(r is None for _w, _f, r in session_folders(spec)):
+        return f"recorded by an older vigil: run `vigil apply` in {spec['root']}"
     if not v or not (v["refused"] or v["unattended"]):
         return None
     if v["refused"]:
