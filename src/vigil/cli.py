@@ -451,7 +451,7 @@ def cmd_sync(args) -> int:
         for line in sync.lines(report, sync.connected()):
             print(line)
         # a folder that waits for consent is the person's to decide, not a failed pass: status shows the tick held
-        return 0 if all(f["state"] in ("applied", "unchanged", "uncommitted", "held", "new") for f in report["folders"]) else 1
+        return 0 if all(f["state"] in ("applied", "unchanged", "uncommitted", "held", "new", "no longer consented") for f in report["folders"]) else 1
     for line in sync.lines(sync.last_report(), sync.connected()):
         print(line)
     return 0

@@ -126,7 +126,7 @@ def run_once() -> dict:
         for c in plan.changes:
             if c.action in ("add", "update", "settings"):
                 spec = state.read_spec(c.project, c.job)
-                if spec:
+                if spec and not spec.get("builtin"):  # vigil's own jobs come with every plan, from no folder
                     state.write_spec(dict(spec, applied_by="sync"))
         entry["done"] = [line.strip() for line in done]
         entry["state"] = "applied" if done else "unchanged"
@@ -148,7 +148,7 @@ def run_once() -> dict:
             folders.append({"root": str(d), "state": "new", "done": [],
                             "detail": f"{n} job{'s' if n != 1 else ''}, not consented; `vigil trust {_short(str(d))}` loads them"})
     for spec in state.installed_specs():
-        if spec.get("applied_by") in ("sync", "trust") and spec.get("root") and str(Path(spec["root"]).resolve()) not in consented:
+        if spec.get("applied_by") in ("sync", "trust") and not spec.get("builtin") and spec.get("root") and str(Path(spec["root"]).resolve()) not in consented:
             folders.append({"root": spec["root"], "state": "no longer consented", "done": [],
                             "detail": f"{spec['project']}/{spec['job']} was applied by the tick and the folder left "
                                       "trusted_roots; it stays installed until vigil apply or a job-file change by hand"})

@@ -199,7 +199,7 @@ def apply_now(folder: Path, applied_by: str, by_hand: bool = True) -> list[str]:
     for c in plan.changes:
         if c.action in ("add", "update", "settings"):
             spec = state.read_spec(c.project, c.job)
-            if spec:
+            if spec and not spec.get("builtin"):  # vigil's own jobs come with every plan, from no folder
                 state.write_spec(dict(spec, applied_by=applied_by))
     if not done:
         return [f"{project.name}: nothing to apply, every job is installed as the file says"]

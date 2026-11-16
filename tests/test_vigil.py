@@ -2094,6 +2094,13 @@ class SyncTests(unittest.TestCase):
         self.assertEqual([(f["root"], f["state"]) for f in rep["folders"]], [(str(self.proj), "no longer consented")])
         self.assertIsNotNone(state.read_spec("demo", "tick"))
         self.assertEqual(sync.attention(rep)[0]["detail"][:21], "no longer consented: ")
+        # vigil's own builtin jobs come with every plan and from no folder: never "no longer consented"
+        spec = dict(state.read_spec("demo", "tick"), project="this-mac", job="feedx", builtin=True,
+                    applied_by="sync", root=str(state.state_root()))
+        state.write_spec(spec)
+        rep = sync.run_once()
+        self.assertEqual([f["root"] for f in rep["folders"]], [str(self.proj)])
+        state.remove_spec("this-mac", "feedx")
         self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
         # a job file in a subfolder of its repository: committed means committed there (the owner's folders, 2026-11-07)
         sub = self.proj / "tools" / "sub"
