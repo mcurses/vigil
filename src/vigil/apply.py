@@ -67,11 +67,8 @@ def changed_fields(old_spec: dict | None, spec: dict) -> str:
             continue
         oa, na = old.get("agent") or {}, spec.get("agent") or {}
         for sub in sorted(set(oa) | set(na)):
-            if oa.get(sub) == na.get(sub) or sub in ("brief_sha", "brief_lines"):
-                continue  # the brief's sha and length show with the brief itself
-            if sub == "files_hash":
-                parts.append("agent: records the folder's Claude files by the current hashing (.claude/, CLAUDE.md)")
-                continue
+            if oa.get(sub) == na.get(sub) or sub in ("brief_sha", "brief_lines", "files_hash"):
+                continue  # the brief's sha and length show with the brief itself; files_hash marked 0.7.9's recordings
             parts.append(f"agent {sub}: {_agent_field(oa, sub)} -> {_agent_field(na, sub)}")
         if (oa.get("brief") == na.get("brief") and oa.get("brief") and oa.get("brief_sha") != na.get("brief_sha")):
             parts.append(f"agent brief: {_agent_field(oa, 'brief')} -> {_agent_field(na, 'brief')}")
@@ -81,7 +78,7 @@ def changed_fields(old_spec: dict | None, spec: dict) -> str:
 def _agent_field(a: dict, sub: str) -> str:
     """One field of the agent table in words: the brief with the sha and length recorded."""
     v = a.get(sub)
-    if v in (None, "", False):
+    if v in (None, "", False, {"tree": None}):  # {"tree": None}: a folder without Claude files
         return "-"
     if sub == "brief":
         if a.get("brief_sha"):
@@ -91,32 +88,22 @@ def _agent_field(a: dict, sub: str) -> str:
         return "also works in " + ", ".join(v)
     if sub == "dir_settings":
         return "; ".join(f"in the added folder {d}: " + (_agent_field({"folder_settings": fs}, "folder_settings")
-                                                          if fs else "no Claude files") for d, fs in v.items())
+                                                          if fs not in (None, {}, {"tree": None}) else "no Claude files") for d, fs in v.items())
     if sub == "folder_settings":
-        parts = []
-        if "sha" in v:
-            parts.append(_settings_words("the folder's own Claude settings", v))
+        if "tree" not in v:
+            return "recorded by an older vigil"
+        n, carry = len(v.get("each") or {}), v.get("carry") or {}
+        parts = [f"the folder's Claude files (.claude/, CLAUDE.md, .mcp.json): {n} file{'s' if n != 1 else ''} (sha "
+                 f"{v['tree'] or '-'})" + (f", {len(carry)} carrying a command: " + "; ".join(f"{k} {w}" for k, w in
+                                                                                         list(carry.items())[:4]) if carry else "")]
+        if v.get("hook_files"):
+            k = len(v["hook_files"])
+            parts.append(f"the hooks run {k} file{'s' if k != 1 else ''} outside them: "
+                         + ", ".join(f"{f} (sha {sha})" for f, sha in list(v["hook_files"].items())[:4])
+                         + (f" and {k - 4} more" if k > 4 else ""))
         if v.get("local"):
-            parts.append(_settings_words("the folder's local Claude settings", v["local"]))
-        if v.get("files"):
-            f = v["files"]
-            if "carry" in f:
-                c = len(f["carry"])
-                parts.append(f"the folder's other Claude files (.claude/, CLAUDE.md): {f['n']} file{'s' if f['n'] != 1 else ''}, "
-                             f"{c} carrying a command (sha {f['sha']})")
-            else:  # recorded by an older vigil
-                parts.append(f"the folder's Claude skills, agents and commands: {f['n']} file{'s' if f['n'] != 1 else ''}, "
-                             f"{f['hooks']} hook{'s' if f['hooks'] != 1 else ''} or shell line{'s' if f['hooks'] != 1 else ''} (sha {f['sha']})")
-        for where, d in (("the folder's Claude settings", v), ("the folder's local Claude settings", v.get("local") or {})):
-            if d.get("hook_files"):
-                k = len(d["hook_files"])
-                parts.append(f"the hooks in {where} run {k} file{'s' if k != 1 else ''} (sha {d['hook_sha']}): "
-                             + ", ".join(list(d["hook_files"])[:4]) + (f" and {k - 4} more" if k > 4 else ""))
-            if d.get("unresolved"):
-                parts.append(f"a hook in {where} runs what vigil cannot follow to a file, which no recorded sha covers: "
-                             + "; ".join(d["unresolved"][:3]))
-        if v.get("mcp_sha"):
-            parts.append(f"the folder's .mcp.json starts {v['mcp']} MCP server{'s' if v.get('mcp') != 1 else ''} (sha {v['mcp_sha']})")
+            hold = v["local"].get("hold") or []
+            parts.append(f"the folder's local Claude settings (sha {v['local']['sha']})" + (": " + "; ".join(hold) if hold else ""))
         return "; ".join(parts)
     return str(v)
 
@@ -178,12 +165,15 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
                                         f"builtin, retired: the feed now lives under {BUILTIN_PROJECT}"))
                 continue
             try:
+                # one installed without --every follows the default (fleet-feed's moved from 1m to 5m in 0.7.8); one
+                # set by hand, or recorded before the mark (0.7.11), which cannot be told apart, keeps its interval
+                every = None if spec.get("default_every") else spec["schedule"]["every_s"]
                 if spec["job"] == "sync":
                     from vigil.sync import tick_job
 
-                    job = tick_job(spec["schedule"]["every_s"])
+                    job = tick_job(every)
                 else:
-                    job = feed_job(spec["board"], spec["schedule"]["every_s"], kind_of_job(spec["job"]) or "board")
+                    job = feed_job(spec["board"], every, kind_of_job(spec["job"]) or "board")
                 if spec["project"] != job.project:  # an old feed is checked as itself; a connect moves it
                     job = dataclasses.replace(job, project=spec["project"], root=spec["root"], cwd=spec["cwd"])
             except (KeyError, TypeError):
@@ -278,15 +268,6 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     return c
 
 
-def _settings_words(what: str, v: dict) -> str:
-    if v.get("unreadable"):
-        return f"{what} cannot be read (not valid JSON, or hooks of unknown shape; sha {v['sha']})"
-    n, m = v.get("allow", 0), v.get("hooks", 0)
-    mode = f", defaultMode {v['default_mode']}" if v.get("default_mode") else ""
-    also = f" and set {', '.join(v['also'])}" if v.get("also") else ""
-    return f"{what} add {n} allow rule{'s' if n != 1 else ''} and {m} hook{'s' if m != 1 else ''}{mode}{also} (sha {v['sha']})"
-
-
 def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
     """What the tick does not load on a commit alone (the security critic's findings 1 and 2, 2026-11-08): a job that
     turns protected (it would run on the Full Disk Access interpreter), and a folder's Claude files that run commands
@@ -309,7 +290,7 @@ def _held_from_the_tick(spec: dict, old_spec: dict | None) -> str | None:
     reasons = [where + r for where, fs in recorded_folders(spec.get("agent")).items()
                for r in changed_holds(old.get(where), fs, known=old.get(where) is not None)]
     if reasons:
-        return ("its folder's Claude files " + "; ".join(reasons) + ": the tick does not load that on a commit; "
+        return ("its folder's Claude files carry commands (" + "; ".join(reasons) + "): the tick does not load that on a commit; "
                 "`vigil apply` on a terminal does")
     return None
 
@@ -447,12 +428,12 @@ def describe(spec: dict, key: str) -> str:
         out.append(f"permission {perm}{tag}" if perm else "permission from the profile's default")
         if a.get("brief"):
             out.append(_agent_field(a, "brief"))
-        if a.get("folder_settings"):
+        if a.get("folder_settings") not in (None, {"tree": None}):
             out.append(_agent_field(a, "folder_settings"))
         if a.get("add_dirs"):
             out.append(_agent_field(a, "add_dirs"))
             for d, fs in (a.get("dir_settings") or {}).items():
-                if fs:
+                if fs not in (None, {}, {"tree": None}):
                     out.append(f"in the added folder {d}: " + _agent_field({"folder_settings": fs}, "folder_settings"))
         for k in ("model", "role"):
             if a.get(k):

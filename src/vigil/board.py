@@ -98,28 +98,31 @@ def definition_path(kind: str = "board") -> Path:
     return state.job_dir(PROJECT, KINDS[kind]["job"]) / "board.json"
 
 
-def feed_job(board_id: str, every_s: int, kind: str = "board") -> Job:
+def feed_job(board_id: str, every_s: int | None, kind: str = "board") -> Job:
     """The feed as a Job, so its spec comes from the one builder every job uses and apply can check it like any
-    other (launcher, plist, settings); builtin says it has no job file and is not removed when none lists it."""
-    root = str(state.state_root())
+    other (launcher, plist, settings); builtin says it has no job file and is not removed when none lists it. Without
+    `every_s` it runs at the default and is marked so, and an upgrade moves it with the default."""
+    root, default = str(state.state_root()), every_s is None
+    every_s = every_s or KINDS[kind]["every_s"]
     return Job(
         project=PROJECT, name=KINDS[kind]["job"], kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
         host=[this_host()], owner="vigil", why=f"feeds {KINDS[kind]['what']} {board_id} in vinea", root=root,
         # -P: the working directory (the state root) is not on the import path, so nothing planted there runs
         run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], cwd=root,
         timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
-        builtin=True, board=board_id,
+        builtin=True, board=board_id, default_every=default,
     )
 
 
-def feed_spec(board_id: str, every_s: int, kind: str = "board") -> dict:
+def feed_spec(board_id: str, every_s: int | None, kind: str = "board") -> dict:
     return feed_job(board_id, every_s, kind).to_spec()
 
 
 def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None, kind: str = "board") -> list[str]:
     from vigil import apply as applymod
 
-    every_s = every_s or KINDS[kind]["every_s"]
+    spec = feed_spec(board_id, every_s, kind)
+    every_s = spec["schedule"]["every_s"]
     vinea_bin()
     d = render_definition(board_id, every_s, ask_to, kind)
     path = definition_path(kind)
@@ -128,7 +131,6 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
         f.write(json.dumps(d, indent=2) + "\n")
     out = _vinea(["apply", str(path)])
     lines = [l for l in out.strip().splitlines() if l]
-    spec = feed_spec(board_id, every_s, kind)
     old = state.read_spec(OLD_PROJECT, KINDS[kind]["job"])
     if old and old.get("builtin"):  # the feed from before 0.6.0, under the project name vigil: retired here
         _remove(old)

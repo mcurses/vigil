@@ -30,14 +30,15 @@ FILE = Path("vigil") / "jobs.toml"
 STATES = ("applied", "unchanged", "conflict", "uncommitted", "unloadable", "new", "no longer consented")
 
 
-def tick_job(every_s: int = EVERY_S) -> Job:
-    """The tick as a Job, built like the feeds: builtin, no job file, checked by every apply, never removed by one."""
-    root = str(state.state_root())
+def tick_job(every_s: int | None = None) -> Job:
+    """The tick as a Job, built like the feeds: builtin, no job file, checked by every apply, never removed by one;
+    without `every_s` at the default, marked so (see board.feed_job)."""
+    root, default, every_s = str(state.state_root()), every_s is None, every_s or EVERY_S
     return Job(
         project=PROJECT, name=JOB, kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
         host=[this_host()], owner="vigil", why="applies committed job files in trusted_roots by itself", root=root,
         run=[sys.executable, "-P", "-m", "vigil", "sync", "run"], cwd=root,
-        timeout=120, grace=60, run_at_load=True, restart_delay=10, builtin=True,
+        timeout=120, grace=60, run_at_load=True, restart_delay=10, builtin=True, default_every=default,
     )
 
 
@@ -48,13 +49,13 @@ def connected() -> dict | None:
 def on(every_s: int | None = None) -> list[str]:
     from vigil import apply as applymod
 
-    every_s = every_s or EVERY_S
     here = connected()
     if here and not here.get("builtin"):
         raise RuntimeError(f"{PROJECT}/{JOB} is installed from {here.get('root')} and is not vigil's tick; remove it first")
     roots = _roots()
-    applymod.install(tick_job(every_s).to_spec())
-    return [f"installed {PROJECT}/{JOB}: every {format_duration(every_s)}, applies committed job files in "
+    spec = tick_job(every_s).to_spec()
+    applymod.install(spec)
+    return [f"installed {PROJECT}/{JOB}: every {format_duration(spec['schedule']['every_s'])}, applies committed job files in "
             f"{len(roots)} consented folder{'s' if len(roots) != 1 else ''} (trusted_roots in {config.path()})"]
 
 
@@ -111,8 +112,8 @@ def run_once() -> dict:
                 if j.kind != "agent":
                     continue
                 for here in dict.fromkeys([Path(j.cwd or j.root), Path(j.root)]):  # and the folder added with --add-dir
-                    for f in [here / ".claude" / "settings.json", here / ".mcp.json", *claude_files(here)]:
-                        if f.exists() and f not in paths and f.name not in UNTRACKED_CLAUDE_FILES:
+                    for f in claude_files(here):
+                        if f not in paths and f.name not in UNTRACKED_CLAUDE_FILES:
                             paths.append(f)
             dirty = _uncommitted(root, paths)
             if dirty:

@@ -125,7 +125,7 @@ STATE_LEGEND = {
     "late": "no run finished within the interval (or since the calendar time) plus the run's timeout",
     "stopped": "the last run was stopped with vigil stop",
     "skipped": "the last run found nothing to do (its precheck said so)",
-    "held": "due, but the profile's usage was over the job's limit, it turns late when the interval passes; or the "
+    "held": "due, but the profile's usage was over the job's limit (late only if launchd stops firing it); or the "
             "sync tick, which found a folder whose job file waits for your consent (vigil sync)",
     "waiting": "installed, hasn't run yet, not overdue",
     "done": "a one-off that has had its run",

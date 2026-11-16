@@ -72,6 +72,7 @@ class Job:
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
+    default_every: bool = False  # a builtin installed without --every: its interval follows vigil's default on upgrade
 
     @property
     def label(self) -> str:
@@ -93,7 +94,7 @@ class Job:
         security critic, 2026-11-15, finding 1)."""
         if self.kind != "agent" or not self.cwd or self.cwd == self.root:
             return self.agent
-        return dict(self.agent, add_dirs=[self.root], dir_settings={self.root: folder_settings(Path(self.root)) or {}})
+        return dict(self.agent, add_dirs=[self.root], dir_settings={self.root: folder_settings(Path(self.root)) or {"tree": None}})
 
     def to_spec(self) -> dict:
         """What the run wrapper needs, stored in the state directory at apply time."""
@@ -119,6 +120,7 @@ class Job:
             "precheck": self.precheck,
             "protected": self.protected,
             **({"builtin": True, "board": self.board} if self.builtin else {}),
+            **({"default_every": True} if self.builtin and self.default_every else {}),
         }
 
 
@@ -359,38 +361,40 @@ def _parse_run(value, root: Path, cwd: str | None) -> list[str]:
 
 
 def folder_settings(folder: Path) -> dict | None:
-    """What the folder's own committed Claude Code files add to a session there: `.claude/settings.json` applies once
-    the folder is trusted (allow rules widen what the job's permission mode lets through; a hook is a command Claude
-    Code runs without a prompt in any mode; the `also` keys change the session's environment), and `.mcp.json` names
-    servers started at session start. vigil reads and reports them: the counts and each file's sha, so the apply line
-    shows them and a change shows as a settings change. For consent they count as unattended (`settings_hold`): a hook,
-    an `also` key or an MCP server makes an attended mode "run commands as you", so the trust question names them,
-    `--yes` refuses them and the tick holds a change in them (the security critic's finding 2, 2026-11-08, the fourth
-    report of it; the owner's verdict: close it). None when neither file exists."""
-    import hashlib
-    import json
+    """What apply records of the Claude files a session in this folder loads (the owner's verdict on the leanness
+    critic's finding 1, 2026-11-16: one byte hash decides drift). `tree`: one sha over every file of the tree
+    (`claude_files`: everything under `.claude/` but the local settings, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`),
+    with `each`, the per-file shas, so a run can tell which changed; `carry`: the files that carry a command by the
+    strict rule (`carries_command`), the consent reasons; `hook_files`: the files the hooks run outside the tree, each
+    with its sha (the security critic, 2026-11-15, finding 3); `local`: `.claude/settings.local.json` apart, untracked,
+    with its own sha and rule (`hold`). Nothing else is parsed. None when the folder has none of them."""
+    files = claude_files(folder)
+    each = {str(q.relative_to(folder)): _sha(_file_bytes(q)) for q in files}
+    carry = {}
+    for q in files:
+        rel = str(q.relative_to(folder))
+        why = carries_command(q, claude_file_kind(rel))
+        if why:
+            carry[rel] = why
+    out: dict = {"tree": _sha(repr(sorted(each.items())).encode()) if each else None, "each": each, "carry": carry}
+    run = _settings(folder / ".claude" / "settings.json")[1]
+    local_path = folder / ".claude" / "settings.local.json"
+    if local_path.exists() or local_path.is_symlink():
+        hold, local_run = _settings(local_path, local=True)
+        out["local"] = {"sha": _sha(_file_bytes(local_path)), "hold": hold}
+        run += local_run
+    outside = {_hook_key(f, folder): _sha(_file_bytes(f)) for f in run}
+    for key in list(outside):
+        if key in each:  # in the tree: its sha is there, and the hook makes it carry one
+            carry.setdefault(key, "is run by a hook in the folder's Claude settings")
+            del outside[key]
+    if outside:
+        out["hook_files"] = dict(sorted(outside.items()))
+    return out if each or len(out) > 3 else None
 
-    out: dict = _read_settings(folder / ".claude" / "settings.json") or {}
-    local = _read_settings(folder / ".claude" / "settings.local.json")
-    if local:
-        out["local"] = local  # untracked, so the commit gate cannot see it: what runs a command in it holds
-    files = _read_claude_files(folder)
-    if files:
-        out["files"] = files
-    mcp = folder / ".mcp.json"
-    try:
-        mdata = mcp.read_bytes()
-    except OSError:
-        mdata = None
-    if mdata is not None:
-        out["mcp_sha"] = hashlib.sha256(mdata).hexdigest()[:12]
-        try:
-            servers = json.loads(mdata).get("mcpServers") or {}
-            out["mcp"] = len(servers) if isinstance(servers, dict) else 0
-        except (ValueError, AttributeError, TypeError):
-            out["mcp"] = 0
-            out["unreadable"] = True
-    return out or None
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()[:12]
 
 
 # the settings keys known to change nothing about what a session runs: every other key holds for consent and is named,
@@ -405,19 +409,19 @@ _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "them
 
 
 # what Claude Code writes under .claude/ itself while it works (a worktree is a whole checkout; the lock changes with
-# every scheduled task), the two settings files (read apart, each its own part), and Finder's .DS_Store: not hashed
-_NOT_CLAUDE_FILES = {".claude/settings.json", ".claude/settings.local.json", ".claude/worktrees",
-                     ".claude/scheduled_tasks.lock"}
-UNTRACKED_CLAUDE_FILES = ("CLAUDE.local.md",)  # hashed, but untracked by design: the tick's commit gate leaves it out
+# every scheduled task), the local settings (untracked, its own rule), and Finder's .DS_Store: not in the tree
+_NOT_CLAUDE_FILES = {".claude/settings.local.json", ".claude/worktrees", ".claude/scheduled_tasks.lock"}
+UNTRACKED_CLAUDE_FILES = ("CLAUDE.local.md",)  # in the tree, but untracked by design: the tick's commit gate leaves it out
 
 
 def claude_files(folder: Path) -> list[Path]:
-    """The folder's Claude files besides the two settings files, in one walk: every file under `.claude/` (skills
-    with their scripts, agents, commands, rules, hook scripts, anything a session there may read or run; the security
-    critic, 2026-11-14, findings 1 and 2), and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like
-    the brief. Left out: what Claude Code writes there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`.
-    A symlinked directory counts as the link itself. Sorted, so their sha is stable."""
-    out = [folder / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES) if (folder / n).is_file() or (folder / n).is_symlink()]
+    """The tree of the folder's Claude files, in one walk: every file under `.claude/` (the project settings, skills
+    with their scripts, agents, commands, rules, hook scripts, anything a session there may read or run), `.mcp.json`,
+    and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like the brief. Left out: the local settings
+    (their own rule), what Claude Code writes there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`. A
+    symlinked directory counts as the link itself. Sorted, so the tree's sha is stable."""
+    out = [folder / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES, ".mcp.json")
+           if (folder / n).is_file() or (folder / n).is_symlink()]
     for dirpath, dirnames, filenames in os.walk(folder / ".claude"):
         here = Path(dirpath)
         rel = str(here.relative_to(folder))
@@ -427,13 +431,8 @@ def claude_files(folder: Path) -> list[Path]:
     return sorted(out)
 
 
-# 3: every file under .claude/ and CLAUDE.md (0.7.9); 2: every file of a skill's folder, agents and commands (0.7.8);
-# 1 (unmarked, before 0.7.8): SKILL.md, agents and commands. A record of an older hashing is compared by it.
-FILES_HASH = 3
-
-
 def _file_bytes(p: Path) -> bytes:
-    """What the files sha takes of one file: a symlink by its target as well, so a link moved elsewhere is a change."""
+    """What the sha takes of one file: a symlink by its target as well, so a link moved elsewhere is a change."""
     try:
         link = b"symlink:" + os.readlink(p).encode() + b"\0" if p.is_symlink() else b""
     except OSError:
@@ -442,42 +441,6 @@ def _file_bytes(p: Path) -> bytes:
         return link + (p.read_bytes() if p.is_file() else b"")
     except OSError:
         return link + b"?"
-
-
-def _files_sha(folder: Path, files: list[Path], read) -> str | None:
-    if not files:
-        return None
-    h = hashlib.sha256()
-    for p in files:
-        h.update(str(p.relative_to(folder)).encode() + b"\0" + read(p) + b"\0")
-    return h.hexdigest()[:12]
-
-
-def _legacy_files_shas(folder: Path) -> dict:
-    """The files sha as the older hashings took it, so an install recorded then is compared with what it recorded and
-    does not drift merely because the hashing changed."""
-    def plain(p: Path) -> bytes:
-        try:
-            return p.read_bytes()
-        except OSError:
-            return b"?"
-
-    base = folder / ".claude"
-    v1 = sorted(p for pattern in ("agents/**/*.md", "skills/*/SKILL.md", "commands/**/*.md")
-                for p in base.glob(pattern) if p.is_file())
-    v2 = [p for pattern in ("agents/**/*.md", "commands/**/*.md") for p in base.glob(pattern) if p.is_file()]
-    try:
-        tops = [d for d in (base / "skills").iterdir() if d.is_dir()]
-    except OSError:
-        tops = []
-    for top in tops:
-        for dirpath, dirnames, filenames in os.walk(top):
-            here = Path(dirpath)
-            v2 += [here / n for n in dirnames if (here / n).is_symlink()]
-            v2 += [here / n for n in filenames if n != ".DS_Store"]
-    # no file under a hashing: no sha, as that vigil recorded no files part then
-    return {"sha_v1": _files_sha(folder, v1, plain) if v1 else None,
-            "sha_v2": _files_sha(folder, sorted(v2), _file_bytes) if v2 else None}
 
 
 def session_folders(spec: dict) -> list[tuple[str, Path, dict | None]]:
@@ -497,26 +460,41 @@ def _added(d: str) -> str:
 def recorded_folders(agent: dict | None) -> dict[str, dict | None]:
     """{where: recorded} of a spec's agent table (see session_folders), also for the tick's old spec against its new."""
     a = agent or {}
-    out: dict[str, dict | None] = {"": recorded_folder_settings(a)}
+    marked = a.get("files_hash") == 3
+    out = {"": _recorded(a.get("folder_settings") or {}, marked)}
     for d in a.get("add_dirs") or []:
         rec = (a.get("dir_settings") or {}).get(d)
-        out[_added(d)] = None if rec is None else recorded_folder_settings({"folder_settings": rec, "files_hash": FILES_HASH})
+        out[_added(d)] = None if rec is None else _recorded(rec, True)
     return out
 
 
-def recorded_folder_settings(agent: dict | None) -> dict:
-    """What apply recorded of the folder, for a comparison. Apply marks its recordings (`files_hash`); one without
-    the mark and without a files part is an older vigil's that saw no file its hashing took, so it compares with that
-    hashing (still none: no drift, though CLAUDE.md or a rule exists), and a re-apply records the current one."""
-    a = agent or {}
-    fs = dict(a.get("folder_settings") or {})
-    if not fs.get("files") and a.get("files_hash") != FILES_HASH:
-        fs["files"] = {"hash": 2, "sha": None}
-    return fs
+def _recorded(fs: dict, marked: bool) -> dict | None:
+    """A recording to compare with; None when there is none to compare with (a re-apply records one). One migration
+    stays, for 0.7.9 and 0.7.10 recordings (`files_hash` 3): they hold the same per-file shas, so they are read as a
+    tree, and an install of theirs is compared, not taken as it is now, when the tick re-records it. Older
+    recordings, and those whose hooks were not followed to files, are not compared."""
+    if "tree" in fs:
+        return fs
+    if not marked or any(d.get("hooks") and "hook_sha" not in d for d in (fs, fs.get("local") or {})):
+        return None
+    each = dict((fs.get("files") or {}).get("each") or {})
+    for rel, sha in ((".claude/settings.json", fs.get("sha")), (".mcp.json", fs.get("mcp_sha"))):
+        if sha:
+            each[rel] = sha
+    outside = {k: v for d in (fs, fs.get("local") or {}) for k, v in (d.get("hook_files") or {}).items() if k not in each}
+    out = {"tree": _sha(repr(sorted(each.items())).encode()) if each else None, "each": each, "carry": {}}
+    if fs.get("local"):
+        out["local"] = {"sha": fs["local"].get("sha"), "hold": []}
+    if outside:
+        out["hook_files"] = outside
+    return out
 
 
 def claude_file_kind(rel: str) -> str:
-    """skill, command, agent, or other (CLAUDE.md, a rule, a hook script, anything else), from the path in the folder."""
+    """skill, command, agent, settings (.claude/settings.json), mcp (.mcp.json), or other (CLAUDE.md, a rule, a hook
+    script, anything else), from the path in the folder."""
+    if rel in (".claude/settings.json", ".mcp.json"):
+        return "settings" if rel.endswith("settings.json") else "mcp"
     parts = Path(rel).parts
     if len(parts) >= 3 and parts[0] == ".claude":
         if parts[1] == "skills" and len(parts) >= 4:
@@ -524,33 +502,6 @@ def claude_file_kind(rel: str) -> str:
         if parts[1] in ("commands", "agents") and rel.endswith(".md"):
             return parts[1][:-1]
     return "other"
-
-
-def _read_claude_files(folder: Path) -> dict | None:
-    """Their count, the ones that carry a command (`carry`, by the strict rule, for consent), one sha over all of them
-    and one per file (`each`, so a run can tell which changed), and the shas of the older hashings; None when there
-    are none."""
-    files = claude_files(folder)
-    if not files:
-        return None
-    each, carry = {}, []
-    for p in files:
-        rel = str(p.relative_to(folder))
-        each[rel] = hashlib.sha256(_file_bytes(p)).hexdigest()[:12]
-        why = carries_command(p, claude_file_kind(rel))
-        if why:
-            carry.append(f"{rel} {why}")
-    return {"n": len(files), "carry": carry, "sha": _files_sha(folder, files, _file_bytes), "hash": FILES_HASH,
-            "each": each, **_legacy_files_shas(folder)}
-
-
-def files_shas(recorded: dict | None, now: dict | None) -> tuple[str | None, str | None, bool]:
-    """The recorded files sha and the one to compare it with now, and whether the record is of an older hashing:
-    then the comparison is by that hashing, so nothing drifts merely because the hashing changed."""
-    rf, nf = (recorded or {}).get("files") or {}, (now or {}).get("files") or {}
-    if rf and rf.get("hash") != FILES_HASH:
-        return rf.get("sha"), nf.get(f"sha_v{rf.get('hash') or 1}"), True
-    return rf.get("sha"), nf.get("sha"), False
 
 
 # the frontmatter keys that hold no command (the owner's verdict, 2026-11-14): name, description and argument-hint
@@ -565,19 +516,23 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
     (the owner's verdicts on the security critic's finding 1, 2026-11-14): in a skill, command or agent file, any
     frontmatter key outside the inert ones, or a shell line anywhere (`!` followed by a backtick, or the fenced form,
     three backticks followed by `!`). The frontmatter is the lines after a first line that is exactly `---`, up to the
-    next line that is exactly `---`; anything that cannot be read that way carries one too.
+    next line that is exactly `---`; anything that cannot be read that way carries one too. The project settings carry
+    one with a hook, a catch-all Bash allow or a key not known to be inert; `.mcp.json` with a server.
 
     `run`: for an unattended run that goes ahead with an unapproved change, only a skill or command Markdown file can
-    pass; an agent, a script or other file, CLAUDE.md, a rule or a symlink carry one. Without it (consent), only
-    skill, command and agent Markdown files are judged: the rest runs only through something that is (a hook in the
-    settings, a session asking for it)."""
+    pass; an agent, the settings, `.mcp.json`, a script or other file, CLAUDE.md, a rule or a symlink carry one.
+    Without it (consent), other files are not judged: they run only through something that is (a hook in the settings,
+    a session asking for it)."""
+    if kind in ("settings", "mcp") and not run:
+        reasons = _settings(path)[0] if kind == "settings" else _mcp(path)
+        return "; ".join(reasons) or None
     if run:
         if path.is_symlink():
             return "is a symlink"
         if kind == "agent":
             return "is an agent file, and a changed agent file never runs unapproved"
-        if kind == "other":
-            return "is not a skill or command (CLAUDE.md, a rule, a hook script or another file a session reads or runs)"
+        if kind in ("other", "settings", "mcp"):
+            return "is not a skill or command file"
         if path.suffix != ".md":
             return "is not a Markdown file (a script or file the skill may run)"
     elif kind == "other" or path.suffix != ".md":
@@ -674,63 +629,61 @@ def _hook_key(p: Path, folder: Path) -> str:
     return str(p)
 
 
-def _read_settings(path: Path) -> dict | None:
-    """One Claude Code settings file: its sha, the allow-rule and hook counts, defaultMode, and `also`, the keys that
-    are not known to be inert; `unreadable` when the JSON or the hooks' shape cannot be read (a hold, not a 0)."""
-    import hashlib
+def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
+    """A Claude Code settings file read for what runs a command: (the reasons it carries one, the files its hooks run).
+    The project file carries one with a hook, a catch-all Bash allow, `additionalDirectories` or any key not known to
+    be inert; the local file (the owner's verdict on the security critic's finding 4, 2026-11-14) with a hook,
+    `statusLine` or a catch-all allow, its narrower allow rules usable. Unreadable JSON or hooks of unknown shape carry
+    one too."""
     import json
 
     try:
-        data = path.read_bytes()
+        cfg = json.loads(path.read_bytes())
     except OSError:
-        return None
-    out: dict = {"sha": hashlib.sha256(data).hexdigest()[:12]}
+        return [], []
+    except ValueError:
+        return ["cannot be read (not valid JSON)"], []
+    if not isinstance(cfg, dict):
+        return ["cannot be read (not a JSON object)"], []
+    out, files, unresolved = [], [], []
     try:
-        cfg = json.loads(data)
-        if not isinstance(cfg, dict):
-            raise TypeError("not an object")
         perms = cfg.get("permissions") or {}
-        out["allow"] = len(perms.get("allow") or [])
+        hooks = [h for matchers in (cfg.get("hooks") or {}).values() for m in matchers
+                 for h in (m["hooks"] if isinstance(m["hooks"], list) else 0)]  # 0: not iterable, an unknown shape
+        if hooks:
+            out.append("has hooks, commands Claude Code runs without a prompt")
+        for h in hooks:
+            if isinstance(h, dict) and h.get("command"):
+                named = hook_files(str(h["command"]), path.parent.parent)
+                files += named or []
+                if named is None:
+                    unresolved.append(str(h["command"])[:120])
         if any(isinstance(r, str) and r.strip() in CATCH_ALL_BASH for r in perms.get("allow") or []):
-            out["bash_all"] = True  # recorded only when present, so a folder without one keeps its recorded settings
-        hooks = cfg.get("hooks") or {}
-        n, files, unresolved = 0, {}, []
-        folder = path.parent.parent
-        for event, matchers in hooks.items():
-            if not isinstance(matchers, list):
-                raise TypeError(f"hooks.{event} is not a list")
-            for m in matchers:
-                if not isinstance(m, dict) or not isinstance(m.get("hooks"), list):
-                    raise TypeError(f"hooks.{event} holds an entry of unknown shape")
-                n += len(m["hooks"])
-                for h in m["hooks"]:
-                    if not isinstance(h, dict) or not h.get("command"):
-                        continue
-                    named = hook_files(str(h["command"]), folder)
-                    if named is None:
-                        unresolved.append(str(h["command"])[:120])
-                    for f in named or []:
-                        files[_hook_key(f, folder)] = hashlib.sha256(_file_bytes(f)).hexdigest()[:12]
-        out["hooks"] = n
-        if n:
-            # the files the hooks run, inside or outside the folder (the security critic, 2026-11-15, finding 3): a
-            # change to one is a change to this part. Recorded whenever there is a hook, so a recording without the
-            # key is an older vigil's, which compares the settings file alone
-            out["hook_files"] = dict(sorted(files.items()))
-            out["hook_sha"] = (hashlib.sha256(json.dumps(out["hook_files"]).encode()).hexdigest()[:12]
-                               if files else None)
-        if unresolved:
-            out["unresolved"] = unresolved  # what no sha covers: one yes at a terminal apply, again when the file changes
-        if perms.get("defaultMode"):
-            out["default_mode"] = str(perms["defaultMode"])
-        also = sorted(k for k in cfg if k not in _INERT_SETTINGS)
-        if perms.get("additionalDirectories"):
+            out.append("allows every command without a prompt (a catch-all Bash allow is bypassPermissions for commands)")
+        also = ["statusLine"] if local and "statusLine" in cfg else [] if local else sorted(k for k in cfg if k not in _INERT_SETTINGS)
+        if perms.get("additionalDirectories") and not local:
             also.append("permissions.additionalDirectories")
-        if also:
-            out["also"] = also
-    except (ValueError, AttributeError, TypeError):
-        out["unreadable"] = True
-    return out
+    except (AttributeError, TypeError, KeyError):
+        return ["cannot be read (hooks of unknown shape)"], []
+    if also:
+        out.append(f"sets {', '.join(also)}")
+    if unresolved:
+        n = len(unresolved)
+        out.append(f"runs {n} hook command{'s' if n != 1 else ''} vigil cannot follow to a file, so no sha covers what "
+                   "it runs: " + "; ".join(unresolved[:3]) + (f"; and {n - 3} more" if n > 3 else ""))
+    return out, files
+
+
+def _mcp(path: Path) -> list[str]:
+    import json
+
+    try:
+        servers = json.loads(path.read_bytes()).get("mcpServers")
+    except OSError:
+        return []
+    except (ValueError, AttributeError):
+        return ["cannot be read (not a JSON object)"]
+    return ["names MCP servers, which start with every session"] if servers else []
 
 
 # the allow rules that let every shell command through: under an attended mode they are bypassPermissions for commands,
@@ -739,84 +692,46 @@ def _read_settings(path: Path) -> dict | None:
 # the list is the exact spellings, no pattern matching
 CATCH_ALL_BASH = ("Bash", "Bash(*)", "Bash(*:*)", "Bash(sh:*)", "Bash(bash:*)", "Bash(zsh:*)", "Bash(env:*)",
                   "Bash(xargs:*)")
-HOLD_PARTS = ("settings", "local", "mcp", "files")  # each with its own sha: a hold is on a part that gives a reason and changed
 
 
-def settings_hold(fs: dict | None, part: str | None = None) -> list[str]:
-    """Why a folder's Claude files make a job count as unattended for consent, in words; empty when they do not. With
-    `part`, the reasons of that file alone (the settings, the local settings, .mcp.json, or the other Claude files)."""
-    if not fs:
+def settings_hold(fs: dict | None) -> list[str]:
+    """Why a folder's Claude files make a job count as unattended for consent, in words; empty when they do not: each
+    file of the tree that carries a command, and the local settings' own rule."""
+    fs = fs or {}
+    return ([f"{rel} {why}" for rel, why in (fs.get("carry") or {}).items()]
+            + [f".claude/settings.local.json {why}" for why in (fs.get("local") or {}).get("hold") or []])
+
+
+def tree_changes(old: dict, now: dict) -> list[str]:
+    """The files of the tree, and the files the hooks run outside it, that differ from the recording (added, changed
+    or removed); [] when the tree's sha and the hook files are as recorded."""
+    if old.get("tree") == now.get("tree") and old.get("hook_files") == now.get("hook_files"):
         return []
     out = []
-    if part in (None, "settings"):
-        if fs.get("hooks"):
-            out.append(f"runs {fs['hooks']} hook{'s' if fs['hooks'] != 1 else ''} from the folder's Claude settings without a prompt")
-        if fs.get("unresolved"):
-            out.append(_unresolved_words(fs["unresolved"], "the folder's Claude settings"))
-        if fs.get("bash_all"):
-            out.append("allows every command without a prompt (a catch-all Bash allow is bypassPermissions for commands)")
-        if fs.get("also"):
-            out.append(f"sets {', '.join(fs['also'])} in the folder's Claude settings")
-        if fs.get("unreadable"):
-            out.append("has Claude settings that cannot be read (not valid JSON, or hooks of unknown shape)")
-    local = fs.get("local") or {}
-    if part in (None, "local"):
-        # the untracked file holds like the project's for what runs a command (the owner's verdict on the security
-        # critic's finding 4, 2026-11-14): hooks, statusLine and a catch-all allow; its narrower allow rules stay usable
-        if local.get("hooks"):
-            out.append(f"runs {local['hooks']} hook{'s' if local['hooks'] != 1 else ''} from the folder's local Claude "
-                       "settings (hooks in .claude/settings.local.json) without a prompt")
-        if local.get("unresolved"):
-            out.append(_unresolved_words(local["unresolved"], "the folder's local Claude settings"))
-        if "statusLine" in (local.get("also") or []):
-            out.append("sets statusLine in the folder's local Claude settings (.claude/settings.local.json), a command")
-        if local.get("bash_all"):
-            out.append("allows every command without a prompt (a catch-all Bash allow in permissions.allow of "
-                       ".claude/settings.local.json)")
-        if local.get("unreadable"):
-            out.append("has local Claude settings that cannot be read (.claude/settings.local.json: not valid JSON, or "
-                       "hooks of unknown shape)")
-    if part in (None, "mcp") and fs.get("mcp"):
-        out.append(f"starts {fs['mcp']} MCP server{'s' if fs['mcp'] != 1 else ''} from the folder's .mcp.json")
-    files = fs.get("files") or {}
-    if part in (None, "files") and files.get("carry"):
-        n = len(files["carry"])
-        out.append(f"runs commands from {n} of the folder's Claude skills, agents or commands without a prompt: "
-                   + "; ".join(files["carry"][:4]) + (f"; and {n - 4} more" if n > 4 else ""))
+    for a, b in ((old.get("each") or {}, now.get("each") or {}), (old.get("hook_files") or {}, now.get("hook_files") or {})):
+        out += sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
     return out
 
 
-def _unresolved_words(commands: list[str], where: str) -> str:
-    n = len(commands)
-    return (f"runs {n} hook command{'s' if n != 1 else ''} from {where} that vigil cannot follow to a file, so no sha "
-            "covers what it runs: " + "; ".join(commands[:3]) + (f"; and {n - 3} more" if n > 3 else ""))
-
-
-def settings_file_changed(old: dict | None, now: dict | None) -> bool:
-    """Whether one recorded settings file (the project's or the local one) differs now: the file, or a file its
-    hooks run. A recording without `hook_sha` is an older vigil's, which did not follow the hooks: the file alone."""
-    old, now = old or {}, now or {}
-    return old.get("sha") != now.get("sha") or ("hook_sha" in old and old["hook_sha"] != now.get("hook_sha"))
-
-
-def part_changed(old: dict | None, now: dict | None, part: str) -> bool:
-    """Whether one part of the recorded folder settings differs now; the files by the hashing they were recorded with."""
-    if part == "files":
-        was, is_, _ = files_shas(old, now)
-        return was != is_
-    if part == "local":
-        return settings_file_changed((old or {}).get("local"), (now or {}).get("local"))
-    if part == "settings":
-        return settings_file_changed(old, now)
-    return (old or {}).get("mcp_sha") != (now or {}).get("mcp_sha")
+def local_changed(old: dict, now: dict) -> bool:
+    return (old.get("local") or {}).get("sha") != (now.get("local") or {}).get("sha")
 
 
 def changed_holds(old: dict | None, now: dict | None, known: bool = True) -> list[str]:
-    """The consent reasons of the parts that changed since `old` was recorded (every part's, when nothing was
-    recorded: `known` False): what the tick holds for a terminal apply, and what refuses a run in any mode. A part
-    that gives no reason never holds, and a recording from an older vigil that did not know a part holds only when
-    that part gives a reason."""
-    return [r for part in HOLD_PARTS if not known or part_changed(old, now, part) for r in settings_hold(now, part)]
+    """The consent reasons of what changed since `old` was recorded (all of them when nothing was recorded: `known`
+    False): what the tick holds for a terminal apply, and what refuses a run in any mode. A changed file of the tree
+    holds when it carries a command; a changed file a hook runs outside the tree always holds; a changed local settings
+    file holds by its own rule."""
+    old, now = old or {}, now or {}
+    if not known:
+        return settings_hold(now)
+    changed = tree_changes(old, now)
+    carry = now.get("carry") or {}
+    out = [f"{rel} {carry[rel]}" for rel in changed if rel in carry]
+    out += [f"{k} is run by a hook" for k in changed if k in {**(old.get("hook_files") or {}), **(now.get("hook_files") or {})}]
+    if local_changed(old, now):
+        out += [f".claude/settings.local.json {why}" for why in (now.get("local") or {}).get("hold") or []]
+    return out
 
 
 # vigil's own framing of a session's prompt (agent.build_prompt): the job's owner, why and role go into it verbatim and
@@ -858,10 +773,9 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         # recorded at apply, so a commit that changes the brief shows at the next diff and apply, and a run or
         # status can say "brief changed since apply"
         agent["brief_sha"], agent["brief_lines"] = brief_digest(root / brief)
-    folder = folder_settings(Path(cwd) if cwd else root)
-    if folder:
-        agent["folder_settings"] = folder  # shown on the apply line; a change to the file is a settings change
-    agent["files_hash"] = FILES_HASH  # tells this recording from an older vigil's (recorded_folder_settings)
+    # shown on the apply line; a change in the tree is a settings change. Recorded even when empty, so a recording of
+    # this vigil is told from an older one's (`_recorded`)
+    agent["folder_settings"] = folder_settings(Path(cwd) if cwd else root) or {"tree": None}
     for k in ("model", "role"):
         if raw.get(k):
             agent[k] = str(raw[k])

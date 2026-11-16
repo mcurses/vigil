@@ -77,8 +77,9 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
     running = hb.get("state") == "running" and _same_process(hb.get("wrapper_pid"), hb.get("wrapper_start"))
     crashed = hb.get("state") == "running" and not running
-    done_end = state.parse_iso(hb.get("last_done_end")) or (None if hb.get("last_held") else last_end)
-    late = None if running else sched.late_since(now, done_end, applied_at, int(spec["grace_s"]))
+    # late counts from the last fire's end, a skip too: a job held by its usage gate fires on time and reads "held"
+    # (the owner's verdict on the leanness critic, 2026-11-16); late means launchd stopped firing it
+    late = None if running else sched.late_since(now, last_end, applied_at, int(spec["grace_s"]))
     failures = hb.get("consecutive_failures", 0)
     healthy = healthy_life_s(spec)
     current = state.parse_iso(hb.get("current_start")) if running else None
