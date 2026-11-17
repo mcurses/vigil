@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vigil import cost, launchd, state, status as statusmod
+from vigil import config, cost, launchd, state, status as statusmod
 from vigil.jobfile import RESERVED_PROJECT, Job, this_host
 from vigil.schedule import Schedule, format_duration
 
@@ -115,7 +115,7 @@ def feed_job(board_id: str, every_s: int | None, kind: str = "board") -> Job:
         run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], cwd=root,
         timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
         builtin=True, board=board_id, default_every=default,
-        tools=("vinea", "claude") if kind == "fleet" else ("vinea",),
+        tools=("vinea", "claude", "axos") if kind == "fleet" else ("vinea",),
     )
 
 
@@ -462,9 +462,11 @@ def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
     for j in jobs:
         trouble = _trouble(j)
         if trouble:
-            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": trouble[:160]})
+            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0],
+                          "detail": config.short_paths(trouble)[:160]})
         if j.get("drift"):  # its folder drifted since apply: it waits for the person's `vigil apply`, whatever its state
-            items.append({"label": f"{j['project']}/{j['job']}", "state": "warn", "detail": f"drift: {j['drift']}"[:300]})
+            items.append({"label": f"{j['project']}/{j['job']}", "state": "warn",
+                          "detail": config.short_paths(f"drift: {j['drift']}")[:300]})
     if sync and sync.get("on"):
         from vigil.sync import attention
 
@@ -479,7 +481,7 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
     if kind == "fleet":
         from vigil import fleet
 
-        made = fleet.widgets(data, fleet.sessions(spec), now, fleet.open_asks())
+        made = fleet.widgets(data, fleet.sessions(spec), now, fleet.open_asks(spec))
     else:
         runs = cost.read_runs(now - dt.timedelta(days=7))
         made = widgets(data, runs, now)

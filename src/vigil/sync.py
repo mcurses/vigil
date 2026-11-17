@@ -136,6 +136,12 @@ def run_once() -> dict:
         entry["state"] = "applied" if done else "unchanged"
         entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
     consented = {f["root"] for f in folders} | {str(r) for r in _roots()}
+    for spec in state.installed_specs():  # a protected job an older vigil recorded without its script's hash
+        if spec.get("protected") and spec.get("programs") is None and spec.get("root") in consented:
+            ok, line = record_from_commit(spec)
+            entry = next((f for f in folders if f["root"] == spec["root"]), None)
+            if ok and entry is not None:
+                entry["done"].append(line)
     # a repository under the code folder with a job file that nobody consented to: reported, never loaded (rule 11:
     # a new folder needs the person's word, now one command)
     code = config.code_root()
@@ -273,6 +279,53 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
     return out
 
 
+def record_from_commit(spec: dict) -> tuple[bool, str]:
+    """A protected job recorded by an older vigil, without program hashes: its scripts' hashes taken from what the
+    commit holds, once, without a person (the owner's verdict on the security critic's third run, 2026-11-17, finding
+    2). Recorded only when every script it starts is a file in a repository, byte for byte the one at HEAD; the spec
+    then names that commit (`programs_from_commit`). Exactly once per spec: a spec with hashes is never re-recorded
+    here, only by apply or by the tick's commit gate. (True, the line to log) when recorded; (False, the refusal with
+    its command) when not."""
+    root = spec["root"]
+    fix = f"commit it and wait for the tick, or `vigil apply` in {root}"
+    from vigil.jobfile import _sha
+
+    files = [Path(f) for f in program_shas(spec.get("run"), spec.get("precheck"), spec.get("cwd") or root, root)]
+    if not files:
+        return False, f"a protected job without a recorded script, and none found in its folder to record: {fix}"
+    shas, why, head = {}, [], None
+    for f in files:
+        repo, err = _repository_of(f.parent)
+        if repo is None or f.is_symlink():
+            why.append(f"{f}: {'a symlink' if f.is_symlink() else 'in no repository' + (f' ({err})' if err else '')}")
+            continue
+        try:
+            data = f.read_bytes()  # one read: the bytes compared are the bytes hashed
+            blob = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"HEAD:{f.relative_to(repo)}"],
+                                  capture_output=True, timeout=30)
+            at = _git(repo, "rev-parse", "--short", "HEAD")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            why.append(f"{f}: git failed: {_short_error(str(e))}")
+            continue
+        if blob.returncode != 0:
+            why.append(f"{f}: not in the last commit")
+        elif blob.stdout != data:
+            why.append(f"{f}: differs from the last commit")
+        else:
+            shas[str(f)] = _sha(data)
+            head = head or at.stdout.strip()
+    if why:
+        return False, (f"a protected job without a recorded script, and its script is not as committed ({'; '.join(why)}): "
+                       f"vigil does not run it until it is recorded: {fix}")
+    stored = state.read_spec(spec["project"], spec["job"]) or {}
+    if stored.get("programs") is not None:
+        return True, "recorded already"
+    stored.update(programs=shas, programs_from_commit={"commit": head, "at": state.iso(state.now()), "shown": False})
+    state.write_spec(stored)
+    return True, (f"{spec['project']}/{spec['job']}: script recorded from the commit {head} "
+                  f"({', '.join(f'{f} sha {h}' for f, h in shas.items())})")
+
+
 def _repository_of(folder: Path) -> tuple[Path | None, str]:
     """The top of the repository `folder` is in, or None with git's short reason."""
     try:
@@ -319,9 +372,11 @@ def attention(report: dict | None) -> list[dict]:
     items = []
     for f in (report or {}).get("folders") or []:
         if f["state"] in ("conflict", "held", "unloadable", "no longer consented"):
-            items.append({"label": _short(f["root"]), "state": "warn", "detail": f"{f['state']}: {f['detail']}"[:160]})
+            items.append({"label": config.short(f["root"]), "state": "warn",
+                          "detail": config.short_paths(f"{f['state']}: {f['detail']}")[:160]})
         elif f["state"] == "new":
-            items.append({"label": _short(f["root"]), "state": "info", "detail": f"new: {f['detail']}"[:160]})
+            items.append({"label": config.short(f["root"]), "state": "info",
+                          "detail": config.short_paths(f"new: {f['detail']}")[:160]})
     return items
 
 

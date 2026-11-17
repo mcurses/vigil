@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import datetime as dt
 import os
-from pathlib import Path
 
-from vigil import agent, state
+from vigil import agent, config, state
 from vigil.board import attention_items
 
 PROFILE = "default"
@@ -32,16 +31,20 @@ def sessions(spec: dict | None = None) -> tuple[list[dict], str | None]:
     return items or [], problem
 
 
-def open_asks() -> tuple[int | None, str | None]:
+def open_asks(spec: dict | None = None) -> tuple[int | None, str | None]:
     """(count, problem): the open questions put to the person, from `axos asks --json`; (None, why)
-    without the axos command or a usable answer. Called by name; vigil holds nothing of AXOS."""
+    without the axos command or a usable answer. Vigil holds nothing of AXOS. The command is the path the feed's apply
+    recorded (the owner's verdict on the security critic's third run, 2026-11-17, finding 4); a feed recorded before
+    that looks it up as before, and status notes it."""
     import json
-    import shutil
     import subprocess
 
-    axos = shutil.which("axos")
+    from vigil.jobfile import recorded_tool, resolve_tool
+
+    tools = (spec or {}).get("tools") or {}
+    axos = recorded_tool(spec, "axos") if "axos" in tools else resolve_tool("axos")
     if not axos:
-        return None, "the axos command is not on PATH"
+        return None, "the axos command was not found when the feed was applied" if "axos" in tools else "no axos command found"
     try:
         res = subprocess.run([axos, "asks", "--json"], capture_output=True, text=True, timeout=20,
                              stdin=subprocess.DEVNULL)
@@ -51,13 +54,6 @@ def open_asks() -> tuple[int | None, str | None]:
     if not isinstance(data, dict) or not isinstance(data.get("asks"), list):
         return None, "axos asks gave no listing"
     return sum(1 for a in data["asks"] if isinstance(a, dict) and not a.get("answer")), None
-
-
-def _folder(cwd: str | None) -> str:
-    if not cwd:
-        return "-"
-    home = str(Path.home())
-    return "~" + cwd[len(home):] if cwd.startswith(home) else cwd
 
 
 def _started(item: dict) -> str | None:
@@ -96,7 +92,7 @@ def session_rows(items: list[dict]) -> list[dict]:
         uuid = it.get("sessionId") or ""
         row = {
             "session": (it.get("name") or it.get("id") or uuid[:8] or "?")[:80],
-            "folder": _folder(it.get("cwd")),
+            "folder": config.short(it["cwd"]) if it.get("cwd") else "-",
             "state": {"state": dot, "text": word},
             "since": _started(it),
             "question": shown,

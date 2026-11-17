@@ -137,6 +137,10 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "last_work_s": hb.get("last_work_s"),  # agent runs: start to the first done; the linger is not work
         "last_turns": hb.get("last_turns"),
         "brief_changed": _brief_changed(spec),  # the brief on disk differs from the one apply recorded
+        # a protected job's script hash taken from the commit by its first run or tick after the upgrade, until a
+        # person's `vigil status` has shown it once (the security critic's third run, 2026-11-17, finding 2)
+        "recorded": (f"script recorded from the commit {rc['commit']} on {rc['at'][:10]}, without a person: the commit "
+                     "was the gate" if (rc := spec.get("programs_from_commit")) and not rc.get("shown") else None),
         "drift": _drift(spec),  # an unattended job's files drifted since apply: what its next run does, and the approve command
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
@@ -164,7 +168,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
-    "last_work_s", "last_turns", "brief_changed", "drift",
+    "last_work_s", "last_turns", "brief_changed", "recorded", "drift",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
@@ -186,6 +190,14 @@ def collect(project: str | None = None, owner: str | None = None) -> dict:
             "sync": {"on": sync.connected() is not None, "report": sync.last_report()}}
 
 
+def mark_recorded_shown(project: str, job: str) -> None:
+    """The once of "recorded from the commit": a person's `vigil status` showed it, so it is not shown again."""
+    spec = state.read_spec(project, job)
+    if spec and spec.get("programs_from_commit"):
+        spec["programs_from_commit"]["shown"] = True
+        state.write_spec(spec)
+
+
 def _brief_changed(spec: dict) -> bool | None:
     if spec.get("kind") != "agent":
         return None
@@ -200,9 +212,7 @@ def _drift(spec: dict) -> str | None:
 
     from vigil.interp import unrecorded_granted
 
-    unrecorded = (f"no script recorded: `vigil apply` in {spec['root']} records it"
-                  if spec.get("protected") and not spec.get("programs") else None)
-    return (moved_folders(spec) or unrecorded or (unrecorded_granted() if spec.get("protected") else None)
+    return (moved_folders(spec) or (unrecorded_granted() if spec.get("protected") else None)
             or changed_programs(spec) or (drift_note(spec) if spec.get("kind") == "agent" else None)
             or unresolved_programs(spec))
 

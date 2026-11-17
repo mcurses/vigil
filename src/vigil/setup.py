@@ -21,7 +21,7 @@ import tomllib
 from pathlib import Path
 
 from vigil import config, state
-from vigil.jobfile import JOB_FILE, JobFileError, folder_settings, load, settings_hold
+from vigil.jobfile import _CONTROL, _NAME_RE, JOB_FILE, WHY_MAX, JobFileError, folder_settings, load, name_of, settings_hold
 
 MODE_WORDS = {"auto": "may act as you without a prompt (a classifier decides)",
               "bypassPermissions": "may act as you without a prompt (nobody decides)",
@@ -77,18 +77,18 @@ def preview(file: Path) -> list[dict]:
     return jobs
 
 
-def project_name(file: Path) -> str:
-    try:
-        raw = tomllib.loads(file.read_text())
-    except (OSError, tomllib.TOMLDecodeError):
-        raw = {}
-    root = file.parent.parent if file.parent.name == "vigil" else file.parent
-    return str(raw.get("project") or root.name)
-
-
 def question(folder: Path, jobs: list[dict]) -> str:
-    """The trust question, the words a tool shows when it asks in its own window (`vigil trust --print`)."""
-    name = project_name(folder / JOB_FILE)
+    """The trust question, the words a tool shows when it asks in its own window (`vigil trust --print`). The project
+    and job names are the ones load() accepts, and a `why` is cut to what load() accepts, so the job file cannot write
+    or push out the question's own lines (the security critic's third run, 2026-11-17, finding 1)."""
+    file = folder / JOB_FILE
+    try:
+        name = name_of(file.resolve(), tomllib.loads(file.read_text()))
+    except (OSError, tomllib.TOMLDecodeError, JobFileError) as e:
+        raise SetupError(str(e)) from None
+    bad = [j["name"] for j in jobs if not _NAME_RE.match(j["name"])]
+    if bad:
+        raise SetupError(f"{file}: job names are lowercase letters, digits, _ and -; not {', '.join(map(repr, bad))}")
     lines = [f"{name} wants to run, from {config.short(folder)}:"]
     for j in jobs:
         line = f"  {name}/{j['name']}: {j['kind']}, {j['when']}"
@@ -98,8 +98,8 @@ def question(folder: Path, jobs: list[dict]) -> str:
             if not reason.startswith("would act as you"):  # the mode's words say it already
                 line += f"; {reason}"
         if j["why"]:
-            line += f" — {j['why']}"
-        lines.append(line[:300])
+            line += f" — {_CONTROL.sub(' ', str(j['why']))[:WHY_MAX]}"
+        lines.append(line)
     marked = []
     if any(j["unattended"] for j in jobs):
         marked.append("act as you without a prompt")

@@ -36,11 +36,21 @@ def path() -> Path:
 
 
 def load() -> dict:
+    """The config. A file others may read (one written by hand) is made the owner's alone as it is read: it names every
+    consented folder (the security critic's third run, 2026-11-17, finding 6)."""
     p = path()
     try:
-        data = tomllib.loads(p.read_text())
+        with open(p, "rb") as f:
+            if os.fstat(f.fileno()).st_mode & 0o077:
+                try:
+                    os.fchmod(f.fileno(), 0o600)
+                except OSError:
+                    pass  # not the owner's file: read as before
+            text = f.read().decode()
     except FileNotFoundError:
         return {}
+    try:
+        data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{p}: {e}") from None
     unknown = set(data) - _KNOWN
@@ -111,6 +121,13 @@ def short(folder) -> str:
     real = _real(folder)
     home = os.path.expanduser("~")
     return "~" + real[len(home):] if real.startswith(home + "/") else real
+
+
+def short_paths(text: str) -> str:
+    """Every path under the home folder in a sentence as ~/…: a board item names folders without the account's name
+    (the security critic's third run, 2026-11-17, finding 5)."""
+    home = os.path.expanduser("~")
+    return text.replace(home + "/", "~/") if home not in ("", "/") else text
 
 
 _TRUSTED_LINE = re.compile(r"^(trusted_roots\s*=\s*)\[[^\]\n]*\](\s*#.*)?$", re.M)

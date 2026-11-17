@@ -201,6 +201,10 @@ def cmd_status(args) -> int:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     seen = sorted({j["state"] for j in data["jobs"]}, key=list(STATE_LEGEND).index)
     print("\n" + "; ".join(f"{st}: {STATE_LEGEND[st]}" for st in seen))
+    for j in data["jobs"]:  # shown once: a protected job's script hash taken from the commit after an upgrade
+        if j.get("recorded"):
+            print(f"note: {j['project']}/{j['job']}: {j['recorded']}")
+            statusmod.mark_recorded_shown(j["project"], j["job"])
     for j in data["jobs"]:  # an unattended job whose folder drifted since apply: what its next run does, how to approve
         if j.get("drift"):
             print(f"drift: {j['project']}/{j['job']}: {j['drift']}")

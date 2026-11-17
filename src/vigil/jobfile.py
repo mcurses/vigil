@@ -183,23 +183,34 @@ def host_matches(hosts: list[str]) -> bool:
     return False
 
 
+def name_of(path: Path, data: dict) -> str:
+    """The project's name as load() makes it from the file's `project` (or its folder's name), with load()'s checks:
+    the one name the trust question shows too, so a job file cannot write that question's lines (a newline or a
+    terminal escape in `project`; the security critic's third run, 2026-11-17, finding 1)."""
+    # the file lives at <root>/vigil/jobs.toml; a file elsewhere treats its own directory as root
+    root = path.parent.parent if path.parent.name == "vigil" else path.parent
+    project = data.get("project")
+    if project is not None and not isinstance(project, str):
+        raise JobFileError(f"{path}: 'project' must be a string")
+    if project and _CONTROL.search(project):
+        raise JobFileError(f"{path}: 'project' must be one line without control characters: the trust question shows it")
+    name = _sanitize(project or root.name)
+    if name == RESERVED_PROJECT:
+        raise JobFileError(f"project {name!r} is reserved for vigil's own feed jobs; name the project")
+    if name in INTERNAL_FOLDERS:
+        raise JobFileError(f"project {name!r} is reserved: vigil keeps its own {name}/ folder (its "
+                           "interpreters) where a project's jobs would live; name the project otherwise")
+    return name
+
+
 def load(path: Path) -> Project:
     path = path.resolve()
     try:
         data = tomllib.loads(path.read_text())
     except tomllib.TOMLDecodeError as e:
         raise JobFileError(f"{path}: {e}") from None
-    # the file lives at <root>/vigil/jobs.toml; a file elsewhere treats its own directory as root
     root = path.parent.parent if path.parent.name == "vigil" else path.parent
-    project = data.get("project")
-    if project is not None and not isinstance(project, str):
-        raise JobFileError(f"{path}: 'project' must be a string")
-    project_name = _sanitize(project or root.name)
-    if project_name == RESERVED_PROJECT:
-        raise JobFileError(f"project {project_name!r} is reserved for vigil's own feed jobs; name the project")
-    if project_name in INTERNAL_FOLDERS:
-        raise JobFileError(f"project {project_name!r} is reserved: vigil keeps its own {project_name}/ folder (its "
-                           "interpreters) where a project's jobs would live; name the project otherwise")
+    project_name = name_of(path, data)
     unknown_top = set(data) - {"project", "job"}
     if unknown_top:
         raise JobFileError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}; jobs go in [job.<name>] "
@@ -397,12 +408,12 @@ def resolve_program(argv: list[str] | None) -> list[str] | None:
     return [found, *argv[1:]] if found else argv
 
 
-TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA"}  # an override for a test or an unusual install
+TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA", "axos": "VIGIL_AXOS"}  # an override for a test or an unusual install
 _TOOL_FALLBACKS = {"claude": ("/opt/homebrew/bin/claude", "/usr/local/bin/claude", "~/.local/bin/claude")}
 
 
 def resolve_tool(name: str) -> str | None:
-    """Where the command vigil starts by name (claude, vinea) is, as an absolute path, or None when it is not found:
+    """Where the command vigil starts by name (claude, vinea, axos) is, as an absolute path, or None when it is not found:
     the override in the environment, the PATH of the caller, the job PATH launchd gives, the usual install places.
     The path is kept as found, not its real path: claude's installer updates by moving the link's target."""
     import shutil
@@ -501,8 +512,8 @@ def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, ro
 
 
 def unresolved_programs(spec: dict) -> str | None:
-    """A spec recorded before 0.7.13 with a bare program name, or before 0.7.15 without the path of the claude or
-    vinea command vigil starts for it, in one sentence; None when every program has its path. Such a run still looks
+    """A spec recorded before 0.7.13 with a bare program name, or before 0.7.15 without the path of the claude,
+    vinea or axos command vigil starts for it, in one sentence; None when every program has its path. Such a run still looks
     the name up at each fire, so no job that ran stops; the tick's quiet re-record, or `vigil apply`, records the path
     (the security review of 2026-11-16, second run, finding 6, and its 2026-11-17 second run, finding 6)."""
     bare = [spec[k][0] for k in ("run", "precheck") if spec.get(k) and "/" not in spec[k][0]]
@@ -511,6 +522,8 @@ def unresolved_programs(spec: dict) -> str | None:
     if spec.get("builtin") and spec.get("board"):
         wanted = ["vinea", *(["claude"] if spec.get("job") == "fleet-feed" else [])]
     bare += [t for t in wanted if not (tools or {}).get(t)]
+    if spec.get("builtin") and spec.get("job") == "fleet-feed" and "axos" not in (tools or {}):
+        bare.append("axos")  # optional: a feed whose apply did not find it shows no open questions, and no note
     if not bare:
         return None
     where = ("`vigil apply` in any folder" if spec.get("builtin") else f"`vigil apply` in {spec['root']}")
@@ -717,7 +730,7 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
     frontmatter key outside the inert ones, or a shell line anywhere (`!` followed by a backtick, or the fenced form,
     three backticks followed by `!`). The frontmatter is the lines after a first line that is exactly `---`, up to the
     next line that is exactly `---`; anything that cannot be read that way carries one too. The project settings carry
-    one with a hook, an allow for Bash or an MCP tool, or a key not known to be inert; `.mcp.json` with a server.
+    one with a hook, any allow rule, or a key not known to be inert; `.mcp.json` with a server.
 
     `run`: for an unattended run that goes ahead with an unapproved change, only a skill or command Markdown file can
     pass; an agent, the settings, `.mcp.json`, a script or other file, CLAUDE.md, a rule or a symlink carry one.
@@ -840,9 +853,9 @@ def _hook_key(p: Path, folder: Path) -> str:
 
 def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
     """A Claude Code settings file read for what runs a command: (the reasons it carries one, the files its hooks run).
-    The project file carries one with a hook, an allow for Bash (any pattern) or an MCP tool, `additionalDirectories` or
+    The project file carries one with a hook, any allow rule, `additionalDirectories` or
     any key not known to be inert; the local file (the owner's verdict on the security critic's finding 4, 2026-11-14)
-    with a hook, `statusLine` or such an allow, its other allow rules usable. Unreadable JSON or hooks of unknown shape
+    with a hook, `statusLine` or any allow rule. Unreadable JSON or hooks of unknown shape
     carry one too."""
     import json
 
@@ -867,10 +880,13 @@ def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
                 files += named or []
                 if named is None:
                     unresolved.append(str(h["command"])[:120])
-        runs = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str) and _runs_commands(r)]
+        # any allow rule: a session acts on it without asking, and no list of tools tells a harmless rule from one
+        # that runs commands (Bash, an MCP tool) or writes outside the folder (`Edit(~/**)`, a shell profile) (the
+        # owner's verdict on the security critic's third run, 2026-11-17, finding 7, replacing the Bash and MCP test)
+        runs = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str)]
         if runs:
             out.append(f"allows {', '.join(runs[:3])}{f' and {len(runs) - 3} more' if len(runs) > 3 else ''} without a "
-                       "prompt (an allow for Bash or an MCP tool runs commands as you)")
+                       "prompt (an allow rule lets a session run commands or write files as you without asking)")
         also = ["statusLine"] if local and "statusLine" in cfg else [] if local else sorted(k for k in cfg if k not in _INERT_SETTINGS)
         if perms.get("additionalDirectories") and not local:
             also.append("permissions.additionalDirectories")
@@ -895,15 +911,6 @@ def _mcp(path: Path) -> list[str]:
     except (ValueError, AttributeError):
         return ["cannot be read (not a JSON object)"]
     return ["names MCP servers, which start with every session"] if servers else []
-
-
-def _runs_commands(rule: str) -> bool:
-    """An allow rule for Bash, with any pattern, or for an MCP tool: what it lets through runs commands as the person,
-    and no list of spellings tells a narrow pattern from one that runs anything (`Bash(python3:*)` does). It holds
-    like a hook when it is new or changed (the owner's verdict on the security critic's second run, 2026-11-17,
-    finding 3, replacing the list of catch-all spellings)."""
-    r = rule.strip()
-    return r == "Bash" or r.startswith("Bash(") or r.startswith("mcp__")
 
 
 def settings_hold(fs: dict | None) -> list[str]:
@@ -946,11 +953,13 @@ def local_files_changed(old: dict | None, now: dict | None) -> list[str]:
     return out
 
 
-def changed_holds(old: dict | None, now: dict | None, known: bool = True) -> list[str]:
+def changed_holds(old: dict | None, now: dict | None, known: bool = True, run: bool = False) -> list[str]:
     """The consent reasons of what changed since `old` was recorded (all of them when nothing was recorded: `known`
     False): what the tick holds for a terminal apply, and what refuses a run in any mode. A changed file of the tree
     holds when it carries a command; a changed file a hook runs outside the tree always holds; a changed local settings
-    file holds by its own rule."""
+    file holds by its own rule. For a run (`run`), a changed local file's allow rules refuse nothing: Claude Code writes
+    that file at every "always allow", and the run leaves the changed file out, so the run goes on and says so (the
+    owner's verdict 1d of 2026-11-17, kept under the third run's finding 7)."""
     old, now = old or {}, now or {}
     if not known:
         return settings_hold(now)
@@ -959,7 +968,8 @@ def changed_holds(old: dict | None, now: dict | None, known: bool = True) -> lis
     out = [f"{rel} {carry[rel]}" for rel in changed if rel in carry]
     out += [f"{k} is run by a hook" for k in changed if k in {**(old.get("hook_files") or {}), **(now.get("hook_files") or {})}]
     if local_changed(old, now):
-        out += [f".claude/settings.local.json {why}" for why in (now.get("local") or {}).get("hold") or []]
+        out += [f".claude/settings.local.json {why}" for why in (now.get("local") or {}).get("hold") or []
+                if not (run and why.startswith("allows "))]
     return out
 
 

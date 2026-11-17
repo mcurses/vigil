@@ -350,7 +350,7 @@ def drift_verdict(spec: dict) -> dict | None:
     if settings_now:
         for where, folder, recorded in session_folders(spec):
             if recorded is not None:
-                held += [where + r for r in changed_holds(recorded, folder_settings(folder) or {})]
+                held += [where + r for r in changed_holds(recorded, folder_settings(folder) or {}, run=True)]
         why += held
     tolerated = tolerable_drift(spec, why if not held else []) if unattended and not held else None
     refused = bool(held) or (unattended and not tolerated)

@@ -42,7 +42,8 @@ _GONE_AGENT_KEYS = ("channel", "when_done")  # retired in 0.6.0; never a setting
 def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
-    out = {k: v for k, v in spec.items() if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by")}
+    out = {k: v for k, v in spec.items()
+           if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by", "programs_from_commit")}
     out["protected"] = bool(out.get("protected"))  # a spec from before 0.6.6 has no key: not a change
     if not out.get("shell"):
         out.pop("shell", None)  # retired in 0.7.4; an installed spec still says false, which is no change

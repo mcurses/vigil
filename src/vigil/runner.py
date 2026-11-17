@@ -89,6 +89,16 @@ def run_job(spec: dict, trigger: str) -> int:
     # a spec from before 0.7.13 may still hold a bare name: looked up on the job PATH here, as before, so no job that
     # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
     spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
+    if spec.get("protected") and spec.get("programs") is None:
+        # an older vigil's recording without the script's hash: taken once from the commit, or the run refuses (the
+        # owner's verdict on the security critic's third run, 2026-11-17, finding 2)
+        from vigil.sync import record_from_commit
+
+        ok, line = record_from_commit(spec)
+        if not ok:
+            return _refuse(spec, trigger, line)
+        print(f"vigil: {line}", file=sys.stderr)
+        spec = {**spec, "programs": (state.read_spec(project, job) or {}).get("programs")}
     changed = changed_programs(spec)
     if changed:  # only what apply saw runs, for every job (the security critic's second run, 2026-11-17, finding 2)
         return _refuse(spec, trigger, changed)
@@ -451,7 +461,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 tpath = agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
                 state.update_heartbeat(project, job, transcript=str(tpath))  # the session may have moved (worktree)
                 extra["session_uuid"] = info["session_uuid"]
-                if tolerated and tolerated["leave_out_local"] and result != "ok":
+                if run_spec is not spec and result != "ok":  # the changed local file was left out of this run
                     blocked = bool(error and error.startswith("blocked on a prompt"))
                     rules = agent.local_allows(spec["cwd"], agent.denied_tools(tpath), blocked)
                     if rules:
@@ -647,10 +657,20 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
     words = cmd.split()
     p, j = spec["project"], spec["job"]
     if child_of is None:
-        if str(launchd.launcher_path(p, j)) in cmd or any(words[i:i + 3] == ["_run", p, j] for i in range(len(words))):
+        # an interpreter, its flags, then the first script argument: exactly this job's launcher, or vigil (its console
+        # script, or `-m vigil`) given `_run <project> <job>` or `run <job>`; a process that only names the launcher
+        # somewhere (an editor, `tail -f`) is not the wrapper (the security critic's third run, 2026-11-17, finding 3)
+        rest = words[1:]
+        while rest and rest[0].startswith("-") and rest[0] != "-m":
+            rest = rest[1:]
+        if not words or not rest or not _an_interpreter(words[0], launchd.launcher_path(p, j)):
+            return False
+        if rest[0] == str(launchd.launcher_path(p, j)):
             return True
-        vigil = any(os.path.basename(w) == "vigil" for w in words)
-        return vigil and any(words[i] == "run" and words[i + 1] in (f"{p}/{j}", j) for i in range(len(words) - 1))
+        if rest[:2] == ["-m", "vigil"] or os.path.basename(rest[0]) == "vigil":
+            args = rest[2:] if rest[0] == "-m" else rest[1:]
+            return args in (["_run", p, j], ["run", f"{p}/{j}"], ["run", j])
+        return False
     if not _leads_group(pid) or not ppid.isdigit() or int(ppid) not in (1, child_of):
         return False
     run = resolve_program(spec.get("run") or [])
@@ -665,6 +685,22 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
 
     tail = " ".join(run[1:])
     return any(program(w) and " ".join(words[i + 1:]) == tail for i, w in enumerate(words))
+
+
+def _an_interpreter(program: str, launcher: Path) -> bool:
+    """A process's first word is a Python vigil's launchers start with: the launcher's own #! interpreter, one of vigil's
+    interpreter copies, or a Python by its real path's file name."""
+    from vigil import interp
+    from vigil.jobfile import _family
+
+    try:
+        with open(launcher, "rb") as f:
+            first = f.readline(4096).decode(errors="replace")
+        shebang = first[2:].split()[0] if first.startswith("#!") and first[2:].split() else None
+    except OSError:
+        shebang = None
+    return (program == shebang or interp.kind_of(program) is not None
+            or _family(os.path.basename(os.path.realpath(program))) == "python")
 
 
 def _alive(pid: int) -> bool:
