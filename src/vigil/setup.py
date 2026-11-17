@@ -33,6 +33,9 @@ class SetupError(RuntimeError):
     pass
 
 
+WHEN_MAX = 80  # the schedule's words in the question: a calendar line or an interval, never a paragraph
+
+
 def preview(file: Path) -> list[dict]:
     """The jobs a job file names, before consent: load() refuses an unattended job in an unconsented folder, and the
     question must name it. Name, kind, schedule in words, the mode's words when it acts without a prompt, and `hold`:
@@ -57,6 +60,9 @@ def preview(file: Path) -> list[dict]:
             when = f"on a calendar ({j['calendar']})" if isinstance(j["calendar"], str) else "on a calendar"
         else:
             when = "unscheduled"
+        # plain text like a name or a why: one line, cut, so a schedule cannot write the question's own lines
+        # (the security review of 2026-11-17, sixth run, finding 2)
+        when = _CONTROL.sub(" ", when)[:WHEN_MAX]
         mode = j.get("permission") if j.get("kind") == "agent" else None
         if mode is not None and not isinstance(mode, str):
             mode = str(mode)  # shown as written; the apply refuses it with the parser's sentence
@@ -90,8 +96,9 @@ def _runs_here(host) -> bool:
 
 def question(folder: Path, jobs: list[dict]) -> str:
     """The trust question, the words a tool shows when it asks in its own window (`vigil trust --print`). The project
-    and job names are the ones load() accepts, and a `why` is cut to what load() accepts, so the job file cannot write
-    or push out the question's own lines (the security critic's third run, 2026-11-17, finding 1)."""
+    and job names and the kind are the ones load() accepts, and a `why` and the schedule are one line cut short, so the
+    job file cannot write or push out the question's own lines (the security critic's third run, 2026-11-17, finding 1;
+    its sixth run, finding 2)."""
     file = folder / JOB_FILE
     try:
         name = name_of(file.resolve(), tomllib.loads(file.read_text()))
@@ -100,6 +107,9 @@ def question(folder: Path, jobs: list[dict]) -> str:
     bad = [j["name"] for j in jobs if not _NAME_RE.match(j["name"])]
     if bad:
         raise SetupError(f"{file}: job names are lowercase letters, digits, _ and -; not {', '.join(map(repr, bad))}")
+    bad = [str(j["kind"]) for j in jobs if j["kind"] not in ("script", "agent")]
+    if bad:  # like a name: a kind is one of two words, so it cannot write the question's lines either
+        raise SetupError(f"{file}: a job's kind is script or agent; not {', '.join(repr(_CONTROL.sub(' ', b)[:40]) for b in bad)}")
     lines = [f"{name} wants to run, from {config.short(folder)}:"]
     for j in jobs:
         line = f"  {name}/{j['name']}: {j['kind']}, {j['when']}"

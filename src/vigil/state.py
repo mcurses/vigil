@@ -111,8 +111,19 @@ def read_json(path: Path) -> dict | None:
         return None
 
 
+def _spec_is_its_own(spec: dict, project: str, job: str) -> bool:
+    """Whether a spec read from a job's folder belongs to it: its project, job and label are that folder's
+    (`vigil.<project>.<job>`). A spec with another label is no job of vigil's: nothing runs, unloads or removes the
+    launch agent it names (the security review of 2026-11-17, sixth run, finding 3)."""
+    return (isinstance(spec, dict) and spec.get("project") == project and spec.get("job") == job
+            and spec.get("label") == f"vigil.{project}.{job}")
+
+
 def read_spec(project: str, job: str) -> dict | None:
-    return read_json(job_dir(project, job) / "spec.json")
+    """The installed spec of project/job, or None when there is none, it is not valid JSON, or it is not this job's
+    (`_spec_is_its_own`): the one place a spec is read."""
+    spec = read_json(job_dir(project, job) / "spec.json")
+    return spec if spec is not None and _spec_is_its_own(spec, project, job) else None
 
 
 def write_spec(spec: dict) -> None:
@@ -161,8 +172,9 @@ def unclaimed_dirs() -> list[Path]:
 
 
 def installed_specs(project: str | None = None, include_unreadable: bool = False) -> list[dict]:
-    """Every installed spec. With include_unreadable, a spec.json that is not valid JSON is returned too, as
-    {"project", "job", "unreadable": why}, so a status can show it instead of hiding it."""
+    """Every installed spec. With include_unreadable, a spec.json that is not valid JSON, or not its job's
+    (`_spec_is_its_own`), is returned too, as {"project", "job", "unreadable": why}, so a status can show it instead of
+    hiding it; nothing removes or unloads such a one."""
     root = state_root()
     if not root.is_dir():
         return []
@@ -175,8 +187,10 @@ def installed_specs(project: str | None = None, include_unreadable: bool = False
             if not jdir.is_dir():
                 continue
             spec = read_json(jdir / "spec.json")
-            if spec:
+            if spec and _spec_is_its_own(spec, pdir.name, jdir.name):
                 out.append(spec)
             elif include_unreadable and (jdir / "spec.json").is_file():
-                out.append({"project": pdir.name, "job": jdir.name, "unreadable": "spec.json is not valid JSON"})
+                why = ("spec.json is not valid JSON" if not spec else
+                       f"spec.json is not this job's (label {str(spec.get('label'))[:60]!r}, not vigil.{pdir.name}.{jdir.name})")
+                out.append({"project": pdir.name, "job": jdir.name, "unreadable": why})
     return out

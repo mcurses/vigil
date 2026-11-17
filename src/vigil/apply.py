@@ -474,6 +474,9 @@ def spec_summary(spec: dict) -> str:
     return ", ".join(parts)
 
 
+_MODE_TAGS = {"bypassPermissions": "BYPASSES PERMISSIONS", "auto": "AUTO-APPROVES", "dontAsk": "NEVER ASKS"}
+
+
 def describe(spec: dict, key: str) -> str:
     """One field of a spec in words; the ones a reviewer should notice are marked."""
     import shlex
@@ -495,7 +498,9 @@ def describe(spec: dict, key: str) -> str:
         a = v
         out = [f"profile {a.get('account', 'default')}"]
         perm = a.get("permission")
-        tag = {"bypassPermissions": " (BYPASSES PERMISSIONS)", "auto": " (AUTO-APPROVES)"}.get(perm, "")
+        # every mode that acts as you without a person carries a tag, dontAsk too (the security review of 2026-11-17,
+        # sixth run, finding 5); a mode added to UNATTENDED_MODES without its own words still gets one
+        tag = (f" ({_MODE_TAGS.get(perm, 'ACTS WITHOUT A PROMPT')})" if perm in config.UNATTENDED_MODES else "")
         out.append(f"permission {perm}{tag}" if perm else "permission from the profile's default")
         if a.get("brief"):
             out.append(_agent_field(a, "brief"))

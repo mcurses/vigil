@@ -275,6 +275,12 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         if k == "why" and v is not None and len(v) > WHY_MAX:
             # the prompt carries it whole, the trust question cuts its line at 300 (the security critic, 2026-11-09)
             raise JobFileError(f"why is longer than {WHY_MAX} characters: say it shorter; the trust question shows it whole")
+    for k in ("every", "at", "calendar"):
+        # shown in the trust question and on the apply line: one line, like the names (the security review of
+        # 2026-11-17, sixth run, finding 2)
+        v = raw.get(k)
+        if any(isinstance(x, str) and _CONTROL.search(x) for x in (v if isinstance(v, list) else [v])):
+            raise JobFileError(f"{k} must be one line without control characters")
     for k in ("owner", "role", "profile", "model"):
         # names, not prose: a role or an owner is placed inside vigil's own sentence in the prompt, so a quote or a
         # sentence in it would speak in vigil's voice (the security critic, 2026-11-14; the owner since the security
@@ -438,31 +444,19 @@ def recorded_tool(spec: dict | None, name: str) -> str | None:
 
 
 def _script_of(argv: list[str], cwd: str) -> list[Path]:
-    """The files an argv starts from: its program, and for an interpreter the first argument that is neither a flag nor
-    the value of a flag that takes one (`python -X dev`, `-W ignore`; `sh -o errexit`), none after `-c`, `-m` (python)
-    or `-e` (node, ruby, perl), which take code, not a file; relative to the folder it runs in."""
+    """The files an argv may start from: its program, and every argument after it read as a path relative to the
+    folder it runs in, a `--flag=value`'s value too. One rule for every program instead of tables of the flags that
+    take a value (the security review of 2026-11-17, sixth run, finding 1); `program_shas` keeps the ones that are
+    files inside the job's root (a word that is no file, `-X dev`, `errexit`, drops out by itself), and of those past
+    the script only the ones git tracks."""
     if not argv:
         return []
     out = [Path(argv[0])]
-    fam = _family(os.path.basename(argv[0])) or _family(os.path.basename(os.path.realpath(argv[0])))
-    if fam:
-        args = iter(argv[1:])
-        for a in args:
-            if a in _CODE_FLAGS.get(fam, ("-c", "-m", "-e")):
-                break
-            if a in _VALUE_FLAGS.get(fam, ()):
-                next(args, None)  # the flag's value, not the script
-                continue
-            if not a.startswith(("-", "+")):
-                out.append(Path(cwd, os.path.expanduser(a)))
-                break
+    for a in argv[1:]:
+        for word in (a, a.split("=", 1)[1] if a.startswith("-") and "=" in a else None):
+            if word and not word.startswith(("-", "+")):
+                out.append(Path(cwd, os.path.expanduser(word)))
     return out
-
-
-# the flags after which the interpreter runs code from the command line, not a file (for sh, `-e` is errexit)
-_CODE_FLAGS = {"python": ("-c", "-m"), "sh": ("-c",)}
-# the interpreter flags whose next word is their value (the security review of 2026-11-17, fourth run, finding 6)
-_VALUE_FLAGS = {"python": {"-X", "-W", "--check-hash-based-pycs"}, "sh": {"-o", "+o", "-O", "+O"}}
 
 
 # the folders macOS protects (System Integrity Protection): a program there changes with the system only
@@ -501,7 +495,8 @@ _PLAIN_FLAGS = {"python": set("IuBEsSObqdvPR"), "sh": set("euxv")}
 
 
 def _inline_shell(argv: list[str]) -> bool:
-    """Whether a shell's argv runs code given as text: `-c` among the flags before the first other word (`-ec` too)."""
+    """Whether a shell's argv runs code given as text: `-c` among the flags before the first other word (`-ec` too);
+    the word after `-o` / `-O` is that option's name."""
     skip = False
     for a in argv[1:]:
         if skip:
@@ -511,7 +506,7 @@ def _inline_shell(argv: list[str]) -> bool:
             return False
         if not a.startswith("--") and "c" in a[1:]:
             return True
-        skip = a in _VALUE_FLAGS["sh"]
+        skip = a in ("-o", "+o", "-O", "+O")
     return False
 
 
@@ -561,16 +556,54 @@ def protected_shape(argv: list[str] | None, cwd: str, root: str | Path) -> str |
 
 
 def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, root: str | Path) -> dict[str, str]:
-    """Each file `_script_of` names for the run and the precheck that lies inside the job's root, by its real path,
-    with its sha. Files the script imports or reads are not covered."""
+    """The files the run and the precheck start from that lie inside the job's root, by their real path, with their
+    sha: the script (the program itself when it is a file of the folder, else the first file after the interpreter
+    or wrapper), and every other file of the argv that git tracks in the
+    folder's repository (`node --require ./trace.js`, `bash --rcfile rc.sh`: code someone committed). An untracked or
+    ignored file is data the run may rewrite (`--out report.json`, `--state cache.db`) and is left out, as is every
+    file but the script outside a repository (the coordinator's correction to the sixth run's item 1). Files the
+    script imports or reads are not covered."""
     top = os.path.realpath(root)
-    out = {}
+
+    def inside(f) -> str | None:
+        real = os.path.realpath(f)
+        return real if (real == top or real.startswith(top.rstrip(os.sep) + os.sep)) and os.path.isfile(real) else None
+
+    keep, more = [], []
     for argv in (run, precheck):
-        for f in _script_of(resolve_program(argv) or [], cwd):
-            real = os.path.realpath(f)
-            if (real == top or real.startswith(top.rstrip(os.sep) + os.sep)) and os.path.isfile(real):
-                out[real] = _sha(_file_bytes(Path(real)))
-    return dict(sorted(out.items()))
+        argv = resolve_program(argv) or []
+        if not argv:
+            continue
+        files = [inside(f) for f in _script_of(argv, cwd)]
+        rest = [f for f in files[1:] if f]
+        if files[0]:  # the program is the folder's script: every file after it is an argument
+            keep.append(files[0])
+        elif rest:  # an interpreter or wrapper: the first file after it is the script
+            keep.append(rest.pop(0))
+        more += rest
+    keep += [f for f in _tracked(top, more) if f not in keep]
+    return {f: _sha(_file_bytes(Path(f))) for f in sorted(set(keep))}
+
+
+def _tracked(top: str, files: list[str]) -> list[str]:
+    """Those of `files` (real paths inside `top`) that git tracks in the repository `top` is in; none outside one or
+    when git fails."""
+    import subprocess
+
+    if not files:
+        return []
+    try:
+        res = subprocess.run(["git", "-C", top, "ls-files", "-z", "--full-name", "--", *files],
+                             capture_output=True, timeout=30)
+        repo = subprocess.run(["git", "-C", top, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
+                              timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if res.returncode != 0 or repo.returncode != 0:
+        return []
+    base = os.path.realpath(repo.stdout.strip())
+    listed = {os.path.realpath(os.path.join(base, n)) for n in res.stdout.decode(errors="replace").split("\0") if n}
+    return [f for f in files if f in listed]
 
 
 def unresolved_programs(spec: dict) -> str | None:

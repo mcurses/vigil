@@ -159,7 +159,9 @@ def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
     if a.get("brief"):
         brief = Path(spec["root"]) / a["brief"]
         where = a["brief"] if os.path.realpath(spec["root"]) == os.path.realpath(spec["cwd"]) else str(brief)
-        lines.append(f"Your brief is the file {where}. Read it and do what it asks for this run.")
+        # quoted as a path (JSON's quoting): a file name is the job file's words, not vigil's, so a name that reads as a
+        # sentence stays inside the quotes (the security review of 2026-11-17, sixth run, finding 4)
+        lines.append(f"Your brief is the file {json.dumps(where, ensure_ascii=True)}. Read it and do what it asks for this run.")
     lines.append(
         "Nobody is watching this terminal. "
         + ("Questions for your human go through AXOS. " if axos else "Your human reads the run log afterwards. ")
@@ -362,50 +364,64 @@ def instruction_drift(spec: dict) -> list[str]:
     return out
 
 
-def record_committed_instructions(spec: dict) -> tuple[dict, list[str]]:
-    """At a scheduled fire: the changed brief, CLAUDE.md and rule files that pass the tick's commit gate (the bytes
-    HEAD holds, tracked, not ignored) are recorded, as the tick would record them, and the run goes on: a commit
-    clears it (the coordinator's correction, 2026-11-17). Only those files' entries change; anything else that drifted
-    stays as it was recorded and is judged as before. Nothing is recorded while any of them is uncommitted (that run
-    refuses). Returns the spec to run with and the lines to log ("recorded from commit <sha>: <files>")."""
+def _committed_recording(spec: dict) -> tuple[dict | None, list[Path]]:
+    """The job's agent recording as a scheduled fire would leave it: the changed brief, CLAUDE.md and rule files that
+    pass the tick's commit gate (the bytes HEAD holds, tracked, not ignored) recorded, and nothing else. (None, [])
+    when there is nothing to record or it cannot be recorded: a file uncommitted or changing while the gate looked,
+    the brief gone, an older vigil's recording. Reads only; `record_committed_instructions` stores it."""
     import copy
 
     from vigil.jobfile import _added, _file_bytes, _sha, brief_digest
-    from vigil.sync import _git, _repository_of, not_committed
+    from vigil.sync import not_committed
 
     files = _instruction_files(spec)
     if not files:
-        return spec, []
+        return None, []
     root = Path(spec["root"])
     shas = {}
     for f, _rec, _key in files:
         before = _sha(_file_bytes(f)) if f.is_file() else None
         if not_committed(f, root):
-            return spec, []
+            return None, []
         after = _sha(_file_bytes(f)) if f.is_file() else None
         if before != after:  # changed while the gate looked: left to the next fire
-            return spec, []
+            return None, []
         shas[f] = after
-    stored = state.read_spec(spec["project"], spec["job"])
-    if not stored or stored.get("agent") != spec.get("agent"):
-        return spec, []  # the recording moved under this run (an apply, the tick): judged as it is
     agent = copy.deepcopy(spec["agent"])
     targets = {"": agent.get("folder_settings")} | {_added(d): rec for d, rec in (agent.get("dir_settings") or {}).items()}
     for f, where, key in files:
         if where is None:
             if shas[f] is None:
-                return spec, []  # the brief is gone: the run fails on it as before
+                return None, []  # the brief is gone: the run fails on it as before
             agent["brief_sha"], agent["brief_lines"] = brief_digest(f)
             continue
         target = targets.get(where)
         if not isinstance(target, dict) or "tree" not in target or "each" not in target:
-            return spec, []  # an older vigil's recording: the tick re-records it whole
+            return None, []  # an older vigil's recording: the tick re-records it whole
         if shas[f] is None:
             target["each"].pop(key, None)
         else:
             target["each"][key] = shas[f]
         each = target["each"]
         target["tree"] = _sha(repr(sorted(each.items())).encode()) if each else None
+    return agent, [f for f, _r, _k in files]
+
+
+def record_committed_instructions(spec: dict) -> tuple[dict, list[str]]:
+    """At a scheduled fire: the changed brief, CLAUDE.md and rule files that pass the tick's commit gate are recorded
+    (`_committed_recording`), as the tick would record them, and the run goes on: a commit clears it (the
+    coordinator's correction, 2026-11-17). Only those files' entries change; anything else that drifted stays as it
+    was recorded and is judged as before. Nothing is recorded while any of them is uncommitted (that run refuses).
+    Returns the spec to run with and the lines to log ("recorded from commit <sha>: <files>")."""
+    from vigil.sync import _git, _repository_of
+
+    agent, files = _committed_recording(spec)
+    if agent is None:
+        return spec, []
+    stored = state.read_spec(spec["project"], spec["job"])
+    if not stored or stored.get("agent") != spec.get("agent"):
+        return spec, []  # the recording moved under this run (an apply, the tick): judged as it is
+    root = Path(spec["root"])
     repo, _why = _repository_of(root)
     head = "?"
     if repo is not None:
@@ -414,7 +430,7 @@ def record_committed_instructions(spec: dict) -> tuple[dict, list[str]]:
         except (OSError, subprocess.TimeoutExpired):
             pass
     state.write_spec(dict(stored, agent=agent))
-    names = ", ".join(os.path.relpath(f, root) for f, _r, _k in files)
+    names = ", ".join(os.path.relpath(f, root) for f in files)
     return dict(spec, agent=agent), [f"recorded from commit {head}: {names}"]
 
 
@@ -425,11 +441,19 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
     either the job is unattended and the drift is not tolerated, or a changed part of the folder's Claude files gives
     a consent reason (`changed_holds`, the reading the tick holds on), in any mode (the security critic, 2026-11-14,
     finding 3), or, for a scheduled run (not `typed` at a terminal), the brief, a CLAUDE.md or a rule file changed
-    (`instruction_drift`), in any mode. Read from the files as they are now; nothing is stored."""
+    and not committed (`instruction_drift`), in any mode; a committed one is judged as recorded, since the fire records
+    it first. Read from the files as they are now; nothing is stored."""
     from vigil.jobfile import changed_holds, folder_settings, session_folders
 
     if spec.get("kind") != "agent":
         return None
+    if not typed:
+        # a scheduled run records a committed brief, CLAUDE.md or rule change before it judges (the fire's
+        # `record_committed_instructions`): status and the fleet strip judge the recording it would leave, so a change
+        # the run accepts reads as cleared, not "next run refused" (the owner's verdict on the sixth run, item 6)
+        agent, _files = _committed_recording(spec)
+        if agent is not None:
+            spec = dict(spec, agent=agent)
     drift = []
     if brief_changed(spec):
         drift.append(f"brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha'][:12]})")
