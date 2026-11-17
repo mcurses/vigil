@@ -324,6 +324,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
             raise JobFileError("precheck looks like a shell command ($(...), a pipe, &&, ; or $VAR), and vigil runs "
                                "no shell: it would be one literal argument, and `test -n \"$(...)\"` would always "
                                "pass; put the check in a script file and name that")
+    for key, argv in (("run", run), ("precheck", precheck)):
+        if argv and _family(os.path.basename(argv[0])) == "sh" and _inline_shell(argv):
+            # vigil starts an argv, but this one asks for a shell: named, not refused (the fifth run of 2026-11-17, finding 3)
+            warnings.append(f"{key} runs a shell on inline code ({os.path.basename(argv[0])} -c): what it runs is this "
+                            "text, read by a shell, not a script file vigil records")
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
     protected = _flag(raw, "protected")
     if protected and kind == "agent":
@@ -460,9 +465,14 @@ _CODE_FLAGS = {"python": ("-c", "-m"), "sh": ("-c",)}
 _VALUE_FLAGS = {"python": {"-X", "-W", "--check-hash-based-pycs"}, "sh": {"-o", "+o", "-O", "+O"}}
 
 
+# the folders macOS protects (System Integrity Protection): a program there changes with the system only
+_SYSTEM_DIRS = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/System/")
+
+
 def unhashed_script(spec: dict) -> str | None:
     """One sentence for a job that runs a script through an interpreter or a wrapper (env, nice, caffeinate, uv, ...)
-    where apply finds no script of its root behind it to record: a change to what it runs is not noticed. A note, not a refusal,
+    where apply finds no script of its root behind it to record, or a program outside its root and outside the system
+    folders: a change to what it runs is not noticed. A note, not a refusal,
     for a job that is not protected (a protected one is refused this shape at apply, `protected_shape`); None else."""
     if spec.get("protected") or spec.get("kind") == "agent" or not spec.get("root"):
         return None
@@ -471,6 +481,11 @@ def unhashed_script(spec: dict) -> str | None:
             continue
         prog = os.path.basename(argv[0])
         if not (_family(prog) or _family(os.path.basename(os.path.realpath(argv[0]))) or prog in _PASS_ON or prog == "uv"):
+            real, top = os.path.realpath(resolve_program(argv)[0]), os.path.realpath(spec["root"])
+            if not real.startswith(top.rstrip(os.sep) + os.sep) and not real.startswith(_SYSTEM_DIRS):
+                # a program outside the folder: no sha covers it (the fifth run of 2026-11-17, finding 2)
+                return (f"no script recorded for {argv[0]}: it lies outside {spec['root']}, so a change to it is not "
+                        "noticed; a script of the folder as the first word is")
             continue
         cwd = spec.get("cwd") or spec["root"]
         found = program_shas(argv, None, cwd, spec["root"])  # by the shape: what apply can record, recorded yet or not
@@ -483,6 +498,21 @@ def unhashed_script(spec: dict) -> str | None:
 # the flags a protected job's interpreter may take before its script: single letters that take no value and run no
 # code (`-c`, `-m`, `-W x`, `-X x`, `-o x` are not among them); the other interpreters take none
 _PLAIN_FLAGS = {"python": set("IuBEsSObqdvPR"), "sh": set("euxv")}
+
+
+def _inline_shell(argv: list[str]) -> bool:
+    """Whether a shell's argv runs code given as text: `-c` among the flags before the first other word (`-ec` too)."""
+    skip = False
+    for a in argv[1:]:
+        if skip:
+            skip = False
+            continue
+        if not a.startswith(("-", "+")) or a == "--":
+            return False
+        if not a.startswith("--") and "c" in a[1:]:
+            return True
+        skip = a in _VALUE_FLAGS["sh"]
+    return False
 
 
 def _family(name: str) -> str | None:
@@ -568,8 +598,8 @@ def changed_programs(spec: dict) -> str | None:
     changed = []
     for f, sha in (spec.get("programs") or {}).items():
         now = _sha(_file_bytes(Path(f))) if os.path.isfile(f) else None
-        if now != sha:
-            changed.append(f"{f} ({'gone' if now is None else f'sha {now}, not {sha}'})")
+        if not sha_matches(sha, now):
+            changed.append(f"{f} ({'gone' if now is None else f'sha {now[:12]}, not {sha[:12]}'})")
     if not changed:
         return None
     return (f"the program it runs changed since apply: {', '.join(changed)}; vigil does not run it until it is "
@@ -617,7 +647,22 @@ def folder_settings(folder: Path) -> dict | None:
 
 
 def _sha(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()[:12]
+    """The full sha256: the gate for a script, a brief and the Claude files, so never cut where it is stored (the
+    security review of 2026-11-17, fifth run, finding 5); it is cut to 12 only where it is printed."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def sha_matches(recorded: str | None, now: str | None) -> bool:
+    """A recorded sha against one taken now. An older vigil stored 12 characters: such a record is compared by its
+    prefix until the next apply records the full one."""
+    if recorded is None or now is None:
+        return recorded == now
+    return now.startswith(recorded) if len(recorded) == 12 and len(now) > 12 else recorded == now
+
+
+def _same_shas(a: dict, b: dict) -> list[str]:
+    """The keys of two {name: sha} maps whose shas differ (a recorded, b now), by `sha_matches`."""
+    return sorted(k for k in set(a) | set(b) if not sha_matches(a.get(k), b.get(k)))
 
 
 # the settings keys known to change nothing about what a session runs: every other key holds for consent and is named,
@@ -980,12 +1025,12 @@ def tree_changes(old: dict, now: dict) -> list[str]:
         return []
     out = []
     for a, b in ((old.get("each") or {}, now.get("each") or {}), (old.get("hook_files") or {}, now.get("hook_files") or {})):
-        out += sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+        out += _same_shas(a, b)
     return out
 
 
 def local_changed(old: dict, now: dict) -> bool:
-    return (old.get("local") or {}).get("sha") != (now.get("local") or {}).get("sha")
+    return not sha_matches((old.get("local") or {}).get("sha"), (now.get("local") or {}).get("sha"))
 
 
 LOCAL_FILES = ("CLAUDE.local.md", ".claude/settings.local.json")
@@ -1000,7 +1045,7 @@ def local_files_changed(old: dict | None, now: dict | None) -> list[str]:
     old, now = old or {}, now or {}
     a, b = old.get("each") or {}, now.get("each") or {}
     out = [rel for rel in sorted({LOCAL_FILES[0], *(old.get("untracked") or []), *(now.get("untracked") or [])})
-           if a.get(rel) != b.get(rel)]
+           if not sha_matches(a.get(rel), b.get(rel))]
     if local_changed(old, now):
         out.append(LOCAL_FILES[1])
     return out
@@ -1034,9 +1079,9 @@ FRAMING = ("You are running unattended as the background job", "Your human is th
 
 
 def brief_digest(path: Path) -> tuple[str, int]:
-    """A short sha256 of the brief file and its line count, as the apply line shows them."""
+    """The sha256 of the brief file and its line count; the apply line shows the sha cut to 12."""
     data = path.read_bytes()
-    return hashlib.sha256(data).hexdigest()[:12], data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+    return _sha(data), data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
 
 
 def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = None) -> dict:

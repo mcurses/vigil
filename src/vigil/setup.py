@@ -73,8 +73,19 @@ def preview(file: Path) -> list[dict]:
                 hold += [f"in the added folder {root}: {r}" for r in settings_hold(folder_settings(root))]
         jobs.append({"name": name, "kind": j.get("kind") or "?", "when": when, "mode": mode,
                      "unattended": mode in config.UNATTENDED_MODES, "protected": bool(j.get("protected")),
-                     "hold": hold, "why": j.get("why") or ""})
+                     "hold": hold, "why": j.get("why") or "", "here": _runs_here(j.get("host"))})
     return jobs
+
+
+def _runs_here(host) -> bool:
+    """Whether a job's `host` names this machine. A host vigil cannot read counts as here: apply's parser refuses it
+    with its sentence, and the folder must not drop out of sight for it."""
+    from vigil.jobfile import host_matches
+
+    hosts = host if isinstance(host, list) else [host]
+    if not hosts or not all(isinstance(h, str) and h for h in hosts):
+        return True
+    return host_matches(hosts)
 
 
 def question(folder: Path, jobs: list[dict]) -> str:
@@ -237,7 +248,17 @@ def repositories_with_jobs(code: Path) -> list[Path]:
         kids = sorted(d for d in code.iterdir() if d.is_dir() and not d.name.startswith("."))
     except OSError:
         return []
-    return [d.resolve() for d in kids if (d / JOB_FILE).is_file()]
+    return [d.resolve() for d in kids if (d / JOB_FILE).is_file() and _has_job_here(d / JOB_FILE)]
+
+
+def _has_job_here(file: Path) -> bool:
+    """A job file with a job for this machine, or one that cannot be read (the tick reports that). A folder whose
+    every job names another host waits for nobody's consent here (the owner's go, 2026-11-17)."""
+    try:
+        jobs = preview(file)
+    except SetupError:
+        return True
+    return not jobs or any(j["here"] for j in jobs)
 
 
 def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, ask=input, plugin: bool = True,
@@ -341,14 +362,13 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
 def plugin_step(code: Path, tty: bool, ask=input) -> list[str]:
     from vigil.agent import claude_bin
 
-    market = next((d for d in (code / "vigil", Path(__file__).resolve().parents[2])
-                   if (d / ".claude-plugin" / "marketplace.json").is_file()), None)
+    market = plugin_source()
     cmds = [f"claude plugin marketplace add {market or '<vigil checkout>'}", "claude plugin install vigil@vigil"]
     claude = claude_bin()
     if not shutil.which(claude) and not Path(claude).exists():
         return ["Claude Code plugin: `claude` not found; later: " + " && ".join(cmds)]
     if market is None:
-        return ["Claude Code plugin: no vigil checkout under the code folder; from one: " + " && ".join(cmds)]
+        return ["Claude Code plugin: this vigil install carries no copy of the plugin; from a vigil checkout: " + " && ".join(cmds)]
     if _plugin_installed(claude):
         return ["the Claude Code plugin is installed"]
     if not tty:
@@ -367,6 +387,14 @@ def plugin_step(code: Path, tty: bool, ask=input) -> list[str]:
         if res.returncode != 0:
             break
     return out
+
+
+def plugin_source() -> Path | None:
+    """The plugin of the vigil that runs: the checkout this package lies in. Never a folder named vigil under the code
+    folder: any repository can be cloned there, and its plugin would install a guard and session-start text of its
+    own (the fifth run of 2026-11-17, finding 7)."""
+    here = Path(__file__).resolve().parents[2]
+    return here if (here / ".claude-plugin" / "marketplace.json").is_file() else None
 
 
 def _plugin_installed(claude: str) -> bool:

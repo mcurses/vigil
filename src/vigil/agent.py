@@ -110,10 +110,10 @@ def brief_changed(spec: dict) -> bool | None:
     a = spec.get("agent") or {}
     if not a.get("brief") or not a.get("brief_sha") or not spec.get("root"):
         return None
-    from vigil.jobfile import brief_digest
+    from vigil.jobfile import brief_digest, sha_matches
 
     try:
-        return brief_digest(Path(spec["root"]) / a["brief"])[0] != a["brief_sha"]
+        return not sha_matches(a["brief_sha"], brief_digest(Path(spec["root"]) / a["brief"])[0])
     except OSError:
         return None
 
@@ -185,38 +185,39 @@ LOCAL_MD = "CLAUDE.local.md"
 
 
 def claude_local_changed(spec: dict) -> list[tuple[str, Path]]:
-    """The folders whose CLAUDE.local.md changed since apply (added, changed or removed): (where, file). Untracked, so
-    no commit gates it: a bypassPermissions run is refused on it, a run in any other mode reads it and says so, and
-    only the person's `vigil apply` records it (the security critic, 2026-11-17, finding 1)."""
-    from vigil.jobfile import session_folders
+    """The Claude files no commit holds that changed since apply (added, changed or removed): each session folder's
+    CLAUDE.local.md and the parents' files of its `untracked` set (above the repository's top, or a parent's
+    CLAUDE.local.md); (where, file). No commit gates them, so a bypassPermissions or dontAsk run is refused on them, a
+    run in any other mode reads them and says so, and only the person's `vigil apply` records them (the owner's
+    verdict on the security review of 2026-11-17, fifth run, finding 1b)."""
+    from vigil.jobfile import folder_settings, session_folders, sha_matches
 
     out = []
     for where, folder, recorded in session_folders(spec):
         if recorded is None:
             continue
-        old = (recorded.get("each") or {}).get(LOCAL_MD)
-        f = folder / LOCAL_MD
-        now = _file_sha(f)
-        if old != now:
-            out.append((where, f))
+        now = folder_settings(folder) or {}
+        names = sorted({LOCAL_MD, *(recorded.get("untracked") or []), *(now.get("untracked") or [])})
+        old, new = recorded.get("each") or {}, now.get("each") or {}
+        out += [(where, Path(os.path.normpath(folder / n))) for n in names if not sha_matches(old.get(n), new.get(n))]
     return out
 
 
-def _file_sha(f: Path) -> str | None:
-    from vigil.jobfile import _file_bytes, _sha
-
-    return _sha(_file_bytes(f)) if f.is_file() or f.is_symlink() else None
+def _local_name(spec: dict, where: str, f: Path) -> str:
+    """A file of `claude_local_changed` in words: the folder's own CLAUDE.local.md by its name, a parent's by its path."""
+    return f"{where}{LOCAL_MD}" if f.name == LOCAL_MD and f.parent == Path(spec["cwd"]) and not where else where + str(f)
 
 
 def claude_local_note(spec: dict) -> str | None:
-    """`CLAUDE.local.md changed since apply (<when>): run `vigil apply` in <dir>`, or None."""
+    """`CLAUDE.local.md changed since apply (<when>): run `vigil apply` in <dir>`, or None; a parent's file by its
+    path."""
     parts = []
     for where, f in claude_local_changed(spec):
         try:
             when = state.iso(_dt.datetime.fromtimestamp(f.lstat().st_mtime).astimezone())
         except OSError:
             when = "removed"
-        parts.append(f"{where}{LOCAL_MD} changed since apply ({when})")
+        parts.append(f"{_local_name(spec, where, f)} changed since apply ({when})")
     return f"{'; '.join(parts)}: run `vigil apply` in {spec['root']}" if parts else None
 
 
@@ -244,9 +245,10 @@ def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
     if brief_changed(spec) or not spec.get("cwd"):
         return None
     mode = (spec.get("agent") or {}).get("permission")
-    claude_local = bool(claude_local_changed(spec))
-    if claude_local and mode == "bypassPermissions":
-        why.append(f"in bypassPermissions a changed {LOCAL_MD} never runs before the person's `vigil apply`")
+    claude_local = [_local_name(spec, w, f) for w, f in claude_local_changed(spec)]
+    if claude_local and mode in ("bypassPermissions", "dontAsk"):
+        why.append(f"in {mode} a changed Claude file no commit holds ({', '.join(claude_local[:4])}) never runs "
+                   "before the person's `vigil apply`")
         return None
     local, names = False, []
     for where, folder, recorded in session_folders(spec):
@@ -259,7 +261,7 @@ def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
         names += [n if not where else str(folder / n) for n in one[1]]
     if not (local or names or claude_local):
         return None
-    return {"leave_out_local": local, "files_changed": bool(names), "files": names, "claude_local": claude_local}
+    return {"leave_out_local": local, "files_changed": bool(names), "files": names, "claude_local": claude_local or False}
 
 
 def _tolerable(folder: Path, recorded: dict, now: dict, mode: str | None, why: list[str],
@@ -267,7 +269,8 @@ def _tolerable(folder: Path, recorded: dict, now: dict, mode: str | None, why: l
     """tolerable_drift for one folder: (local changed, the changed file names), or None."""
     from vigil.jobfile import carries_command, claude_file_kind, local_changed, tree_changes
 
-    names = [n for n in tree_changes(recorded, now) if n != LOCAL_MD]  # its own rule: claude_local_changed
+    untracked = {LOCAL_MD, *(recorded.get("untracked") or []), *(now.get("untracked") or [])}
+    names = [n for n in tree_changes(recorded, now) if n not in untracked]  # their own rule: claude_local_changed
     if names and mode != "auto":
         why.append(f"{where}in {mode} no change to the folder's Claude files runs unapproved")
         return None
@@ -315,7 +318,7 @@ def describe_tolerated(tol: dict, root: str) -> str:
     """The run's note on what it left out and what runs unapproved, with the command that approves it."""
     parts = []
     if tol.get("claude_local"):
-        parts.append(f"reads the folder's changed {LOCAL_MD}")
+        parts.append(f"reads the changed {', '.join(tol['claude_local'][:4])}, which no commit holds")
     if tol["leave_out_local"]:
         parts.append("left out the folder's local Claude settings (.claude/settings.local.json changed since apply)")
     if tol["files_changed"]:
@@ -325,20 +328,111 @@ def describe_tolerated(tol: dict, root: str) -> str:
     return "; ".join(parts) + f"; approve them with `vigil apply` in {root}"
 
 
-def drift_verdict(spec: dict) -> dict | None:
+def _instruction_files(spec: dict) -> list[tuple[Path, str | None, str | None]]:
+    """The brief and the CLAUDE.md and rule files a commit can hold (inside the repository) that differ from what apply
+    recorded: (file, `where` of its folder (see session_folders) or None for the brief, its key in that recording)."""
+    from vigil.jobfile import folder_settings, session_folders, tree_changes
+
+    files: list[tuple[Path, str | None, str | None]] = []
+    if brief_changed(spec):
+        files.append((Path(spec["root"]) / spec["agent"]["brief"], None, None))
+    for where, folder, recorded in session_folders(spec):
+        if recorded is None:
+            continue
+        now = folder_settings(folder) or {}
+        untracked = {LOCAL_MD, *(recorded.get("untracked") or []), *(now.get("untracked") or [])}
+        files += [(Path(os.path.normpath(folder / n)), where, n) for n in tree_changes(recorded, now)
+                  if n not in untracked and (Path(n).name == "CLAUDE.md" or "/.claude/rules/" in "/" + n)]
+    return files
+
+
+def instruction_drift(spec: dict) -> list[str]:
+    """For a scheduled run: the brief and the CLAUDE.md and rule files inside the repository that differ from what
+    apply recorded and that no commit holds, each with what clears it, in words. Such a run reads committed
+    instructions only, in every mode: an uncommitted change refuses it until it is committed (the owner's verdict on
+    the security review of 2026-11-17, fifth run, finding 1a); a committed one is recorded at the fire
+    (`record_committed_instructions`) and the run goes on. A `vigil run` typed at a terminal reads them as they are."""
+    from vigil.sync import not_committed
+
+    out = []
+    for f, _rec, _key in _instruction_files(spec):
+        why = not_committed(f, Path(spec["root"]))
+        if why:
+            out.append(f"{why}: a scheduled run reads committed instructions only; commit it, and the run records it")
+    return out
+
+
+def record_committed_instructions(spec: dict) -> tuple[dict, list[str]]:
+    """At a scheduled fire: the changed brief, CLAUDE.md and rule files that pass the tick's commit gate (the bytes
+    HEAD holds, tracked, not ignored) are recorded, as the tick would record them, and the run goes on: a commit
+    clears it (the coordinator's correction, 2026-11-17). Only those files' entries change; anything else that drifted
+    stays as it was recorded and is judged as before. Nothing is recorded while any of them is uncommitted (that run
+    refuses). Returns the spec to run with and the lines to log ("recorded from commit <sha>: <files>")."""
+    import copy
+
+    from vigil.jobfile import _added, _file_bytes, _sha, brief_digest
+    from vigil.sync import _git, _repository_of, not_committed
+
+    files = _instruction_files(spec)
+    if not files:
+        return spec, []
+    root = Path(spec["root"])
+    shas = {}
+    for f, _rec, _key in files:
+        before = _sha(_file_bytes(f)) if f.is_file() else None
+        if not_committed(f, root):
+            return spec, []
+        after = _sha(_file_bytes(f)) if f.is_file() else None
+        if before != after:  # changed while the gate looked: left to the next fire
+            return spec, []
+        shas[f] = after
+    stored = state.read_spec(spec["project"], spec["job"])
+    if not stored or stored.get("agent") != spec.get("agent"):
+        return spec, []  # the recording moved under this run (an apply, the tick): judged as it is
+    agent = copy.deepcopy(spec["agent"])
+    targets = {"": agent.get("folder_settings")} | {_added(d): rec for d, rec in (agent.get("dir_settings") or {}).items()}
+    for f, where, key in files:
+        if where is None:
+            if shas[f] is None:
+                return spec, []  # the brief is gone: the run fails on it as before
+            agent["brief_sha"], agent["brief_lines"] = brief_digest(f)
+            continue
+        target = targets.get(where)
+        if not isinstance(target, dict) or "tree" not in target or "each" not in target:
+            return spec, []  # an older vigil's recording: the tick re-records it whole
+        if shas[f] is None:
+            target["each"].pop(key, None)
+        else:
+            target["each"][key] = shas[f]
+        each = target["each"]
+        target["tree"] = _sha(repr(sorted(each.items())).encode()) if each else None
+    repo, _why = _repository_of(root)
+    head = "?"
+    if repo is not None:
+        try:
+            head = _git(repo, "rev-parse", "--short=12", "HEAD").stdout.strip() or "?"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    state.write_spec(dict(stored, agent=agent))
+    names = ", ".join(os.path.relpath(f, root) for f, _r, _k in files)
+    return dict(spec, agent=agent), [f"recorded from commit {head}: {names}"]
+
+
+def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
     """What a run of this agent job would do about drift since apply, for the run itself and for `vigil status` and
     the fleet strip: {"drift": [sentences], "unattended": bool, "tolerated": tolerable_drift or None, "refused": bool,
     "why": [why it is refused, beyond the drift]}; None when nothing drifted. A run is refused when it drifted and
     either the job is unattended and the drift is not tolerated, or a changed part of the folder's Claude files gives
     a consent reason (`changed_holds`, the reading the tick holds on), in any mode (the security critic, 2026-11-14,
-    finding 3). Read from the files as they are now; nothing is stored."""
+    finding 3), or, for a scheduled run (not `typed` at a terminal), the brief, a CLAUDE.md or a rule file changed
+    (`instruction_drift`), in any mode. Read from the files as they are now; nothing is stored."""
     from vigil.jobfile import changed_holds, folder_settings, session_folders
 
     if spec.get("kind") != "agent":
         return None
     drift = []
     if brief_changed(spec):
-        drift.append(f"brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha']})")
+        drift.append(f"brief {spec['agent']['brief']} changed since apply (recorded sha {spec['agent']['brief_sha'][:12]})")
     settings_now = folder_settings_changed(spec)
     if settings_now:
         drift.append(settings_now)
@@ -351,7 +445,8 @@ def drift_verdict(spec: dict) -> dict | None:
         for where, folder, recorded in session_folders(spec):
             if recorded is not None:
                 held += [where + r for r in changed_holds(recorded, folder_settings(folder) or {}, run=True)]
-        why += held
+    held += [] if typed else instruction_drift(spec)
+    why += held
     tolerated = tolerable_drift(spec, why if not held else []) if unattended and not held else None
     refused = bool(held) or (unattended and not tolerated)
     if refused:

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 
-from vigil import agent, config, state
+from vigil import agent, state
 from vigil.board import attention_items
 
 PROFILE = "default"
@@ -73,6 +74,15 @@ WAITING_KINDS = frozenset({"permission prompt", "input needed", "dialog open", "
                            "goal proposal"})
 
 
+NAME_CHARS = 40  # a session's name on the strip: this long at most, plain characters only
+
+
+def _plain(text: str) -> str:
+    """A session's name or folder as the strip sends it to a board: letters, digits, space and `._:/-`, cut to
+    NAME_CHARS; a name is free text and a folder's path names clients and people (the fifth run of 2026-11-17, finding 4)."""
+    return re.sub(r"[^A-Za-z0-9 ._:/-]", "", text)[:NAME_CHARS].strip()
+
+
 def session_rows(items: list[dict]) -> list[dict]:
     """One row per live session (one with a process): waiting first, then working, then idle. Finished or dead
     sessions (listed without a process) are not fleet."""
@@ -91,8 +101,8 @@ def session_rows(items: list[dict]) -> list[dict]:
             word, dot, rank = "idle", "muted", 2
         uuid = it.get("sessionId") or ""
         row = {
-            "session": (it.get("name") or it.get("id") or uuid[:8] or "?")[:80],
-            "folder": config.short(it["cwd"]) if it.get("cwd") else "-",
+            "session": _plain(it.get("name") or "") or _plain(it.get("id") or "") or uuid[:8] or "?",
+            "folder": _plain(os.path.basename(it["cwd"].rstrip("/"))) or "-" if it.get("cwd") else "-",
             "state": {"state": dot, "text": word},
             "since": _started(it),
             "question": shown,

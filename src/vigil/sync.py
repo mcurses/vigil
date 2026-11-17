@@ -21,8 +21,8 @@ import sys
 from pathlib import Path
 
 from vigil import config, launchd, state
-from vigil.jobfile import (RESERVED_PROJECT, Job, JobFileError, claude_files, load, program_shas, this_host,
-                           uncommitted_claude_files)
+from vigil.jobfile import (RESERVED_PROJECT, Job, JobFileError, claude_files, load, program_shas, sha_matches,
+                           this_host, uncommitted_claude_files)
 from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = RESERVED_PROJECT, "sync"
@@ -116,7 +116,9 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     if conflicts:
         # the folder's untracked CLAUDE.local.md or local settings changed: the folder waits for the person's
         # `vigil apply`, and nothing of it is recorded (the security critic, 2026-11-17, finding 1)
-        waits = all(c.local for c in conflicts)
+        # a conflict that waits for the person's yes on a terminal (a job turning protected, Claude files that run
+        # commands) is held too: nothing is wrong with the folder (the owner's go, 2026-11-17)
+        waits = all(c.local or c.held for c in conflicts)
         entry.update(state="held" if waits else "conflict",
                       detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
         return
@@ -238,7 +240,7 @@ def changed_since_trust(root: Path, project) -> str | None:
     if recorded is None:
         return f"no repository, and no record of what `vigil trust` saw (trusted by an older vigil): `vigil trust {_short(str(root))}` again"
     now = _shas(gated_paths(root, project))
-    diff = [_short(p) for p in sorted(set(now) | set(recorded)) if now.get(p) != recorded.get(p)]
+    diff = [_short(p) for p in sorted(set(now) | set(recorded)) if not sha_matches(recorded.get(p), now.get(p))]
     if not diff:
         return None
     return (f"no repository, and changed since `vigil trust`: {', '.join(diff)}; waits for `vigil trust "
@@ -291,6 +293,22 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
     return out
 
 
+def not_committed(p: Path, root: Path) -> str | None:
+    """Why a file is not what its repository's HEAD holds (`_uncommitted`, named from `root`), or None when it is; a
+    removed file is committed when HEAD no longer holds it either."""
+    if p.exists() or p.is_symlink():
+        return next(iter(_uncommitted(root, [p])), None)
+    d = next((d for d in p.parents if d.is_dir()), p.parent)
+    repo, _why = _repository_of(d)
+    if repo is None or not p.is_relative_to(repo):
+        return f"{p}: removed, outside any git repository, so nothing counts as committed"
+    try:
+        held = _git(repo, "cat-file", "-e", f"HEAD:{p.relative_to(repo)}").returncode == 0
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{p}: git failed: {_short_error(str(e))}"
+    return f"{p}: removed, but the last commit still holds it" if held else None
+
+
 def record_from_commit(spec: dict) -> tuple[bool, str]:
     """A protected job recorded by an older vigil, without program hashes: its scripts' hashes taken from what the
     commit holds, once, without a person (the owner's verdict on the security critic's third run, 2026-11-17, finding
@@ -335,7 +353,7 @@ def record_from_commit(spec: dict) -> tuple[bool, str]:
     stored.update(programs=shas, programs_from_commit={"commit": head, "at": state.iso(state.now()), "shown": False})
     state.write_spec(stored)
     return True, (f"{spec['project']}/{spec['job']}: script recorded from the commit {head} "
-                  f"({', '.join(f'{f} sha {h}' for f, h in shas.items())})")
+                  f"({', '.join(f'{f} sha {h[:12]}' for f, h in shas.items())})")
 
 
 def _repository_of(folder: Path) -> tuple[Path | None, str]:

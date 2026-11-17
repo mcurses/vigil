@@ -337,13 +337,17 @@ def cmd_cost(args) -> int:
 
 def cmd_run(args) -> int:
     spec = _resolve_spec(args.job, args.file)
+    before = state.read_heartbeat(spec["project"], spec["job"])
     code = runner.run_job(spec, "manual")
     hb = state.read_heartbeat(spec["project"], spec["job"])
-    if hb.get("last_start") and hb.get("last_trigger") == "manual" and hb.get("last_log"):
-        print(f"{spec['project']}/{spec['job']}: {hb.get('last_result')} (exit {hb.get('last_exit')}, "
+    name = f"{spec['project']}/{spec['job']}"
+    if hb.get("last_log") and hb.get("last_log") != before.get("last_log") and hb.get("last_trigger") == "manual":
+        print(f"{name}: {hb.get('last_result')} (exit {hb.get('last_exit')}, "
               f"{format_duration(hb.get('last_duration_s'))})  log {hb.get('last_log')}")
-    else:
-        print(f"{spec['project']}/{spec['job']}: already running, skipped")
+    elif runner.live_wrapper(hb):
+        print(f"{name}: already running, skipped")
+    else:  # it did not run and nothing runs: say why, not "already running" (an unknown kind, a one-off done)
+        print(f"{name}: not run: {hb.get('last_error') or 'see the lines above'}")
     return code
 
 

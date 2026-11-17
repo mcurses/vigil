@@ -77,6 +77,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
     running = hb.get("state") == "running" and _same_process(hb.get("wrapper_pid"), hb.get("wrapper_start"))
     crashed = hb.get("state") == "running" and not running
+    if not running and sched.keepalive and is_loaded and hb.get("wrapper_pid") and loaded[spec["label"]] == hb["wrapper_pid"]:
+        running, crashed = True, False  # launchd runs the very wrapper the heartbeat recorded: running, whatever it says
     # late counts from the last fire's end, a skip too: a job held by its usage gate fires on time and reads "held"
     # (the owner's verdict on the leanness critic, 2026-11-16); late means launchd stopped firing it
     late = None if running else sched.late_since(now, last_end, applied_at, int(spec["grace_s"]))

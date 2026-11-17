@@ -142,8 +142,15 @@ def run_job(spec: dict, trigger: str) -> int:
 
 
 def _refuse(spec: dict, trigger: str, error: str) -> int:
-    """A run that does not start: a log that says why, and a failed result with the reason."""
+    """A run that does not start: a log that says why, and a failed result with the reason.
+
+    Not while a wrapper of this job is alive: the refusal comes before the job's lock, and its "failed" would
+    overwrite the live run's heartbeat and clear its wrapper pid (the owner's go, 2026-11-17). It writes nothing then
+    and says the job is already running."""
     project, job = spec["project"], spec["job"]
+    if live_wrapper(state.read_heartbeat(project, job)):
+        print(f"vigil: {project}/{job} is already running; not refused over it ({error})", file=sys.stderr)
+        return 0
     jdir = state.ensure_dir(state.job_dir(project, job))
     start = state.now()
     log_path = _new_log(jdir, start, trigger)
@@ -187,6 +194,14 @@ def _proc_start(pid: int) -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip() or None
+
+
+def live_wrapper(hb: dict) -> int | None:
+    """The pid of a wrapper this heartbeat records as running and that is still that process; never this one."""
+    wpid = hb.get("wrapper_pid")
+    if hb.get("state") == "running" and wpid and wpid != os.getpid() and _same_process(wpid, hb.get("wrapper_start")):
+        return wpid
+    return None
 
 
 def _same_process(pid: int | None, start: str | None) -> bool:
@@ -395,7 +410,15 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     result, code, error = "failed", 1, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
-        verdict = agent.drift_verdict(spec) or {"drift": [], "tolerated": None, "refused": False}  # what vigil status shows
+        if trigger != "manual":
+            # a commit clears it: a changed brief, CLAUDE.md or rule file the commit holds is recorded here, as the
+            # tick would, and the run goes on (finding 1a, 2026-11-17 run 5, with the coordinator's correction)
+            spec, recorded = agent.record_committed_instructions(spec)
+            for line in recorded:
+                log.write(f"# vigil: {line}\n")
+                print(f"vigil: {project}/{job}: {line}", file=sys.stderr)
+        verdict = (agent.drift_verdict(spec, typed=trigger == "manual")  # status shows a scheduled run's
+                   or {"drift": [], "tolerated": None, "refused": False})
         drift, tolerated, refused = verdict["drift"], verdict["tolerated"], verdict["refused"]
         for line in drift:
             log.write(f"# {line}; " + ("the run is refused" if refused else "the run goes ahead" if tolerated
@@ -412,6 +435,10 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write(f"# vigil: {extra['unapproved']}\n")
                 if tolerated["leave_out_local"]:
                     run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
+            if not tolerated and drift and (note := agent.claude_local_note(spec)):
+                # an attended mode reads the changed files no commit holds and says so (finding 1b, 2026-11-17 run 5)
+                extra["unapproved"] = note
+                log.write(f"# vigil: {note}\n")
             if run_spec is spec and agent.local_left_out(spec):
                 # an attended mode too: neither an allow rule nor an env block of an unapproved local settings file
                 # reaches a session (the security critic, 2026-11-17, finding 1)

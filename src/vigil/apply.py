@@ -60,9 +60,23 @@ def _resolved(spec: dict) -> dict:
     return {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
 
 
+def _as_recorded(old, new):
+    """`new` with each full sha that an older vigil's 12-character record matches by its prefix written as that
+    record, and a tree's sha as recorded when its files are: storing the full sha is no change (the security review of
+    2026-11-17, fifth run, finding 5)."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        out = {k: _as_recorded(old[k], v) if k in old else v for k, v in new.items()}
+        if "tree" in out and "each" in out and out["each"] == old.get("each"):
+            out["tree"] = old.get("tree")
+        return out
+    if isinstance(old, str) and isinstance(new, str) and len(old) == 12 and len(new) == 64 and new.startswith(old):
+        return old
+    return new
+
+
 def changed_keys(old_spec: dict | None, spec: dict) -> list[str]:
     old = _comparable(old_spec) or {}
-    new = _comparable(spec) or {}
+    new = _as_recorded(old, _comparable(spec) or {})
     return sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
 
 
@@ -71,6 +85,7 @@ def changed_fields(old_spec: dict | None, spec: dict) -> str:
     hide a new command, permission, cwd, env or precheck behind "launchd agent changes". The agent table is shown
     field by field, so no change hides behind a cut or an identical summary."""
     old = _comparable(old_spec) or {}
+    spec = _as_recorded(old, spec)
     parts = []
     for k in changed_keys(old_spec, spec):
         if k != "agent":
@@ -93,7 +108,7 @@ def _agent_field(a: dict, sub: str) -> str:
         return "-"
     if sub == "brief":
         if a.get("brief_sha"):
-            return f"brief {v} (sha {a['brief_sha']}, {a.get('brief_lines')} lines)"
+            return f"brief {v} (sha {a['brief_sha'][:12]}, {a.get('brief_lines')} lines)"
         return f"brief {v} (content not recorded; apply records it)"
     if sub == "add_dirs":
         return "also works in " + ", ".join(v)
@@ -105,16 +120,16 @@ def _agent_field(a: dict, sub: str) -> str:
             return "recorded by an older vigil"
         n, carry = len(v.get("each") or {}), v.get("carry") or {}
         parts = [f"the folder's Claude files (.claude/, CLAUDE.md, .mcp.json): {n} file{'s' if n != 1 else ''} (sha "
-                 f"{v['tree'] or '-'})" + (f", {len(carry)} carrying a command: " + "; ".join(f"{k} {w}" for k, w in
+                 f"{(v['tree'] or '-')[:12]})" + (f", {len(carry)} carrying a command: " + "; ".join(f"{k} {w}" for k, w in
                                                                                          list(carry.items())[:4]) if carry else "")]
         if v.get("hook_files"):
             k = len(v["hook_files"])
             parts.append(f"the hooks run {k} file{'s' if k != 1 else ''} outside them: "
-                         + ", ".join(f"{f} (sha {sha})" for f, sha in list(v["hook_files"].items())[:4])
+                         + ", ".join(f"{f} (sha {(sha or '-')[:12]})" for f, sha in list(v["hook_files"].items())[:4])
                          + (f" and {k - 4} more" if k > 4 else ""))
         if v.get("local"):
             hold = v["local"].get("hold") or []
-            parts.append(f"the folder's local Claude settings (sha {v['local']['sha']})" + (": " + "; ".join(hold) if hold else ""))
+            parts.append(f"the folder's local Claude settings (sha {(v['local']['sha'] or '-')[:12]})" + (": " + "; ".join(hold) if hold else ""))
         return "; ".join(parts)
     return str(v)
 
@@ -138,18 +153,28 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
             continue
         warnings = list(job.warnings)
         if job.kind == "agent":
-            from vigil.agent import check_profile, folder_trusted
+            from vigil.agent import check_profile, folder_trusted, profile_dir
 
             problem = check_profile(job.agent["account"])
+            if problem and not profile_dir(job.agent["account"]).is_dir():
+                if state.read_spec(job.project, job.name) is None:
+                    # a profile this Mac does not have, for a job not installed here: another person's (or another
+                    # Mac's) profile, like a host that is not this machine (the owner's go, 2026-11-17)
+                    p.changes.append(Change("skip", job.project, job.name, job.label,
+                                            f"profile {job.agent['account']} is not this person's profile: none on this Mac"))
+                    continue
+                # installed here, and its profile's folder is gone: loud, and the job stays (the coordinator's correction)
+                problem = f"profile {job.agent['account']} not found on this Mac ({profile_dir(job.agent['account'])} is gone)"
             if problem:
                 p.changes.append(Change("conflict", job.project, job.name, job.label, problem))
+                wanted.add(job.name)  # still in the file: an installed job stays, it is not removed for this
                 continue
             if folder_trusted(job.agent["account"], job.cwd or job.root) is False:
                 warnings.append(f"profile {job.agent['account']} has not trusted {job.cwd or job.root}: run claude there "
                                 "once under that profile, or the run fails")
         wanted.add(job.name)
         old_spec = state.read_spec(job.project, job.name)
-        if old_spec and old_spec.get("done_at") and _comparable(old_spec) == _comparable(job.to_spec()):
+        if old_spec and old_spec.get("done_at") and not changed_keys(old_spec, job.to_spec()):
             # a one-off that has had its run: the entry may stay in the file; a changed entry is a new one-off
             p.changes.append(Change("done", job.project, job.name, job.label, f"ran once, {old_spec['done_at']}"))
             continue
@@ -408,6 +433,11 @@ def execute(p: Plan) -> list[str]:
             launcher = launchd.launcher_path(c.project, c.job)
             text = launchd.launcher_script(c.spec)
             differed = launcher.exists() and launcher.read_text() != text
+            # unchanged but for a sha an older vigil cut to 12 characters: the full one is stored now (finding 5)
+            full = {k: c.spec[k] for k in ("agent", "programs") if k in c.spec and old.get(k) != c.spec[k]}
+            if full:
+                old = dict(old, **full)
+                state.write_spec(old)
             if differed or not launcher.exists() or old.get("launcher_sha") != _launcher_sha(c.spec):
                 launchd.write_launcher(c.spec)
                 state.write_spec(dict(old, launcher_sha=_launcher_sha(c.spec)))

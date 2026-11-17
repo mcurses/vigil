@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import getpass
+import hashlib
 import json
 import os
 import shutil
@@ -279,16 +280,25 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
 def job_cards(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
     """One small card per job on the Jobs tab, four to a row, ordered by project so a project's cards sit together
     (the reader's word, 2026-11-07: cards, not rows). The label names project and job, the value is the state, the
-    line below gives last and next run, and a warn or bad card says why. Keys are job-<project>-<job>, so the feed
-    can retire the card of a job that is gone."""
+    line below gives last and next run, and a warn or bad card says why. Keys are `card_key`, so the feed can retire
+    the card of a job that is gone."""
     made = {}
     ordered = sorted(jobs, key=lambda j: (j["project"] == PROJECT, j["project"], j["job"]))
     for i, j in enumerate(ordered):
-        made[f"job-{j['project']}-{j['job']}"] = ("Metric", _card(j, now), {
+        made[card_key(j)] = ("Metric", _card(j, now), {
             "section": "jobs", "size": "s", "order": 10 * (i + 1),
             "why": (f"{j['project']}/{j['job']}: its state, last and next run" + (f"; {j['why']}" if j.get("why") else ""))[:200],
         })
     return made
+
+
+def card_key(j: dict) -> str:
+    """A job's card key: `job-` and a short sha of its folder, then the job's name. A project's name and a job's may
+    both hold `-`, so `job-<project>-<job>` let two projects write one card (the fifth run of 2026-11-17, finding 6);
+    the folder holds one project, and the sha has a fixed length. A card under the old key is retired on the next
+    feed (`_retire_cards`), so none shows twice."""
+    where = j.get("root") or f"project:{j['project']}"
+    return f"job-{hashlib.sha256(where.encode()).hexdigest()[:10]}-{j['job']}"
 
 
 def _card(j: dict, now: dt.datetime) -> dict:
