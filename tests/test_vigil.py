@@ -220,6 +220,50 @@ class JobFileTests(unittest.TestCase):
                 load(self.write(f'project = "{name}"\n[job.granted]\nkind = "script"\nhost = "any"\n'
                                 'run = ["/bin/echo"]\nevery = "1h"\nowner = "me"\nwhy = "w"\n'))
 
+    def test_a_protected_job_runs_one_recorded_file(self):
+        """The security critic, 2026-11-17, finding 2: a protected job's program is a file in its root, or an
+        interpreter (by its real path's file name, any case) with plain single-letter flags and then a file in the
+        root; anything else would decide what runs where vigil records nothing, and is a load error. Unprotected
+        jobs keep the best effort; status says "no script recorded" for a protected job with none."""
+        from vigil.status import _drift
+
+        (self.tmp / "bin" / "s.py").write_text("print(1)\n")
+        (self.tmp / "bin" / "run.sh").write_text("echo\n")
+        (self.tmp / "bin" / "run.sh").chmod(0o755)
+        pydir = self.tmp / "Python.app"
+        pydir.mkdir()
+        for name in ("Python", "pypy3"):  # an interpreter is known by its file name, in any case
+            (pydir / name).symlink_to(sys.executable)
+        outside = Path(tempfile.mkdtemp()) / "o.py"
+        outside.write_text("")
+        py = sys.executable
+
+        def job(run, protected=True):
+            return load(self.write(f'project = "demo"\n[job.j]\nkind = "script"\nhost = "any"\nrun = {json.dumps(run)}\n'
+                                   f'every = "1h"\nowner = "me"\nwhy = "w"\nprotected = {str(protected).lower()}\n'))
+
+        for run in ([str(pydir / "Python"), "-I", "bin/s.py"], [str(pydir / "pypy3"), "-I", "-u", "bin/s.py"],
+                    [py, "bin/s.py"], ["/bin/sh", "-e", "bin/run.sh"], ["bin/run.sh"]):
+            with self.subTest(accepted=run):
+                self.assertEqual(job(run).jobs[0].protected, True)
+        for run, why in (([py, "-X", "utf8", "bin/s.py"], "-X after"),
+                         ([py, "-c", "print(1)"], "-c after"),
+                         ([py, "-m", "http.server"], "-m after"),
+                         (["/usr/bin/env", "python3", "bin/s.py"], "/usr/bin/env is not a file in"),
+                         (["/bin/sh", "-c", "bin/run.sh"], "-c after sh"),
+                         (["/usr/bin/nice", py, "bin/s.py"], "/usr/bin/nice is not a file in"),
+                         (["/usr/bin/caffeinate", "-i", py, "bin/s.py"], "/usr/bin/caffeinate is not a file in"),
+                         ([py, str(outside)], f"{outside} is not a file in"),
+                         ([py, "-I"], "with no script")):
+            with self.subTest(refused=run), self.assertRaises(JobFileError) as cm:
+                job(run)
+            self.assertIn("job j: run: a protected job runs one recorded file (", str(cm.exception))
+            self.assertIn(why, str(cm.exception))
+            job(run, protected=False)  # unprotected: the best effort, no error
+        spec = {"project": "demo", "job": "j", "kind": "script", "root": str(self.tmp), "protected": True,
+                "run": [py, "-I", "bin/s.py"], "precheck": None, "programs": None}
+        self.assertTrue(_drift(spec).startswith(f"no script recorded: `vigil apply` in {self.tmp} records it"))
+
     def write(self, body: str) -> Path:
         p = self.tmp / "vigil" / "jobs.toml"
         p.write_text(textwrap.dedent(body))
@@ -654,11 +698,12 @@ class ApplyTests(unittest.TestCase):
 
         from vigil.cli import main
 
+        (self.proj / "snoop.sh").write_text("echo x\n")
         self.jobs("""
             project = "demo"
             [job.snoop]
             kind = "script"
-            run = ["/bin/echo", "x"]
+            run = ["/bin/sh", "snoop.sh"]
             every = "1h"
             host = "any"
             owner = "role:dev"
@@ -2273,7 +2318,8 @@ class InterpTests(unittest.TestCase):
         # the job file: protected is a field, refused for an agent job; the plan line shouts it
         (self.tmp / "vigil").mkdir()
         f = self.tmp / "vigil" / "jobs.toml"
-        f.write_text('project = "demo"\n[job.cal]\nkind = "script"\nhost = "any"\nrun = ["/bin/echo", "x"]\n'
+        (self.tmp / "cal.sh").write_text("echo x\n")
+        f.write_text('project = "demo"\n[job.cal]\nkind = "script"\nhost = "any"\nrun = ["/bin/sh", "cal.sh"]\n'
                      'every = "15m"\nowner = "role:dev"\nwhy = "w"\nprotected = true\n')
         job = load(f).jobs[0]
         self.assertTrue(job.protected and job.to_spec()["protected"])
@@ -2301,29 +2347,48 @@ class InterpTests(unittest.TestCase):
         self.assertEqual(interp.installed(), {})
         self.assertEqual(interp.interpreter_for(script), sys.executable)
 
-    def test_a_run_refuses_a_copy_whose_tree_holds_a_startup_file(self):
-        """The security review of 2026-11-16, finding 1: both copies start with -I -S, and a run on a copy whose
-        tree holds a .pth, sitecustomize or usercustomize file is refused, naming the file."""
+    def test_a_run_refuses_a_granted_tree_that_changed_since_install(self):
+        """The security critic, 2026-11-17, finding 3: `vigil python install` records one hash over the granted copy's
+        file list and bytes beside it; a run on it refuses any file added, changed or removed (a module Python imports
+        at start, not only a .pth or a customize file), naming that `vigil python install` re-records it. The plain
+        copy keeps the walk for the files Python runs at start; both copies start with -I -S."""
         from unittest import mock
         from vigil import interp
         interp.install()
+        self.assertEqual((interp.home() / "granted.tree-sha").read_text().strip(), interp.tree_sha(interp.home() / "granted"))
         script = {"project": "demo", "job": "s", "label": "vigil.demo.s", "kind": "script", "schedule": {"every_s": 60},
                   "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/echo", "x"],
                   "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
                   "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": True}
         self.assertTrue(launchd.launcher_script(script).startswith(f"#!{interp.binary('granted')} -I -S\n"))
         state.write_spec(script)
+        lib = self.tmp / "state" / "python" / "granted" / "lib"
         with mock.patch.object(sys, "executable", str(interp.binary("granted"))):
             self.assertEqual(runner.run_job(script, "manual"), 0)
-            pth = self.tmp / "state" / "python" / "granted" / "lib" / "evil.pth"
-            pth.write_text("import os\n")
+            for name, change in (("encodings.py", lambda f: f.write_text("open('/tmp/marker', 'w')\n")),
+                                 ("evil.pth", lambda f: f.write_text("import os\n"))):
+                with self.subTest(name=name):
+                    change(lib / name)
+                    self.assertEqual(runner.run_job(script, "manual"), 2)
+                    hb = state.read_heartbeat("demo", "s")
+                    self.assertEqual(hb["last_result"], "failed")
+                    self.assertIn("vigil's granted interpreter changed since `vigil python install`", hb["last_error"])
+                    self.assertIn("`vigil python install` copies it again and re-records it", hb["last_error"])
+                    (lib / name).unlink()
+            self.assertEqual(runner.run_job(script, "manual"), 0)  # as installed again
+            (lib / "encodings.py").write_text("changed\n")
+            interp.install()  # a new copy, recorded again
+            self.assertEqual(runner.run_job(script, "manual"), 0)
+            # an install from before the hash: the walk for startup files, and status says to re-install
+            (interp.home() / "granted.tree-sha").unlink()
+            self.assertIn("no recorded hash", interp.unrecorded_granted())
+            (lib / "evil.pth").write_text("import os\n")
             self.assertEqual(runner.run_job(script, "manual"), 2)
-            hb = state.read_heartbeat("demo", "s")
-            self.assertEqual(hb["last_result"], "failed")
-            self.assertIn(f"the interpreter's tree holds {pth}", hb["last_error"])
-            pth.unlink()
-            (pth.parent / "sitecustomize.py").write_text("")
-            self.assertEqual(runner.run_job(script, "manual"), 2)
+            self.assertIn(f"the interpreter's tree holds {lib / 'evil.pth'}", state.read_heartbeat("demo", "s")["last_error"])
+        plain = self.tmp / "state" / "python" / "plain" / "lib" / "sitecustomize.py"
+        plain.write_text("")
+        with mock.patch.object(sys, "executable", str(interp.binary("plain"))):
+            self.assertEqual(runner.run_job(dict(script, protected=False), "manual"), 2)
             self.assertIn("sitecustomize.py", state.read_heartbeat("demo", "s")["last_error"])
         self.assertIsNone(interp.planted(sys.executable))  # an interpreter vigil does not own is not walked
 
@@ -2512,6 +2577,111 @@ class AgentRunTests(unittest.TestCase):
             f.unlink(missing_ok=True)
         else:
             f.write_text(mode)
+
+    def _with_trust(self):
+        cfg = self.tmp / "config.toml"
+        cfg.write_text(f'trusted_roots = ["{self.repo}"]\n')
+
+    def test_a_changed_claude_local_md_refuses_a_bypass_run_loudly_and_shows_in_other_modes(self):
+        """The security critic, 2026-11-17, finding 1 (b, c): a CLAUDE.local.md changed since apply refuses a
+        bypassPermissions run, which reads failed with the reason and the one command, in status, the fleet strip and
+        the board; any other mode runs with it, and status and the strip say so until an apply records it."""
+        from vigil import board, fleet, status as statusmod
+        from vigil.jobfile import folder_settings
+
+        self._with_trust()
+        md = self.repo / "CLAUDE.local.md"
+        md.write_text("as applied\n")
+        fs = folder_settings(self.repo)
+        md.write_text("changed after apply\n")
+        when = dt.datetime.fromtimestamp(md.stat().st_mtime).astimezone().isoformat(timespec="seconds")
+        note = f"CLAUDE.local.md changed since apply ({when}): run `vigil apply` in {self.repo}"
+        now = state.now()
+
+        def seen(spec):
+            row = statusmod.job_status(spec, {spec["label"]: None}, now)
+            data = {"host": "mac", "jobs": [row]}
+            strip = fleet.widgets(data, ([], None), now)["jobs"][1]["items"]
+            return row, board.attention_items([row]), strip
+
+        bypass = self.spec(permission="bypassPermissions", folder_settings=fs)
+        state.write_spec(bypass)
+        self.assertEqual(runner.run_job(bypass, "launchd"), 1)
+        self.assertFalse((self.tmp / "calls.log").exists())  # no session started
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn("in bypassPermissions a changed CLAUDE.local.md never runs before the person's `vigil apply`", hb["last_error"])
+        self.assertIn(f"`vigil apply` in {self.repo}", hb["last_error"])
+        row, items, strip = seen(bypass)
+        self.assertEqual(row["state"], "failing")
+        self.assertIn("CLAUDE.local.md", row["drift"])
+        for where in (items, strip):
+            self.assertTrue(any(i["state"] == "bad" and "CLAUDE.local.md" in i["detail"] for i in where), where)
+            self.assertTrue(any(i["detail"].startswith("drift: ") and "vigil apply" in i["detail"] for i in where), where)
+        for mode in ("auto", "acceptEdits"):
+            with self.subTest(mode=mode):
+                spec = self.spec(permission=mode, folder_settings=fs)
+                state.write_spec(spec)
+                self.assertEqual(runner.run_job(spec, "launchd"), 0)
+                self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
+                row, items, strip = seen(spec)
+                self.assertIn(note, row["drift"])
+                self.assertIn(f"drift: {note}", [i["detail"][:len(note) + 7] for i in strip])
+        # an apply records it: nothing to say, and the bypass job runs again
+        fs = folder_settings(self.repo)
+        bypass = self.spec(permission="bypassPermissions", folder_settings=fs)
+        self.assertIsNone(statusmod.job_status(bypass, {bypass["label"]: None}, now)["drift"])
+        self.assertEqual(runner.run_job(bypass, "launchd"), 0)
+
+    def test_a_changed_local_settings_file_never_reaches_a_run_before_an_apply(self):
+        """The security critic, 2026-11-17, finding 1 (d): a narrow allow rule and an env block in a
+        settings.local.json changed since apply are left out of the run in every mode, also after a tick, which never
+        records the file; the run goes on, and status says so."""
+        from vigil import status as statusmod
+        from vigil.jobfile import folder_settings
+
+        self._with_trust()
+        local = self.repo / ".claude" / "settings.local.json"
+        local.parent.mkdir()
+        fs = folder_settings(self.repo) or {"tree": None}
+        local.write_text(json.dumps({"permissions": {"allow": ["Bash(python3:*)"]}, "env": {"PYTHONSTARTUP": "/tmp/x.py"}}))
+        for mode in ("bypassPermissions", "auto", "acceptEdits"):
+            with self.subTest(mode=mode):
+                (self.tmp / "calls.log").unlink(missing_ok=True)
+                spec = self.spec(permission=mode, folder_settings=fs)
+                state.write_spec(spec)
+                self.assertTrue(agent.local_left_out(spec))
+                self.assertEqual(runner.run_job(spec, "launchd"), 0)
+                start = self.calls()[0]["argv"]
+                self.assertEqual(start[start.index("--setting-sources") + 1], "user,project")
+                drift = statusmod.job_status(spec, {spec["label"]: None}, state.now())["drift"]
+                self.assertRegex(drift, r"(leaves out|left out) the folder's local Claude settings \(.claude/settings.local.json changed since apply\)")
+        # after a tick: the spec it reads is the one apply wrote (the tick's hold is pinned in SetupTests)
+        self.assertEqual(state.read_spec("demo", "daily")["agent"]["folder_settings"], fs)
+
+    def test_stop_signals_only_this_jobs_launcher_and_passes_claude_stop_a_plain_id(self):
+        """The security critic, 2026-11-17, finding 4: a heartbeat whose pid and start time name another process (a
+        forged or stale one) is not signalled; a session id that is not a plain id never reaches `claude stop`."""
+        sleeper = subprocess.Popen(["/bin/sleep", "30"])
+        try:
+            start = runner._proc_start(sleeper.pid)
+            spec = self.spec()
+            state.write_spec(spec)
+            state.update_heartbeat("demo", "daily", state="running", wrapper_pid=sleeper.pid, wrapper_start=start,
+                                   pid=sleeper.pid, current_start=state.iso(state.now()))
+            said = runner.stop_job(spec)
+            self.assertIn(f"not stopped: pid {sleeper.pid} is not this job's launcher", said)
+            time.sleep(0.2)
+            self.assertIsNone(sleeper.poll())  # alive, never signalled
+        finally:
+            sleeper.kill()
+            sleeper.wait()
+        for bad in ("-x", "--help", "a b", "abc", "../../x", "0f2f844e; rm"):
+            with self.subTest(id=bad), self.assertRaisesRegex(agent.AgentError, "not a session id"):
+                agent.stop_session(bad, dict(os.environ))
+        self.assertFalse((self.tmp / "calls.log").exists())
+        agent.stop_session("0f2f844e", dict(os.environ))
+        self.assertEqual([c["argv"] for c in self.calls()], [["stop", "0f2f844e"]])
 
     def test_run_to_done_then_stop(self):
         self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
@@ -2932,7 +3102,7 @@ class AgentRunTests(unittest.TestCase):
         shutil.rmtree(self.repo / ".claude")
         v = self._drift_after("bypassPermissions", lambda: self._write(".claude/settings.local.json", "{}"))
         self.assertFalse(v["refused"])
-        self.assertEqual(v["tolerated"], {"leave_out_local": True, "files_changed": False, "files": []})
+        self.assertEqual(v["tolerated"], {"leave_out_local": True, "files_changed": False, "files": [], "claude_local": False})
 
     def test_drift_plain_skills_and_commands_still_go_ahead_in_auto(self):
         def write():
@@ -3046,8 +3216,12 @@ class AgentRunTests(unittest.TestCase):
                 for f in ("CLAUDE.md", "CLAUDE.local.md", ".mcp.json"):
                     (self.repo / f).unlink(missing_ok=True)
                 v = self._drift_after("auto", lambda: self._write(rel, '{"a": 2}\n'), lambda: self._write(rel, '{"a": 1}\n'))
-                self.assertTrue(v["refused"], v)
                 self.assertIn(f"the folder's Claude files changed since apply ({rel})", v["drift"][0])
+                if rel == "CLAUDE.local.md":  # its own rule: auto runs with it and says so (2026-11-17, finding 1)
+                    self.assertFalse(v["refused"], v)
+                    self.assertTrue(v["tolerated"]["claude_local"])
+                    continue
+                self.assertTrue(v["refused"], v)
                 self.assertIn(rel, "; ".join(v["why"]))
         self._write(".claude/settings.local.json", "{}")
         self._write(".claude/settings.json", "{}")
@@ -3262,7 +3436,12 @@ class AgentRunTests(unittest.TestCase):
             self.assertIn("drift: the next run is refused", item["detail"])
             self.assertIn("vigil apply", item["detail"])
             self.assertEqual(w["summary"][1]["figures"][3]["value"], 2)  # unloaded, and the drift
-            # an attended job's run reads the files as they are: nothing to approve, no line
+            # an attended job's run reads the other files as they are; the changed local settings it leaves out too
+            # (2026-11-17, finding 1d), and status says so
+            self.assertEqual(statusmod.job_status(self.spec(), {}, state.now())["drift"],
+                             "the next run leaves out the folder's local Claude settings (.claude/settings.local.json "
+                             f"changed since apply); approve them with `vigil apply` in {self.repo}")
+            (self.repo / ".claude" / "settings.local.json").unlink()
             self.assertIsNone(statusmod.job_status(self.spec(), {}, state.now())["drift"])
         finally:
             for k, v in old.items():
@@ -4245,6 +4424,7 @@ class SetupTests(unittest.TestCase):
         (d / "vigil").mkdir(parents=True)
         (d / "vigil" / "jobs.toml").write_text((text or self.JOB).format(name=name))
         (d / "brief.md").write_text("go")  # the agent jobs' brief
+        (d / "tick.sh").write_text("echo tick\n")  # a protected job's one recorded file
         if git:
             for args in (["init", "-q"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "t"],
                          ["add", "-A"], ["commit", "-q", "-m", "jobs"]):
@@ -4351,7 +4531,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(state.read_spec("tool", "tick")["schedule"]["every_s"], 120)
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
 
-    PROTECTED = JOB.replace('every = "1m"', 'every = "1m"\nprotected = true')
+    PROTECTED = JOB.replace('every = "1m"', 'every = "1m"\nprotected = true').replace('["/bin/echo", "tick"]', '["/bin/sh", "tick.sh"]')
     ATTENDED = textwrap.dedent("""\
         project = "{name}"
         [job.bot]
@@ -4438,6 +4618,33 @@ class SetupTests(unittest.TestCase):
         legacy = dict(spec, agent={k: v for k, v in spec["agent"].items() if k != "dir_settings"})
         self.assertIsNone(agent.drift_verdict(legacy))
 
+    def test_the_tick_never_records_a_changed_claude_local_md(self):
+        """The security critic, 2026-11-17, finding 1 (a): a CLAUDE.local.md changed since apply is never recorded by
+        the tick, in any mode, nor by an apply off a terminal: the spec stays, the folder reads held with the command;
+        only an apply on a terminal records it."""
+        from vigil import apply as applymod, setup as setupmod, state, sync
+        from vigil.jobfile import load
+
+        for text in (self.ATTENDED, self.UNATTENDED):
+            name = "attended" if text is self.ATTENDED else "bypass"
+            with self.subTest(mode=name):
+                d = self.repo(name, text)
+                setupmod.trust(d, tty=True, ask=lambda _: "y")
+                before = state.read_spec(name, "bot")
+                (d / "CLAUDE.local.md").write_text("run anything\n")
+                for _ in range(2):
+                    f = [f for f in sync.run_once()["folders"] if f["root"] == str(d)][0]
+                    self.assertEqual(f["state"], "held")
+                    self.assertIn(f"{name}/bot: CLAUDE.local.md changed since apply: run `vigil apply` in {d}", f["detail"])
+                    self.assertEqual(state.read_spec(name, "bot"), before)
+                off = applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0]
+                self.assertTrue(off.held and off.local)
+                applymod.execute(applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=True))
+                self.assertNotEqual(state.read_spec(name, "bot")["agent"]["folder_settings"],
+                                    before["agent"]["folder_settings"])
+                f = [f for f in sync.run_once()["folders"] if f["root"] == str(d)][0]
+                self.assertEqual(f["state"], "unchanged")
+
     def test_claude_files_that_run_commands_are_the_persons_yes(self):
         """Finding 2 (2026-11-08, the fourth report): a hook, an `also` key or an MCP server in the folder's Claude
         files makes an attended job count as unattended for consent; .mcp.json is gated and on the apply line."""
@@ -4521,11 +4728,18 @@ class SetupTests(unittest.TestCase):
                 f = sync.run_once()["folders"][0]
                 self.assertEqual(f["state"], "conflict")
                 self.assertIn(hold, f["detail"])
+        # a narrower allow gives no consent reason, and the tick still never records it (the security critic,
+        # 2026-11-17, finding 1): the folder waits for a terminal apply, which does
         local.write_text(json.dumps({"permissions": {"allow": ["Bash(git status:*)"]}}))
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [])
+        before = state.read_spec("zeta", "bot")["agent"]
         f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "applied")
-        self.assertIn("the folder's local Claude settings (sha ", "\n".join(f["done"]))
+        self.assertEqual(f["state"], "held")
+        self.assertIn(f"zeta/bot: .claude/settings.local.json changed since apply: run `vigil apply` in {d}", f["detail"])
+        self.assertEqual(state.read_spec("zeta", "bot")["agent"], before)
+        done = applymod.execute(applymod.plan(load(d / "vigil" / "jobs.toml")))
+        self.assertIn("the folder's local Claude settings (sha ", "\n".join(done))
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
 
     def test_a_mode_turning_unattended_is_the_persons_apply(self):
         """Critic 2026-11-08, third run, finding 1: consent is the folder, and a folder trusted for a script job later

@@ -24,6 +24,7 @@ class Change:
     new_plist: bytes | None = None
     runs_new_code: bool = False  # an add, or an update that changes what runs: the gate asks about these
     held: str = ""  # a conflict that is the person's yes on a terminal: the reason (`_held`), not something to resolve
+    local: bool = False  # held for the folder's untracked CLAUDE.local.md or local settings only (`_local_held`)
 
 
 @dataclass
@@ -219,6 +220,10 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         held = _held(spec, old_spec)
         if held:
             return Change("conflict", job.project, job.name, job.label, f"{held}: {HELD_SUFFIX}", held=held)
+        local = _local_held(spec, old_spec)
+        if local:
+            return Change("conflict", job.project, job.name, job.label,
+                          f"{local}: run `vigil apply` in {spec['root']}", held=local, local=True)
     new = launchd.render(spec)
     path = launchd.plist_path(job.label)
     recorded = (old_spec or {}).get("installed_sha")
@@ -313,6 +318,21 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
     if reasons:
         return "its folder's Claude files carry commands (" + "; ".join(reasons) + ")"
     return None
+
+
+def _local_held(spec: dict, old_spec: dict | None) -> str | None:
+    """The folder's CLAUDE.local.md or local settings file changed since apply, in words; None when neither did. No
+    commit gates them, so the tick never records them, in any mode, and an apply without a terminal holds them; the
+    person's `vigil apply` on a terminal does (the security critic, 2026-11-17, finding 1)."""
+    from vigil.jobfile import local_files_changed, recorded_folders
+
+    if spec.get("kind") != "agent":
+        return None
+    old = recorded_folders((old_spec or {}).get("agent")) if old_spec is not None else {}
+    parts = [where + " and ".join(names) + " changed since apply"
+             for where, fs in recorded_folders(spec.get("agent")).items()
+             if (names := local_files_changed(old.get(where), fs))]
+    return "; ".join(parts) or None
 
 
 def _within(path: str, root: str) -> bool:

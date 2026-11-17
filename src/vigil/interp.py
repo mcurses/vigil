@@ -12,11 +12,13 @@ vigil's own, so macOS sees two programs that are vigil's and nobody else's:
 
 The grant separates protected jobs from the shared interpreter, not from other code running as the user: anything
 that runs as the user can start the granted executable itself. Both copies start with -I -S, so nothing in their
-tree runs at start, and a run refuses a copy whose tree holds a .pth, sitecustomize or usercustomize file.
+tree runs at start, and a run refuses a copy whose tree holds a .pth, sitecustomize or usercustomize file. The granted copy is checked whole: `vigil python install`
+records one hash over its file list and bytes beside it, and a run on it refuses when the tree differs.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -98,6 +100,9 @@ def install() -> list[str]:
         if res.returncode != 0:
             raise RuntimeError(f"codesign failed for {exe}: {(res.stderr or res.stdout).strip().splitlines()[-1:]}")
         out.append(f"{kind}: {exe} signed as {ident}")
+        if kind == "granted":
+            with state.private_open(_tree_sha_path(), "w") as f:  # after the signature, which rewrites the binary
+                f.write(tree_sha(dest) + "\n")
     out.append("run `vigil apply` in each project (or wait for the tick): the launchers then start these")
     out.append(f"grant: add {binary('granted')} under {SETTINGS} (it shows there as vigil-granted); the jobs with "
                "protected = true run on it, and anything else running as you can start it too")
@@ -155,6 +160,59 @@ def kind_of(path: str) -> str | None:
     return None
 
 
+def _tree_sha_path() -> Path:
+    return home() / "granted.tree-sha"  # beside the tree, not in it
+
+
+def tree_sha(tree: Path) -> str:
+    """One sha over a tree's file list and bytes: each path, a link by its target, a file by its bytes (about 0.1 s
+    for a Python of 2000 files and 60 MB)."""
+    h = hashlib.sha256()
+    for d, dirs, files in os.walk(tree):
+        dirs.sort()
+        for name in sorted(files + [x for x in dirs if os.path.islink(os.path.join(d, x))]):
+            p = os.path.join(d, name)
+            rel = os.path.relpath(p, tree).encode()
+            if os.path.islink(p):
+                h.update(b"L" + rel + b"\0" + os.readlink(p).encode() + b"\0")
+                continue
+            h.update(b"F" + rel + b"\0")
+            with open(p, "rb") as f:
+                while chunk := f.read(1 << 20):
+                    h.update(chunk)
+            h.update(b"\0")
+    return h.hexdigest()
+
+
+def tree_changed(executable: str) -> str | None:
+    """Why a run on `executable` is refused for its interpreter's tree, or None. The granted copy is compared whole with
+    the hash `vigil python install` recorded (the security critic, 2026-11-17, finding 3); the plain copy, and a granted
+    one installed before that hash was recorded, by the files Python runs at start (`planted`)."""
+    kind = kind_of(executable)
+    if not kind:
+        return None
+    rec = _tree_sha_path()
+    if kind == "granted" and rec.is_file():
+        if tree_sha(home() / kind) != rec.read_text().strip():
+            return ("vigil's granted interpreter changed since `vigil python install` (a file in its tree was added, "
+                    f"changed or removed under {home() / kind}): vigil does not run a protected job on it; "
+                    "`vigil python install` copies it again and re-records it")
+        return None
+    bad = planted(executable)
+    if bad:
+        return (f"the interpreter's tree holds {bad}, a file Python runs at start: vigil does not run a job on it; "
+                "remove the file, or run `vigil python install` again")
+    return None
+
+
+def unrecorded_granted() -> str | None:
+    """A note for status when the granted copy has no recorded hash (installed by an older vigil)."""
+    if "granted" in installed() and not _tree_sha_path().is_file():
+        return ("vigil's granted interpreter has no recorded hash (an older `vigil python install`): its tree is "
+                "checked by name only; `vigil python install` records it")
+    return None
+
+
 STARTUP_FILES = ("sitecustomize", "usercustomize")
 
 
@@ -200,4 +258,5 @@ def lines() -> list[str]:
         what = "every job without protected = true; never granted anything" if kind == "plain" \
             else f"jobs with protected = true; allow this one under {SETTINGS}"
         out.append(f"{kind}: {exe} (signed as {ident}): {what}")
-    return out
+    note = unrecorded_granted()
+    return out + ([note] if note else [])

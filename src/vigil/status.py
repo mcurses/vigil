@@ -198,7 +198,12 @@ def _drift(spec: dict) -> str | None:
     from vigil.agent import drift_note
     from vigil.jobfile import changed_programs, moved_folders, unresolved_programs
 
-    return (moved_folders(spec) or unresolved_programs(spec) or changed_programs(spec)
+    from vigil.interp import unrecorded_granted
+
+    unrecorded = (f"no script recorded: `vigil apply` in {spec['root']} records it"
+                  if spec.get("protected") and not spec.get("programs") else None)
+    return (moved_folders(spec) or unrecorded or (unrecorded_granted() if spec.get("protected") else None)
+            or unresolved_programs(spec) or changed_programs(spec)
             or (drift_note(spec) if spec.get("kind") == "agent" else None))
 
 

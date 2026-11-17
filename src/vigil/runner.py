@@ -92,10 +92,9 @@ def run_job(spec: dict, trigger: str) -> int:
     changed = changed_programs(spec)
     if changed and spec.get("protected"):  # on the Full Disk Access interpreter only what apply saw runs
         return _refuse(spec, trigger, changed)
-    bad = interp.planted(sys.executable)
+    bad = interp.tree_changed(sys.executable)
     if bad:
-        return _refuse(spec, trigger, f"the interpreter's tree holds {bad}, a file Python runs at start: vigil does not "
-                                      "run a job on it; remove the file, or run `vigil python install` again")
+        return _refuse(spec, trigger, bad)
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
@@ -404,6 +403,12 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write(f"# vigil: {extra['unapproved']}\n")
                 if tolerated["leave_out_local"]:
                     run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
+            if run_spec is spec and agent.local_left_out(spec):
+                # an attended mode too: neither an allow rule nor an env block of an unapproved local settings file
+                # reaches a session (the security critic, 2026-11-17, finding 1)
+                log.write(f"# vigil: left out the folder's local Claude settings (.claude/settings.local.json changed "
+                          f"since apply); approve them with `vigil apply` in {spec['root']}\n")
+                run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
             limit = spec["agent"].get("max_usage")
             if limit is not None:  # the one usage reading of a run: the gate's; tokens are what a run cost
                 go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model") or agent.profile_model(account))
@@ -604,12 +609,33 @@ def _stop_wrapper(spec: dict) -> str:
             _kill_group(pid, signal.SIGTERM)
             return f"wrapper gone; sent SIGTERM to process group {pid}"
         return "not running (stale heartbeat)"
+    if not _is_wrapper(wpid, spec):
+        return (f"not stopped: pid {wpid} is not this job's launcher or `vigil run` (its command line says otherwise); "
+                f"the heartbeat in {state.job_dir(spec['project'], spec['job'])} is not to be trusted")
     os.kill(wpid, signal.SIGTERM)
     for _ in range(int((KILL_GRACE_S + 5) / 0.2)):
         if not _alive(wpid):
             return "stopped"
         time.sleep(0.2)
     return "SIGTERM sent; still stopping"
+
+
+def _is_wrapper(pid: int, spec: dict) -> bool:
+    """The process's command line is this job's wrapper: its launcher, `vigil _run <project> <job>`, or `vigil run`
+    naming the job (the security critic, 2026-11-17, finding 4: a heartbeat's pid and start time alone can be forged)."""
+    from vigil import launchd
+
+    try:
+        res = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    cmd = res.stdout.strip()
+    p, j = spec["project"], spec["job"]
+    words = cmd.split()
+    if str(launchd.launcher_path(p, j)) in cmd or any(words[i:i + 3] == ["_run", p, j] for i in range(len(words))):
+        return True
+    vigil = any(os.path.basename(w) == "vigil" for w in words)
+    return vigil and any(words[i] == "run" and words[i + 1] in (f"{p}/{j}", j) for i in range(len(words) - 1))
 
 
 def _alive(pid: int) -> bool:

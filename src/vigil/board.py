@@ -447,13 +447,16 @@ def _counts(key: tuple[str, str], this_week: list) -> str:
 
 
 def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
-    """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable; then the folders the
-    tick could not apply (a conflict, a file that does not load)."""
+    """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable, or drifted since apply
+    (the next run refused, or going ahead with what the person has not approved); then the folders the tick could not
+    apply (a conflict, a file that does not load, a change that waits for the person)."""
     items = []
     for j in jobs:
         trouble = _trouble(j)
         if trouble:
             items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0], "detail": trouble[:160]})
+        if j.get("drift"):  # its folder drifted since apply: it waits for the person's `vigil apply`, whatever its state
+            items.append({"label": f"{j['project']}/{j['job']}", "state": "warn", "detail": f"drift: {j['drift']}"[:300]})
     if sync and sync.get("on"):
         from vigil.sync import attention
 

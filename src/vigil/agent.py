@@ -11,6 +11,7 @@ Facts this relies on, checked against Claude Code 2.1.318 (docs/claude-backgroun
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import re
@@ -173,6 +174,55 @@ def _ending(spec: dict, axos: bool = True) -> str:
                if axos and spec["agent"].get("role") else "."))
 
 
+LOCAL_MD = "CLAUDE.local.md"
+
+
+def claude_local_changed(spec: dict) -> list[tuple[str, Path]]:
+    """The folders whose CLAUDE.local.md changed since apply (added, changed or removed): (where, file). Untracked, so
+    no commit gates it: a bypassPermissions run is refused on it, a run in any other mode reads it and says so, and
+    only the person's `vigil apply` records it (the security critic, 2026-11-17, finding 1)."""
+    from vigil.jobfile import session_folders
+
+    out = []
+    for where, folder, recorded in session_folders(spec):
+        if recorded is None:
+            continue
+        old = (recorded.get("each") or {}).get(LOCAL_MD)
+        f = folder / LOCAL_MD
+        now = _file_sha(f)
+        if old != now:
+            out.append((where, f))
+    return out
+
+
+def _file_sha(f: Path) -> str | None:
+    from vigil.jobfile import _file_bytes, _sha
+
+    return _sha(_file_bytes(f)) if f.is_file() or f.is_symlink() else None
+
+
+def claude_local_note(spec: dict) -> str | None:
+    """`CLAUDE.local.md changed since apply (<when>): run `vigil apply` in <dir>`, or None."""
+    parts = []
+    for where, f in claude_local_changed(spec):
+        try:
+            when = state.iso(_dt.datetime.fromtimestamp(f.lstat().st_mtime).astimezone())
+        except OSError:
+            when = "removed"
+        parts.append(f"{where}{LOCAL_MD} changed since apply ({when})")
+    return f"{'; '.join(parts)}: run `vigil apply` in {spec['root']}" if parts else None
+
+
+def local_left_out(spec: dict) -> bool:
+    """The folder's local settings file changed since apply: every run, in every mode, starts without it
+    (`--setting-sources user,project`) until the person's `vigil apply` records it, so neither an allow rule nor an
+    env block of it reaches a session unapproved."""
+    from vigil.jobfile import folder_settings, local_changed, session_folders
+
+    return any(recorded is not None and local_changed(recorded, folder_settings(folder) or {})
+               for _where, folder, recorded in session_folders(spec))
+
+
 def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
     """When the folder's Claude files drifted since apply only in ways an unattended run can go ahead with, what the
     run does about it; None when anything else drifted (the run is then refused), with the reason added to `why`. Two
@@ -187,6 +237,10 @@ def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
     if brief_changed(spec) or not spec.get("cwd"):
         return None
     mode = (spec.get("agent") or {}).get("permission")
+    claude_local = bool(claude_local_changed(spec))
+    if claude_local and mode == "bypassPermissions":
+        why.append(f"in bypassPermissions a changed {LOCAL_MD} never runs before the person's `vigil apply`")
+        return None
     local, names = False, []
     for where, folder, recorded in session_folders(spec):
         if recorded is None:
@@ -196,9 +250,9 @@ def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
             return None
         local = local or one[0]
         names += [n if not where else str(folder / n) for n in one[1]]
-    if not (local or names):
+    if not (local or names or claude_local):
         return None
-    return {"leave_out_local": local, "files_changed": bool(names), "files": names}
+    return {"leave_out_local": local, "files_changed": bool(names), "files": names, "claude_local": claude_local}
 
 
 def _tolerable(folder: Path, recorded: dict, now: dict, mode: str | None, why: list[str],
@@ -206,7 +260,7 @@ def _tolerable(folder: Path, recorded: dict, now: dict, mode: str | None, why: l
     """tolerable_drift for one folder: (local changed, the changed file names), or None."""
     from vigil.jobfile import carries_command, claude_file_kind, local_changed, tree_changes
 
-    names = tree_changes(recorded, now)
+    names = [n for n in tree_changes(recorded, now) if n != LOCAL_MD]  # its own rule: claude_local_changed
     if names and mode != "auto":
         why.append(f"{where}in {mode} no change to the folder's Claude files runs unapproved")
         return None
@@ -253,6 +307,8 @@ def new_skill_folders(spec: dict) -> list[str]:
 def describe_tolerated(tol: dict, root: str) -> str:
     """The run's note on what it left out and what runs unapproved, with the command that approves it."""
     parts = []
+    if tol.get("claude_local"):
+        parts.append(f"reads the folder's changed {LOCAL_MD}")
     if tol["leave_out_local"]:
         parts.append("left out the folder's local Claude settings (.claude/settings.local.json changed since apply)")
     if tol["files_changed"]:
@@ -307,11 +363,17 @@ def drift_note(spec: dict) -> str | None:
     v = drift_verdict(spec)
     if not (v and v["refused"]) and spec.get("kind") == "agent" and any(r is None for _w, _f, r in session_folders(spec)):
         return f"recorded by an older vigil: run `vigil apply` in {spec['root']}"
-    if not v or not (v["refused"] or v["unattended"]):
-        return None
-    if v["refused"]:
+    if v and v["refused"]:
         return f"the next run is refused: {'; '.join(v['drift'] + v['why'])}; approve with `vigil apply` in {spec['root']}"
-    return f"the next run goes ahead: {describe_tolerated(v['tolerated'], spec['root'])}"
+    if v and v["unattended"]:
+        lead = claude_local_note(spec)
+        return (f"{lead}; " if lead else "") + f"the next run goes ahead: {describe_tolerated(v['tolerated'], spec['root'])}"
+    lead = claude_local_note(spec)
+    if v and local_left_out(spec):
+        rest = (f"the next run leaves out the folder's local Claude settings (.claude/settings.local.json changed "
+                f"since apply); approve them with `vigil apply` in {spec['root']}")
+        return f"{lead}; {rest}" if lead else rest
+    return lead
 
 
 _DENIED_RE = re.compile(r"Permission to use (\S+?) has been denied")
@@ -441,7 +503,12 @@ def find_session(claude_id: str, cwd: str, env: dict) -> tuple[dict | None, str 
     return None, None
 
 
+SESSION_ID = re.compile(r"[0-9a-f-]{8,36}")  # the id form Claude prints; never an option or another word
+
+
 def stop_session(claude_id: str, env: dict) -> None:
+    if not isinstance(claude_id, str) or not SESSION_ID.fullmatch(claude_id) or claude_id.startswith("-"):
+        raise AgentError(f"not a session id: {str(claude_id)[:40]!r}; refused to pass it to claude stop")
     subprocess.run([claude_bin(), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
                    stdin=subprocess.DEVNULL)
 

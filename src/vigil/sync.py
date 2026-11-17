@@ -120,7 +120,11 @@ def run_once() -> dict:
         plan = applymod.plan(project, by_hand=False)  # a job turning protected, or Claude files that run commands, wait for a terminal apply
         conflicts = [c for c in plan.changes if c.action == "conflict"]
         if conflicts:
-            entry.update(state="conflict", detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
+            # the folder's untracked CLAUDE.local.md or local settings changed: the folder waits for the person's
+            # `vigil apply`, and nothing of it is recorded (the security critic, 2026-11-17, finding 1)
+            waits = all(c.local for c in conflicts)
+            entry.update(state="held" if waits else "conflict",
+                          detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
             continue
         done = applymod.execute(plan)
         for c in plan.changes:

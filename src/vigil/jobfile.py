@@ -314,6 +314,11 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if protected and kind == "agent":
         raise JobFileError("protected = true is refused for an agent job: vigil never starts a Claude session "
                            "on the granted interpreter; give the protected read to a script job")
+    if protected:
+        for key, argv in (("run", run), ("precheck", precheck)):
+            why = protected_shape(argv, cwd or str(root), root)
+            if why:
+                raise JobFileError(f"{key}: a protected job runs one recorded file ({why})")
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
@@ -394,8 +399,7 @@ def _script_of(argv: list[str], cwd: str) -> list[Path]:
     if not argv:
         return []
     out = [Path(argv[0])]
-    name = os.path.basename(argv[0])
-    if name in _INTERPRETERS or re.fullmatch(r"python3(\.\d+)?", name):
+    if _family(os.path.basename(argv[0])) or _family(os.path.basename(os.path.realpath(argv[0]))):
         for a in argv[1:]:
             if a in ("-c", "-m", "-e"):
                 break
@@ -403,6 +407,56 @@ def _script_of(argv: list[str], cwd: str) -> list[Path]:
                 out.append(Path(cwd, os.path.expanduser(a)))
                 break
     return out
+
+
+# the flags a protected job's interpreter may take before its script: single letters that take no value and run no
+# code (`-c`, `-m`, `-W x`, `-X x`, `-o x` are not among them); the other interpreters take none
+_PLAIN_FLAGS = {"python": set("IuBEsSObqdvPR"), "sh": set("euxv")}
+
+
+def _family(name: str) -> str | None:
+    """python, sh or other for an interpreter's file name (compared case-insensitively: macOS's framework Python is
+    `Python`), None for any other program."""
+    name = name.lower()
+    if re.fullmatch(r"(python|pypy)(3(\.\d+)?)?", name):
+        return "python"
+    if name in ("sh", "bash", "zsh", "dash"):
+        return "sh"
+    return "other" if name in _INTERPRETERS else None
+
+
+def protected_shape(argv: list[str] | None, cwd: str, root: str | Path) -> str | None:
+    """Why this argv is not the one form a protected job may run, or None: the program is a file in the root, or an
+    interpreter (by its real path's file name) followed by plain single-letter flags only and then a file in the root.
+    Whatever else would decide what runs (a flag with a value, `-c`, `-m`, a wrapper like env, uv, nice or caffeinate,
+    `sh -c`) is refused, since vigil could not record the file that runs (the security critic, 2026-11-17, finding 2)."""
+    if not argv:
+        return None
+    argv = resolve_program(argv)
+    top = os.path.realpath(root)
+
+    def in_root(f: str) -> bool:
+        real = os.path.realpath(f)
+        return real.startswith(top.rstrip(os.sep) + os.sep) and os.path.isfile(real)
+
+    prog = argv[0]
+    if "/" not in prog:
+        return f"no program {prog} on the PATH a job runs with"
+    fam = _family(os.path.basename(os.path.realpath(prog)))
+    if fam is None:
+        if in_root(prog):
+            return None
+        return (f"{prog} is not a file in {root}" + (", and it starts another program" if os.path.basename(prog) in _PASS_ON
+                                                      or os.path.basename(prog) == "uv" else ""))
+    for a in argv[1:]:
+        if a.startswith("-"):
+            if len(a) == 2 and a[1] in _PLAIN_FLAGS.get(fam, ()):
+                continue
+            return f"{a} after {os.path.basename(prog)}: only plain single-letter flags may come before the script"
+        if in_root(os.path.join(cwd, os.path.expanduser(a))):
+            return None
+        return f"{a} is not a file in {root}"
+    return f"{os.path.basename(prog)} with no script"
 
 
 def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, root: str | Path) -> dict[str, str]:
@@ -834,6 +888,23 @@ def tree_changes(old: dict, now: dict) -> list[str]:
 
 def local_changed(old: dict, now: dict) -> bool:
     return (old.get("local") or {}).get("sha") != (now.get("local") or {}).get("sha")
+
+
+LOCAL_FILES = ("CLAUDE.local.md", ".claude/settings.local.json")
+
+
+def local_files_changed(old: dict | None, now: dict | None) -> list[str]:
+    """The folder's two untracked files a session loads, CLAUDE.local.md and the local settings, that differ from the
+    recording (added, changed or removed). No commit gates them, so only the person's `vigil apply` on a terminal
+    records them: the tick and an apply without a terminal hold them (the security critic, 2026-11-17, finding 1). No
+    recording counts as an empty one: a file there now is a change."""
+    old, now = old or {}, now or {}
+    out = []
+    if (old.get("each") or {}).get(LOCAL_FILES[0]) != (now.get("each") or {}).get(LOCAL_FILES[0]):
+        out.append(LOCAL_FILES[0])
+    if local_changed(old, now):
+        out.append(LOCAL_FILES[1])
+    return out
 
 
 def changed_holds(old: dict | None, now: dict | None, known: bool = True) -> list[str]:
