@@ -332,7 +332,9 @@ def describe_tolerated(tol: dict, root: str) -> str:
 
 def _instruction_files(spec: dict) -> list[tuple[Path, str | None, str | None]]:
     """The brief and the CLAUDE.md and rule files a commit can hold (inside the repository) that differ from what apply
-    recorded: (file, `where` of its folder (see session_folders) or None for the brief, its key in that recording)."""
+    recorded: (file, `where` of its folder (see session_folders) or None for the brief, its key in that recording).
+    Used only to refuse a scheduled run on such a file left uncommitted (`instruction_drift`); what a fire records is
+    the tick's judgement (`_committed_recording`), never this list (the seventh run, finding 1)."""
     from vigil.jobfile import folder_settings, session_folders, tree_changes
 
     files: list[tuple[Path, str | None, str | None]] = []
@@ -353,7 +355,7 @@ def instruction_drift(spec: dict) -> list[str]:
     apply recorded and that no commit holds, each with what clears it, in words. Such a run reads committed
     instructions only, in every mode: an uncommitted change refuses it until it is committed (the owner's verdict on
     the security review of 2026-11-17, fifth run, finding 1a); a committed one is recorded at the fire
-    (`record_committed_instructions`) and the run goes on. A `vigil run` typed at a terminal reads them as they are."""
+    (`_committed_recording`, as the tick would) and the run goes on. A `vigil run` typed at a terminal reads them as they are."""
     from vigil.sync import not_committed
 
     out = []
@@ -364,65 +366,69 @@ def instruction_drift(spec: dict) -> list[str]:
     return out
 
 
-def _committed_recording(spec: dict) -> tuple[dict | None, list[Path]]:
-    """The job's agent recording as a scheduled fire would leave it: the changed brief, CLAUDE.md and rule files that
-    pass the tick's commit gate (the bytes HEAD holds, tracked, not ignored) recorded, and nothing else. (None, [])
-    when there is nothing to record or it cannot be recorded: a file uncommitted or changing while the gate looked,
-    the brief gone, an older vigil's recording. Reads only; `record_committed_instructions` stores it."""
-    import copy
+# the parts of an agent job's spec that record its folder's files: what a scheduled fire may take from the tick's plan
+_RECORDING_KEYS = ("brief_sha", "brief_lines", "folder_settings", "dir_settings")
 
-    from vigil.jobfile import _added, _file_bytes, _sha, brief_digest
-    from vigil.sync import not_committed
 
-    files = _instruction_files(spec)
-    if not files:
-        return None, []
+def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None]:
+    """What the tick would record quietly for this job's folder now, judged by the tick's own code (its commit gate on
+    `gated_paths`, then `apply.plan` without a terminal), not by a path test of its own (the security review of
+    2026-11-17, seventh run, finding 1: a hook's script under .claude/rules/ was recorded as an instruction).
+    Returns (the agent recording to run with, the changed files in words, None) when the tick would record this job's
+    drift; (None, [], the tick's reason with the `vigil apply` that clears it) when the tick holds this job for a
+    person; (None, [], None) when there is no drift or nothing to record (an uncommitted file, another job of the
+    folder held, a change beyond the recording, no repository): the run judges the files as they are. Reads only."""
+    from vigil import apply as applymod
+    from vigil import sync
+    from vigil.jobfile import load, session_folders, tree_changes
+
+    if spec.get("kind") != "agent" or spec.get("builtin") or not spec.get("root"):
+        return None, [], None
+    if not (brief_changed(spec) or folder_settings_changed(spec)):
+        return None, [], None
     root = Path(spec["root"])
-    shas = {}
-    for f, _rec, _key in files:
-        before = _sha(_file_bytes(f)) if f.is_file() else None
-        if not_committed(f, root):
-            return None, []
-        after = _sha(_file_bytes(f)) if f.is_file() else None
-        if before != after:  # changed while the gate looked: left to the next fire
-            return None, []
-        shas[f] = after
-    agent = copy.deepcopy(spec["agent"])
-    targets = {"": agent.get("folder_settings")} | {_added(d): rec for d, rec in (agent.get("dir_settings") or {}).items()}
-    for f, where, key in files:
-        if where is None:
-            if shas[f] is None:
-                return None, []  # the brief is gone: the run fails on it as before
-            agent["brief_sha"], agent["brief_lines"] = brief_digest(f)
-            continue
-        target = targets.get(where)
-        if not isinstance(target, dict) or "tree" not in target or "each" not in target:
-            return None, []  # an older vigil's recording: the tick re-records it whole
-        if shas[f] is None:
-            target["each"].pop(key, None)
-        else:
-            target["each"][key] = shas[f]
-        each = target["each"]
-        target["tree"] = _sha(repr(sorted(each.items())).encode()) if each else None
-    return agent, [f for f, _r, _k in files]
+    if sync._git_marker(root) is None:
+        return None, [], None  # no repository: `vigil trust` is the gate, not a commit
+    try:
+        project = load(root / sync.FILE)
+        if sync._uncommitted(root, sync.gated_paths(root, project)):
+            return None, [], None  # the tick waits for the commit: an uncommitted instruction refuses (`instruction_drift`)
+        plan = applymod.plan(project, by_hand=False)
+    except BaseException as e:  # a job file that does not load, a plan that refuses (SystemExit): the tick records nothing
+        if isinstance(e, KeyboardInterrupt):
+            raise
+        return None, [], None
+    mine = next((c for c in plan.changes if (c.project, c.job) == (spec["project"], spec["job"])), None)
+    conflicts = [c for c in plan.changes if c.action == "conflict"]
+    if mine is not None and mine.action == "conflict" and (mine.held or mine.local):
+        return None, [], f"held by the tick: {mine.detail}; approve with `vigil apply` in {root}"
+    if conflicts or mine is None or not mine.spec or mine.action not in ("update", "settings", "unchanged"):
+        return None, [], None
+    old, new = spec.get("agent") or {}, mine.spec.get("agent") or {}
+    if {k: v for k, v in old.items() if k not in _RECORDING_KEYS} != {k: v for k, v in new.items() if k not in _RECORDING_KEYS}:
+        return None, [], None  # the job itself changed: the tick applies it whole
+    agent = {**{k: v for k, v in old.items() if k not in _RECORDING_KEYS},
+             **{k: new[k] for k in _RECORDING_KEYS if k in new}}
+    after = dict(spec, agent=agent)
+    if brief_changed(after) or folder_settings_changed(after):
+        return None, [], None  # the files moved while the plan looked: left to the next fire
+    names = [old["brief"]] if old.get("brief") and old.get("brief_sha") != agent.get("brief_sha") else []
+    for (where, folder, rec), (_w, _f, rec_now) in zip(session_folders(spec), session_folders(after)):
+        if rec is not None and rec_now is not None:
+            names += [where + os.path.relpath(Path(folder) / n, root) for n in tree_changes(rec, rec_now)]
+    return agent, names, None
 
 
-def record_committed_instructions(spec: dict) -> tuple[dict, list[str]]:
-    """At a scheduled fire: the changed brief, CLAUDE.md and rule files that pass the tick's commit gate are recorded
-    (`_committed_recording`), as the tick would record them, and the run goes on: a commit clears it (the
-    coordinator's correction, 2026-11-17). Only those files' entries change; anything else that drifted stays as it
-    was recorded and is judged as before. Nothing is recorded while any of them is uncommitted (that run refuses).
-    Returns the spec to run with and the lines to log ("recorded from commit <sha>: <files>")."""
+def store_committed_recording(spec: dict, agent: dict, names: list[str]) -> str | None:
+    """After a scheduled run was let go on: store the recording `_committed_recording` computed, as the tick would,
+    and return the line to log ("recorded from commit <sha>: <files>"); None when the stored spec moved under the
+    run (an apply, the tick), which then stands. A refused run stores nothing (the seventh run, finding 2)."""
     from vigil.sync import _git, _repository_of
 
-    agent, files = _committed_recording(spec)
-    if agent is None:
-        return spec, []
     stored = state.read_spec(spec["project"], spec["job"])
     if not stored or stored.get("agent") != spec.get("agent"):
-        return spec, []  # the recording moved under this run (an apply, the tick): judged as it is
-    root = Path(spec["root"])
-    repo, _why = _repository_of(root)
+        return None
+    repo, _why = _repository_of(Path(spec["root"]))
     head = "?"
     if repo is not None:
         try:
@@ -430,8 +436,7 @@ def record_committed_instructions(spec: dict) -> tuple[dict, list[str]]:
         except (OSError, subprocess.TimeoutExpired):
             pass
     state.write_spec(dict(stored, agent=agent))
-    names = ", ".join(os.path.relpath(f, root) for f in files)
-    return dict(spec, agent=agent), [f"recorded from commit {head}: {names}"]
+    return f"recorded from commit {head}: {', '.join(names) or 'the folder files'}"
 
 
 def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
@@ -447,12 +452,18 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
 
     if spec.get("kind") != "agent":
         return None
+    record = None
     if not typed:
-        # a scheduled run records a committed brief, CLAUDE.md or rule change before it judges (the fire's
-        # `record_committed_instructions`): status and the fleet strip judge the recording it would leave, so a change
-        # the run accepts reads as cleared, not "next run refused" (the owner's verdict on the sixth run, item 6)
-        agent, _files = _committed_recording(spec)
+        # a scheduled run records what the tick would record quietly (`_committed_recording`), after this verdict lets
+        # it go on: it and status and the fleet strip judge the recording it would leave, so a change the run accepts
+        # reads as cleared (the owner's verdict on the sixth run, item 6), and one the tick holds is refused with the
+        # tick's reason (the seventh run, finding 1)
+        agent, names, tick_held = _committed_recording(spec)
+        if tick_held:
+            return {"drift": [], "unattended": spec["agent"].get("permission") in config.UNATTENDED_MODES,
+                    "tolerated": None, "refused": True, "why": [tick_held], "record": None}
         if agent is not None:
+            record = (spec, agent, names)
             spec = dict(spec, agent=agent)
     drift = []
     if brief_changed(spec):
@@ -461,7 +472,8 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
     if settings_now:
         drift.append(settings_now)
     if not drift:
-        return None
+        return {"drift": [], "unattended": False, "tolerated": None, "refused": False, "why": [], "record": record} \
+            if record else None
     unattended = spec["agent"].get("permission") in config.UNATTENDED_MODES
     why: list[str] = []
     held = []
@@ -475,7 +487,8 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
     refused = bool(held) or (unattended and not tolerated)
     if refused:
         why += [f"if {d} is not yours (a cache a run left, say), delete it" for d in new_skill_folders(spec)]
-    return {"drift": drift, "unattended": unattended, "tolerated": tolerated, "refused": refused, "why": why}
+    return {"drift": drift, "unattended": unattended, "tolerated": tolerated, "refused": refused, "why": why,
+            "record": record}
 
 
 def drift_note(spec: dict) -> str | None:
@@ -487,6 +500,8 @@ def drift_note(spec: dict) -> str | None:
     from vigil.jobfile import session_folders
 
     v = drift_verdict(spec)
+    if v and not v["drift"] and not v["refused"]:
+        v = None  # nothing left once the fire records what the commit holds
     if not (v and v["refused"]) and spec.get("kind") == "agent" and any(r is None for _w, _f, r in session_folders(spec)):
         return f"recorded by an older vigil: run `vigil apply` in {spec['root']}"
     if v and v["refused"]:

@@ -410,16 +410,19 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     result, code, error = "failed", 1, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
-        if trigger != "manual":
-            # a commit clears it: a changed brief, CLAUDE.md or rule file the commit holds is recorded here, as the
-            # tick would, and the run goes on (finding 1a, 2026-11-17 run 5, with the coordinator's correction)
-            spec, recorded = agent.record_committed_instructions(spec)
-            for line in recorded:
-                log.write(f"# vigil: {line}\n")
-                print(f"vigil: {project}/{job}: {line}", file=sys.stderr)
         verdict = (agent.drift_verdict(spec, typed=trigger == "manual")  # status shows a scheduled run's
                    or {"drift": [], "tolerated": None, "refused": False})
         drift, tolerated, refused = verdict["drift"], verdict["tolerated"], verdict["refused"]
+        if verdict.get("record") and not refused:
+            # a commit clears it: what the tick would record quietly for the folder is recorded here, once the verdict
+            # lets the run go on (finding 1a, 2026-11-17 run 5, with the coordinator's correction; a refused run
+            # leaves the recording as it was, the seventh run, finding 2)
+            before, new_agent, names = verdict["record"]
+            line = agent.store_committed_recording(before, new_agent, names)
+            spec = dict(spec, agent=new_agent)
+            if line:
+                log.write(f"# vigil: {line}\n")
+                print(f"vigil: {project}/{job}: {line}", file=sys.stderr)
         for line in drift:
             log.write(f"# {line}; " + ("the run is refused" if refused else "the run goes ahead" if tolerated
                                        else "the session reads the files as they are now")
