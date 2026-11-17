@@ -203,8 +203,8 @@ def _drift(spec: dict) -> str | None:
     unrecorded = (f"no script recorded: `vigil apply` in {spec['root']} records it"
                   if spec.get("protected") and not spec.get("programs") else None)
     return (moved_folders(spec) or unrecorded or (unrecorded_granted() if spec.get("protected") else None)
-            or unresolved_programs(spec) or changed_programs(spec)
-            or (drift_note(spec) if spec.get("kind") == "agent" else None))
+            or changed_programs(spec) or (drift_note(spec) if spec.get("kind") == "agent" else None)
+            or unresolved_programs(spec))
 
 
 def _session_words(agent_state: str | None) -> str | None:

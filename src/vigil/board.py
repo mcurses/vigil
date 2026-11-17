@@ -53,16 +53,20 @@ def default_board_id(kind: str = "board") -> str:
     return f"{getpass.getuser()}/{this_host()}/{KINDS[kind]['suffix']}"
 
 
-def vinea_bin() -> str:
-    found = os.environ.get("VIGIL_VINEA") or shutil.which("vinea")
+def vinea_bin(spec: dict | None = None) -> str:
+    """The vinea command: for a feed's run, the path its apply recorded (the security critic's second run, 2026-11-17,
+    finding 6); otherwise, and for a feed recorded before 0.7.15, looked up as before."""
+    from vigil.jobfile import recorded_tool
+
+    found = recorded_tool(spec, "vinea") or os.environ.get("VIGIL_VINEA") or shutil.which("vinea")
     if not found:
         raise RuntimeError("the vinea command is not on PATH: install vinea and set it up (vinea --help), then retry")
     return found
 
 
-def _vinea(args: list[str], stdin: str = "") -> str:
+def _vinea(args: list[str], stdin: str = "", spec: dict | None = None) -> str:
     try:
-        res = subprocess.run([vinea_bin(), *args], input=stdin, capture_output=True, text=True,
+        res = subprocess.run([vinea_bin(spec), *args], input=stdin, capture_output=True, text=True,
                              timeout=VINEA_TIMEOUT_S, env=dict(os.environ))
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"vinea {args[0]} did not answer within {VINEA_TIMEOUT_S} s") from None
@@ -111,6 +115,7 @@ def feed_job(board_id: str, every_s: int | None, kind: str = "board") -> Job:
         run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], cwd=root,
         timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
         builtin=True, board=board_id, default_every=default,
+        tools=("vinea", "claude") if kind == "fleet" else ("vinea",),
     )
 
 
@@ -147,8 +152,11 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
 
 
 def _remove(spec: dict) -> None:
+    """Take a feed out: its launch agent, launcher, spec, and the definition rendered beside it (which names the board
+    and the address questions go to; one left by a feed from before 0.6.0 may be readable by others)."""
     launchd.unload(spec["label"])
-    for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(spec["project"], spec["job"])):
+    for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(spec["project"], spec["job"]),
+                 state.job_dir(spec["project"], spec["job"]) / "board.json"):
         if path.exists():
             path.unlink()
     state.remove_spec(spec["project"], spec["job"])
@@ -467,24 +475,24 @@ def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
 def feed(board_id: str, kind: str = "board") -> list[str]:
     now = state.now()
     data = statusmod.collect()
+    spec = connected(kind)
     if kind == "fleet":
         from vigil import fleet
 
-        made = fleet.widgets(data, fleet.sessions(), now, fleet.open_asks())
+        made = fleet.widgets(data, fleet.sessions(spec), now, fleet.open_asks())
     else:
         runs = cost.read_runs(now - dt.timedelta(days=7))
         made = widgets(data, runs, now)
-    spec = connected(kind)
     every_s = (spec or {}).get("schedule", {}).get("every_s") or KINDS[kind]["every_s"]
     out = []
     for key, (component, props, *rest) in made.items():
         args = ["push", board_id, key, "--type", component]
         if rest:  # a widget the definition does not list, or one whose place the feed sets: layout on the push
             args += _push_flags(rest[0], ttl_s=2 * every_s + 60)
-        _vinea(args, stdin=json.dumps(props))
+        _vinea(args, stdin=json.dumps(props), spec=spec)
         out.append(key)
     if kind == "board":
-        _retire_cards(board_id, [k for k in made if k.startswith("job-")])
+        _retire_cards(board_id, [k for k in made if k.startswith("job-")], spec)
     return out
 
 
@@ -500,7 +508,7 @@ def _push_flags(opts: dict, ttl_s: int) -> list[str]:
     return flags
 
 
-def _retire_cards(board_id: str, keys: list[str]) -> None:
+def _retire_cards(board_id: str, keys: list[str], spec: dict | None = None) -> None:
     """Remove the cards of jobs that are gone (and the per-project lists of 0.6.3): the keys pushed last time are
     kept beside the feed's state; a removal that fails (already gone) is reported, not fatal."""
     path = state.job_dir(PROJECT, JOB) / "lists.json"
@@ -511,7 +519,7 @@ def _retire_cards(board_id: str, keys: list[str]) -> None:
     for key in before:
         if key not in keys:
             try:
-                _vinea(["rm", board_id, key])
+                _vinea(["rm", board_id, key], spec=spec)
             except RuntimeError as e:
                 print(f"could not remove {key}: {e}", file=sys.stderr)
     if before != keys:

@@ -32,7 +32,14 @@ class AgentError(RuntimeError):
     pass
 
 
-def claude_bin() -> str:
+def claude_bin(spec: dict | None = None) -> str:
+    """The claude command: for a job's run, the path its apply recorded (the owner's verdict on the security critic's
+    second run, 2026-11-17, finding 6); otherwise, and for a spec recorded before 0.7.15, looked up as before."""
+    from vigil.jobfile import recorded_tool
+
+    recorded = recorded_tool(spec, "claude")
+    if recorded:
+        return recorded
     env = os.environ.get("VIGIL_CLAUDE")
     if env:
         return env
@@ -410,7 +417,7 @@ def start_argv(spec: dict, prompt: str) -> list[str]:
     every argument up to the next option, so it comes first and `-n` closes it: with it last, the prompt became a
     directory and the session started idle with nothing to do (the critics working in their tool's repository, 2026-11-07)."""
     a = spec["agent"]
-    argv = [claude_bin(), "--bg"]
+    argv = [claude_bin(spec), "--bg"]
     for d in a.get("add_dirs") or []:  # the job's own root, when the session works elsewhere
         argv += ["--add-dir", d]
     argv += ["-n", f"vigil {spec['project']}/{spec['job']}"]
@@ -472,10 +479,10 @@ def _parse_listing(text: str) -> list | None:
     return None
 
 
-def list_sessions(env: dict, cwd: str | None = None) -> tuple[list | None, str | None]:
+def list_sessions(env: dict, cwd: str | None = None, claude: str | None = None) -> tuple[list | None, str | None]:
     """(items, problem): every session `claude agents --json --all` lists for the profile in env (one folder with
     cwd), or (None, why) when there was no usable listing."""
-    argv = [claude_bin(), "agents", "--json", "--all"] + (["--cwd", cwd] if cwd else [])
+    argv = [claude or claude_bin(), "agents", "--json", "--all"] + (["--cwd", cwd] if cwd else [])
     try:
         res = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
@@ -490,11 +497,11 @@ def list_sessions(env: dict, cwd: str | None = None) -> tuple[list | None, str |
     return items, None
 
 
-def find_session(claude_id: str, cwd: str, env: dict) -> tuple[dict | None, str | None]:
+def find_session(claude_id: str, cwd: str, env: dict, claude: str | None = None) -> tuple[dict | None, str | None]:
     """(item, problem). The session's entry when the listing has it. (None, None) when a listing parsed and does
     not have it: the session is gone. (None, why) when there was no usable listing (a hang, a non-zero exit, no JSON):
     that says nothing about the session, and a caller must not read it as the session gone."""
-    items, problem = list_sessions(env, cwd)
+    items, problem = list_sessions(env, cwd, claude)
     if items is None:
         return None, problem
     for item in items:
@@ -506,10 +513,10 @@ def find_session(claude_id: str, cwd: str, env: dict) -> tuple[dict | None, str 
 SESSION_ID = re.compile(r"[0-9a-f-]{8,36}")  # the id form Claude prints; never an option or another word
 
 
-def stop_session(claude_id: str, env: dict) -> None:
+def stop_session(claude_id: str, env: dict, spec: dict | None = None) -> None:
     if not isinstance(claude_id, str) or not SESSION_ID.fullmatch(claude_id) or claude_id.startswith("-"):
         raise AgentError(f"not a session id: {str(claude_id)[:40]!r}; refused to pass it to claude stop")
-    subprocess.run([claude_bin(), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
+    subprocess.run([claude_bin(spec), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
                    stdin=subprocess.DEVNULL)
 
 
@@ -737,7 +744,7 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
     while True:
         if should_stop():
             return "stopped", 143, None
-        item, problem_now = find_session(info["claude_id"], spec["cwd"], env)
+        item, problem_now = find_session(info["claude_id"], spec["cwd"], env, claude_bin(spec))
         now = time.time()
         if problem_now:
             # no listing says nothing about the session: log it once per cause and keep waiting

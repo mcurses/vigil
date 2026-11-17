@@ -18,14 +18,17 @@ from vigil.board import attention_items
 PROFILE = "default"
 
 
-def sessions() -> tuple[list[dict], str | None]:
-    """(items, problem) from `claude agents --json --all` under the default profile; ([], why) when there is no
-    usable listing, so the board says so instead of showing an empty fleet as quiet."""
+def sessions(spec: dict | None = None) -> tuple[list[dict], str | None]:
+    """(items, problem) from `claude agents --json --all` under the default profile, with the claude the feed's apply
+    recorded; ([], why) when there is no usable listing, so the board says so instead of showing an empty fleet as
+    quiet."""
     try:
         env = agent.profile_env(PROFILE, dict(os.environ))
     except agent.AgentError as e:
         return [], str(e)
-    items, problem = agent.list_sessions(env)
+    from vigil.jobfile import recorded_tool
+
+    items, problem = agent.list_sessions(env, claude=recorded_tool(spec, "claude"))
     return items or [], problem
 
 

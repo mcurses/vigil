@@ -24,7 +24,8 @@ from vigil import config, state
 from vigil.jobfile import JOB_FILE, JobFileError, folder_settings, load, settings_hold
 
 MODE_WORDS = {"auto": "may act as you without a prompt (a classifier decides)",
-              "bypassPermissions": "may act as you without a prompt (nobody decides)"}
+              "bypassPermissions": "may act as you without a prompt (nobody decides)",
+              "dontAsk": "may act as you without a prompt (what its rules allow runs, nothing is asked)"}
 PROTECTED_WORDS = "reads your protected data (Full Disk Access)"
 
 
@@ -106,11 +107,24 @@ def question(folder: Path, jobs: list[dict]) -> str:
         marked.append("read your protected data")
     if any(r for j in jobs for r in j["hold"] if not r.startswith(("would act", "reads your protected"))):
         marked.append("run commands from the folder's Claude files without a prompt")
-    lines.append("Allow? Consent goes by folder: a committed job in this folder, now and later, is loaded within five minutes "
-                 "without a question, except one that would act as you without a prompt, read your protected data or run "
-                 "commands from the folder's Claude files: that waits for your `vigil apply` on a terminal"
-                 + (f"; the jobs marked so may {', '.join(marked)}, and your yes here loads them now." if marked else "."))
+    lines.append(f"Allow? Consent goes by folder: {commit_words('this folder')}. Only a job that would act as you without a "
+                 "prompt, turn protected or run commands from the folder's Claude files waits for your `vigil apply` on a "
+                 "terminal" + (f"; the jobs marked so may {', '.join(marked)}, and your yes here loads them now." if marked else "."))
     return "\n".join(lines)
+
+
+def commit_words(where: str) -> str:
+    """What a folder's consent covers, plainly (the owner's verdict on the security critic's second run, 2026-11-17,
+    finding 1): any later commit runs code as the person, and with the granted interpreter installed, with access to
+    their protected data, since any job can start that interpreter itself."""
+    from vigil import interp
+
+    words = (f"any commit to {where}, now and later and by anyone who can commit there, can add or change a job that "
+             "runs code as you within five minutes, without a question")
+    if interp.binary("granted"):
+        words += (", and such a job can also run with access to your protected data (any job can start vigil's granted "
+                  "interpreter itself)")
+    return words
 
 
 def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool | None = None, ask=input) -> list[str]:
@@ -280,8 +294,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             candidates = [d for d in candidates if d not in held]
         if candidates:
             lines = [f"trust these {len(candidates)} folder{'s' if len(candidates) != 1 else ''}? Agent jobs there may act "
-                     "as you without a prompt where the job says so, and a committed job file there is loaded within five "
-                     "minutes without anyone typing apply:"]
+                     f"as you without a prompt where the job says so, and {commit_words('one of them')}:"]
             for d in candidates:
                 js = previews[d]
                 marks = sorted({r for j in js for r in j["hold"]})

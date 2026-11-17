@@ -41,7 +41,7 @@ TEMPLATE = '''\
 # profile    = "default"          # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>); the
 #                                 # folder must be trusted by it: run `claude` there once under that profile
 # model      = "sonnet"
-# permission = "acceptEdits"      # required: acceptEdits, plan, manual, dontAsk; auto and bypassPermissions only
+# permission = "acceptEdits"      # required: acceptEdits, plan, manual; auto, bypassPermissions and dontAsk only
 #                                 # for repos whose folder the local config lists in trusted_roots
 # at         = "07:30"
 # timeout    = "90m"              # default 2h

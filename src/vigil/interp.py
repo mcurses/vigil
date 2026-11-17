@@ -10,8 +10,10 @@ vigil's own, so macOS sees two programs that are vigil's and nobody else's:
 - granted (org.vigil.jobs.granted): only a job that says `protected = true` runs on it, never an agent job; this is
   the one program the person allows once in System Settings.
 
-The grant separates protected jobs from the shared interpreter, not from other code running as the user: anything
-that runs as the user can start the granted executable itself. Both copies start with -I -S, so nothing in their
+The grant keeps protected data away from the shared interpreter only. `protected = true` versus any other script job
+is no separation against a job (the owner's verdict on the security critic's second run, 2026-11-17, finding 7): any
+job, and anything else running as the user, can start the granted executable itself or rewrite its tree and the hash
+recorded beside it, so the checks below catch an accident, not a job of the user's. Both copies start with -I -S, so nothing in their
 tree runs at start, and a run refuses a copy whose tree holds a .pth, sitecustomize or usercustomize file. The granted copy is checked whole: `vigil python install`
 records one hash over its file list and bytes beside it, and a run on it refuses when the tree differs.
 """

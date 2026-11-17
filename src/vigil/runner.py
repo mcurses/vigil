@@ -90,7 +90,7 @@ def run_job(spec: dict, trigger: str) -> int:
     # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
     spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
     changed = changed_programs(spec)
-    if changed and spec.get("protected"):  # on the Full Disk Access interpreter only what apply saw runs
+    if changed:  # only what apply saw runs, for every job (the security critic's second run, 2026-11-17, finding 2)
         return _refuse(spec, trigger, changed)
     bad = interp.tree_changed(sys.executable)
     if bad:
@@ -191,8 +191,9 @@ def _same_process(pid: int | None, start: str | None) -> bool:
 def _reap_orphan(spec: dict) -> None:
     """A previous wrapper died (kill -9, crash) but its script still runs: stop it before starting another.
 
-    Only the pid this job's heartbeat recorded is touched, and only while it still leads its own process group
-    (the wrapper starts every script in a new session), so a reused pid of an unrelated process is left alone.
+    Only the pid this job's heartbeat recorded is touched, and only while `_ours` says it is this job's script: the
+    recorded process, still leading its own group, orphaned from the wrapper that started it, and running this job's
+    `run`. A heartbeat's pid and start time alone can be forged; a reused pid is left alone.
     """
     hb = state.read_heartbeat(spec["project"], spec["job"])
     pid, wpid = hb.get("pid"), hb.get("wrapper_pid")
@@ -206,9 +207,7 @@ def _reap_orphan(spec: dict) -> None:
             state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
                                    last_error=f"wrapper had died; {what}")
         return
-    if not pid:
-        return
-    if not _same_process(pid, hb.get("pid_start")) or not _leads_group(pid):
+    if not pid or not _ours(pid, hb.get("pid_start"), spec, child_of=wpid):
         return  # gone, or the pid belongs to something else by now
     _kill_group(pid, signal.SIGTERM)
     for _ in range(int(KILL_GRACE_S / 0.2)):
@@ -445,7 +444,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write("# vigil: the session sits on a prompt nobody can answer here, stopping it\n")
             elif error and error.startswith("stalled"):
                 log.write("# vigil: the session has gone quiet while listed as working, stopping it\n")
-            agent.stop_session(info["claude_id"], env)
+            agent.stop_session(info["claude_id"], env, spec)
             log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
             extra["session_id"] = info["claude_id"]
             if info.get("session_uuid"):
@@ -581,7 +580,7 @@ def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
     if session:
         try:
             env = agent.profile_env(spec["agent"].get("account", "default"), _session_env())
-            agent.stop_session(session, env)
+            agent.stop_session(session, env, spec)
             done.append(f"stopped its session {session}")
         except (agent.AgentError, OSError, subprocess.SubprocessError) as e:
             done.append(f"could not stop its session {session}: {e}")
@@ -605,11 +604,15 @@ def _stop_wrapper(spec: dict) -> str:
                                        last_error=f"wrapper had died; {what}")
                 return f"wrapper gone; {what}"
             return "not running (stale heartbeat)"
-        if _same_process(pid, hb.get("pid_start")) and _leads_group(pid):
-            _kill_group(pid, signal.SIGTERM)
-            return f"wrapper gone; sent SIGTERM to process group {pid}"
-        return "not running (stale heartbeat)"
-    if not _is_wrapper(wpid, spec):
+        if not pid or not _same_process(pid, hb.get("pid_start")):
+            return "not running (stale heartbeat)"
+        if not _ours(pid, hb.get("pid_start"), spec, child_of=wpid):
+            return (f"not stopped: pid {pid} is not this job's script (not the recorded process, not orphaned from its "
+                    "wrapper, or its command line is not the job's run); the heartbeat in "
+                    f"{state.job_dir(spec['project'], spec['job'])} is not to be trusted")
+        _kill_group(pid, signal.SIGTERM)
+        return f"wrapper gone; sent SIGTERM to process group {pid}"
+    if not _ours(wpid, hb.get("wrapper_start"), spec):
         return (f"not stopped: pid {wpid} is not this job's launcher or `vigil run` (its command line says otherwise); "
                 f"the heartbeat in {state.job_dir(spec['project'], spec['job'])} is not to be trusted")
     os.kill(wpid, signal.SIGTERM)
@@ -620,22 +623,48 @@ def _stop_wrapper(spec: dict) -> str:
     return "SIGTERM sent; still stopping"
 
 
-def _is_wrapper(pid: int, spec: dict) -> bool:
-    """The process's command line is this job's wrapper: its launcher, `vigil _run <project> <job>`, or `vigil run`
-    naming the job (the security critic, 2026-11-17, finding 4: a heartbeat's pid and start time alone can be forged)."""
-    from vigil import launchd
+def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) -> bool:
+    """Is this pid this job's process, to be signalled? One check for the wrapper and for the script it started (the
+    security critic, 2026-11-17, finding 4, and the owner's verdict on its second run, finding 5: a heartbeat's pid and
+    start time alone can be forged). Always: alive, and the process whose start was recorded.
 
+    The wrapper (`child_of` None): its command line is this job's launcher, `vigil _run <project> <job>`, or `vigil run`
+    naming the job. The script (`child_of` the recorded wrapper pid): it leads its own process group (the wrapper starts
+    it in a new session), its parent is that wrapper or, the wrapper having died, launchd (pid 1), and its command line
+    is the job's `run` as apply recorded it (a script started through its #! line shows its interpreter first)."""
+    from vigil import launchd
+    from vigil.jobfile import _family, resolve_program
+
+    if not _same_process(pid, start):
+        return False
     try:
-        res = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        res = subprocess.run(["ps", "-ww", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True,
+                             timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False
-    cmd = res.stdout.strip()
-    p, j = spec["project"], spec["job"]
+    ppid, _, cmd = res.stdout.strip().partition(" ")
+    cmd = cmd.strip()
     words = cmd.split()
-    if str(launchd.launcher_path(p, j)) in cmd or any(words[i:i + 3] == ["_run", p, j] for i in range(len(words))):
-        return True
-    vigil = any(os.path.basename(w) == "vigil" for w in words)
-    return vigil and any(words[i] == "run" and words[i + 1] in (f"{p}/{j}", j) for i in range(len(words) - 1))
+    p, j = spec["project"], spec["job"]
+    if child_of is None:
+        if str(launchd.launcher_path(p, j)) in cmd or any(words[i:i + 3] == ["_run", p, j] for i in range(len(words))):
+            return True
+        vigil = any(os.path.basename(w) == "vigil" for w in words)
+        return vigil and any(words[i] == "run" and words[i + 1] in (f"{p}/{j}", j) for i in range(len(words) - 1))
+    if not _leads_group(pid) or not ppid.isdigit() or int(ppid) not in (1, child_of):
+        return False
+    run = resolve_program(spec.get("run") or [])
+    if not run:
+        return False
+    names = {os.path.basename(run[0]), os.path.basename(os.path.realpath(run[0]))}
+    family = {_family(n) for n in names} - {None, "other"}
+
+    def program(w: str) -> bool:
+        return (w in (run[0], os.path.realpath(run[0])) or os.path.basename(w) in names
+                or (_family(os.path.basename(w)) in family))
+
+    tail = " ".join(run[1:])
+    return any(program(w) and " ".join(words[i + 1:]) == tail for i, w in enumerate(words))
 
 
 def _alive(pid: int) -> bool:

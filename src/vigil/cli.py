@@ -699,7 +699,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--profile", help="the Claude profile: default, or the name in ~/.claude-<name>")
     p.add_argument("--model")
     p.add_argument("--permission",
-                   help="an agent one-off's permission mode (default acceptEdits; auto and bypassPermissions need this "
+                   help="an agent one-off's permission mode (default acceptEdits; auto, bypassPermissions and dontAsk need this "
                         "repo's folder in the local config's trusted_roots)")
     p.add_argument("--role", help="the AXOS role the session claims; also the owner unless --owner is given")
     p.add_argument("--timeout", help="e.g. 90m")

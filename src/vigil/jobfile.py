@@ -75,6 +75,7 @@ class Job:
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
     default_every: bool = False  # a builtin installed without --every: its interval follows vigil's default on upgrade
+    tools: tuple[str, ...] = ()  # the commands a builtin's run starts by name (vinea, claude), resolved at apply
 
     @property
     def label(self) -> str:
@@ -129,6 +130,9 @@ class Job:
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root),
             "protected": self.protected,
+            # the commands vigil itself starts for this job, by the path found at apply like run[0] (the owner's verdict
+            # on the security critic's second run, 2026-11-17, finding 6): no lookup on a PATH at each fire
+            **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
             **({"builtin": True, "board": self.board} if self.builtin else {}),
             **({"default_every": True} if self.builtin and self.default_every else {}),
         }
@@ -393,6 +397,30 @@ def resolve_program(argv: list[str] | None) -> list[str] | None:
     return [found, *argv[1:]] if found else argv
 
 
+TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA"}  # an override for a test or an unusual install
+_TOOL_FALLBACKS = {"claude": ("/opt/homebrew/bin/claude", "/usr/local/bin/claude", "~/.local/bin/claude")}
+
+
+def resolve_tool(name: str) -> str | None:
+    """Where the command vigil starts by name (claude, vinea) is, as an absolute path, or None when it is not found:
+    the override in the environment, the PATH of the caller, the job PATH launchd gives, the usual install places.
+    The path is kept as found, not its real path: claude's installer updates by moving the link's target."""
+    import shutil
+
+    from vigil.launchd import job_path
+
+    found = os.environ.get(TOOL_ENV.get(name, "")) or shutil.which(name) or shutil.which(name, path=job_path())
+    if not found:
+        found = next((c for c in map(os.path.expanduser, _TOOL_FALLBACKS.get(name, ())) if os.access(c, os.X_OK)), None)
+    return os.path.abspath(found) if found else None
+
+
+def recorded_tool(spec: dict | None, name: str) -> str | None:
+    """The path apply recorded for a command this job's run starts; None for a spec without one (an older vigil's,
+    or one where apply did not find it), whose run looks the name up as before."""
+    return ((spec or {}).get("tools") or {}).get(name)
+
+
 def _script_of(argv: list[str], cwd: str) -> list[Path]:
     """The files an argv starts from: its program, and for an interpreter the first argument that is not a flag (none
     after `-c`, `-m` or `-e`, which take code, not a file), relative to the folder it runs in."""
@@ -473,18 +501,25 @@ def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, ro
 
 
 def unresolved_programs(spec: dict) -> str | None:
-    """A spec recorded before 0.7.13 with a bare program name, in one sentence; None when every program has its path.
-    Such a run still looks the name up on the job PATH at each fire, so no job that ran stops; the tick's quiet
-    re-record, or `vigil apply`, records the path (the security review of 2026-11-16, second run, finding 6)."""
+    """A spec recorded before 0.7.13 with a bare program name, or before 0.7.15 without the path of the claude or
+    vinea command vigil starts for it, in one sentence; None when every program has its path. Such a run still looks
+    the name up at each fire, so no job that ran stops; the tick's quiet re-record, or `vigil apply`, records the path
+    (the security review of 2026-11-16, second run, finding 6, and its 2026-11-17 second run, finding 6)."""
     bare = [spec[k][0] for k in ("run", "precheck") if spec.get(k) and "/" not in spec[k][0]]
+    tools = (spec.get("tools") or {}) if "tools" in spec else None
+    wanted = ["claude"] if spec.get("kind") == "agent" else []
+    if spec.get("builtin") and spec.get("board"):
+        wanted = ["vinea", *(["claude"] if spec.get("job") == "fleet-feed" else [])]
+    bare += [t for t in wanted if not (tools or {}).get(t)]
     if not bare:
         return None
-    return f"bare program name {', '.join(bare)}: re-record with `vigil apply` in {spec['root']}"
+    where = ("`vigil apply` in any folder" if spec.get("builtin") else f"`vigil apply` in {spec['root']}")
+    return f"bare program name {', '.join(bare)}, looked up at each run: re-record with {where}"
 
 
 def changed_programs(spec: dict) -> str | None:
     """The recorded programs whose bytes changed since apply, in one sentence; None when all are as recorded, or none
-    is recorded (an older vigil's spec, until the tick records it)."""
+    is recorded (an older vigil's spec, until the tick records it). A run of any job refuses while it says something."""
     changed = []
     for f, sha in (spec.get("programs") or {}).items():
         now = _sha(_file_bytes(Path(f))) if os.path.isfile(f) else None
@@ -492,7 +527,8 @@ def changed_programs(spec: dict) -> str | None:
             changed.append(f"{f} ({'gone' if now is None else f'sha {now}, not {sha}'})")
     if not changed:
         return None
-    return f"the program it runs changed since apply: {', '.join(changed)}; `vigil apply` in {spec['root']} records it"
+    return (f"the program it runs changed since apply: {', '.join(changed)}; vigil does not run it until it is "
+            f"recorded: commit it and wait for the tick, or `vigil apply` in {spec['root']}")
 
 
 def folder_settings(folder: Path) -> dict | None:
@@ -539,8 +575,8 @@ def _sha(data: bytes) -> str:
 # security critic's second run, 2026-11-08). `hooks` and `permissions` are read apart.
 _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "theme", "cleanupPeriodDays", "includeCoAuthoredBy",
                    "outputStyle", "autoUpdates", "preferredNotifChannel", "verbose", "spinnerTipsEnabled",
-                   "alwaysThinkingEnabled", "effortLevel", "respectGitignore", "showTurnDuration", "disableAllHooks",
-                   "skipDangerousModePermissionPrompt", "messageIdleNotifThresholdMs", "autoCompactEnabled",
+                   "alwaysThinkingEnabled", "effortLevel", "respectGitignore", "showTurnDuration",
+                   "messageIdleNotifThresholdMs", "autoCompactEnabled",
                    "diffTool", "editorMode", "prefersReducedMotion", "showTurnDuration", "terminalProgressBarEnabled"}
 
 
@@ -681,7 +717,7 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
     frontmatter key outside the inert ones, or a shell line anywhere (`!` followed by a backtick, or the fenced form,
     three backticks followed by `!`). The frontmatter is the lines after a first line that is exactly `---`, up to the
     next line that is exactly `---`; anything that cannot be read that way carries one too. The project settings carry
-    one with a hook, a catch-all Bash allow or a key not known to be inert; `.mcp.json` with a server.
+    one with a hook, an allow for Bash or an MCP tool, or a key not known to be inert; `.mcp.json` with a server.
 
     `run`: for an unattended run that goes ahead with an unapproved change, only a skill or command Markdown file can
     pass; an agent, the settings, `.mcp.json`, a script or other file, CLAUDE.md, a rule or a symlink carry one.
@@ -804,10 +840,10 @@ def _hook_key(p: Path, folder: Path) -> str:
 
 def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
     """A Claude Code settings file read for what runs a command: (the reasons it carries one, the files its hooks run).
-    The project file carries one with a hook, a catch-all Bash allow, `additionalDirectories` or any key not known to
-    be inert; the local file (the owner's verdict on the security critic's finding 4, 2026-11-14) with a hook,
-    `statusLine` or a catch-all allow, its narrower allow rules usable. Unreadable JSON or hooks of unknown shape carry
-    one too."""
+    The project file carries one with a hook, an allow for Bash (any pattern) or an MCP tool, `additionalDirectories` or
+    any key not known to be inert; the local file (the owner's verdict on the security critic's finding 4, 2026-11-14)
+    with a hook, `statusLine` or such an allow, its other allow rules usable. Unreadable JSON or hooks of unknown shape
+    carry one too."""
     import json
 
     try:
@@ -831,8 +867,10 @@ def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
                 files += named or []
                 if named is None:
                     unresolved.append(str(h["command"])[:120])
-        if any(isinstance(r, str) and r.strip() in CATCH_ALL_BASH for r in perms.get("allow") or []):
-            out.append("allows every command without a prompt (a catch-all Bash allow is bypassPermissions for commands)")
+        runs = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str) and _runs_commands(r)]
+        if runs:
+            out.append(f"allows {', '.join(runs[:3])}{f' and {len(runs) - 3} more' if len(runs) > 3 else ''} without a "
+                       "prompt (an allow for Bash or an MCP tool runs commands as you)")
         also = ["statusLine"] if local and "statusLine" in cfg else [] if local else sorted(k for k in cfg if k not in _INERT_SETTINGS)
         if perms.get("additionalDirectories") and not local:
             also.append("permissions.additionalDirectories")
@@ -859,12 +897,13 @@ def _mcp(path: Path) -> list[str]:
     return ["names MCP servers, which start with every session"] if servers else []
 
 
-# the allow rules that let every shell command through: under an attended mode they are bypassPermissions for commands,
-# so they hold like a hook (the security critic, 2026-11-09); every narrower rule holds nothing
-# a shell, env or xargs in front runs any command, so those prefix rules count too (the security critic, 2026-11-10);
-# the list is the exact spellings, no pattern matching
-CATCH_ALL_BASH = ("Bash", "Bash(*)", "Bash(*:*)", "Bash(sh:*)", "Bash(bash:*)", "Bash(zsh:*)", "Bash(env:*)",
-                  "Bash(xargs:*)")
+def _runs_commands(rule: str) -> bool:
+    """An allow rule for Bash, with any pattern, or for an MCP tool: what it lets through runs commands as the person,
+    and no list of spellings tells a narrow pattern from one that runs anything (`Bash(python3:*)` does). It holds
+    like a hook when it is new or changed (the owner's verdict on the security critic's second run, 2026-11-17,
+    finding 3, replacing the list of catch-all spellings)."""
+    r = rule.strip()
+    return r == "Bash" or r.startswith("Bash(") or r.startswith("mcp__")
 
 
 def settings_hold(fs: dict | None) -> list[str]:

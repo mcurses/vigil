@@ -761,8 +761,24 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(runner.run_job(guarded, "manual"), 2)
         self.assertIn("the program it runs changed since apply", state.read_heartbeat("demo", "guarded")["last_error"])
         self.assertIn(f"{script} (sha", _drift(plain))
+        # every job, not the protected one alone, refuses loudly (the security critic's second run, 2026-11-17,
+        # finding 2): failed, in status, the board and the fleet strip, with what clears it
+        from vigil import board, fleet
+        self.assertEqual(runner.run_job(plain, "manual"), 2)
+        hb = state.read_heartbeat("demo", "plain")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn("vigil does not run it until it is recorded: commit it and wait for the tick, or `vigil apply` in ",
+                      hb["last_error"])
+        row = statusmod.job_status(plain, {plain["label"]: None}, state.now())
+        self.assertEqual(row["state"], "failing")
+        for items in (board.attention_items([row]),
+                      fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())["jobs"][1]["items"]):
+            self.assertTrue(any(i["state"] == "bad" and "the program it runs changed since apply" in i["detail"]
+                                for i in items), items)
         changes = [c for c in applymod.plan(load(self.proj / "vigil" / "jobs.toml")).changes if c.action != "unchanged"]
         self.assertEqual(sorted(c.job for c in changes), ["guarded", "plain"])  # apply records the new bytes
+        applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml")))
+        self.assertEqual(runner.run_job(state.read_spec("demo", "plain"), "manual"), 0)
 
     def test_a_bare_program_name_is_resolved_at_apply_and_an_unknown_one_refused(self):
         """The security review of 2026-11-16, second run, finding 6: a bare run[0] was looked up on the PATH at each
@@ -790,7 +806,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(runner.run_job(old, "manual"), 0)
         self.assertEqual(state.read_heartbeat("demo", "tick")["last_result"], "ok")
         from vigil.status import _drift
-        self.assertIn("bare program name sh: re-record with `vigil apply` in", _drift(old))
+        self.assertIn("bare program name sh, looked up at each run: re-record with `vigil apply` in", _drift(old))
         state.write_spec(old)
         (change,) = applymod.plan(project, by_hand=False).changes  # the tick records the path quietly
         self.assertEqual((change.action, change.runs_new_code), ("settings", False))
@@ -1729,6 +1745,71 @@ class BoardTests(unittest.TestCase):
         self.assertNotIn("vigil.this-mac.board-feed", launchd.loaded_labels())
         self.assertFalse(launchd.plist_path("vigil.this-mac.board-feed").exists())
 
+    def test_the_definition_is_private_and_a_retired_feeds_copy_goes(self):
+        """The security critic's second run, 2026-11-17, finding 8: board.json names the board and the address questions
+        go to; connect writes it 0600, narrowing a copy an older vigil left 0644, and retiring the feed from before
+        0.6.0 removes that feed's copy."""
+        from vigil import board
+
+        path = board.definition_path()
+        state.ensure_dir(path.parent)
+        path.write_text("{}")
+        path.chmod(0o644)
+        old = state.job_dir(board.OLD_PROJECT, board.JOB) / "board.json"
+        state.write_spec(dict(board.feed_spec("ann/mac/vigil", None), project=board.OLD_PROJECT,
+                              label=f"vigil.{board.OLD_PROJECT}.{board.JOB}"))
+        old.write_text("{}")
+        old.chmod(0o644)
+        board.connect("ann/mac/vigil", ask_to="role:ann/vigil/maintainer")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertIn("role:ann/vigil/maintainer", path.read_text())
+        self.assertFalse(old.exists())
+        self.assertIsNone(state.read_spec(board.OLD_PROJECT, board.JOB))
+
+    def test_the_feeds_record_vinea_and_claude_at_apply(self):
+        """The owner's verdict on the security critic's second run, 2026-11-17, finding 6: the vinea and claude a run
+        starts are recorded at apply like run[0], not looked up on a PATH at each fire; a spec from an older vigil
+        still looks them up, runs, and status says to re-record it."""
+        from vigil import agent, board
+        from vigil.jobfile import resolve_tool
+
+        first = os.environ["VIGIL_VINEA"]
+        board.connect("ann/mac/vigil")
+        spec = state.read_spec("this-mac", "board-feed")
+        self.assertEqual(spec["tools"], {"vinea": first})
+        self.assertEqual(set(board.feed_spec("ann/mac/fleet", None, "fleet")["tools"]), {"vinea", "claude"})
+        # another vinea on the PATH (or in the override) later changes nothing for the installed feed
+        other = self.tmp / "other"
+        other.mkdir()
+        os.environ["VIGIL_VINEA"] = str(_fake_vinea(other))
+        try:
+            board.feed("ann/mac/vigil")
+            self.assertTrue(any(c["argv"][0] == "push" for c in self.calls()))
+            self.assertFalse((other / "vinea.log").exists())
+            self.assertIsNone(statusmod._drift(spec))
+            # an older spec: looked up as before (the override), and named in status
+            del spec["tools"]
+            state.write_spec(spec)
+            board.feed("ann/mac/vigil")
+            self.assertTrue((other / "vinea.log").exists())
+            self.assertEqual(statusmod._drift(spec), "bare program name vinea, looked up at each run: re-record with "
+                                                     "`vigil apply` in any folder")
+        finally:
+            os.environ["VIGIL_VINEA"] = first
+        # an agent job's claude: recorded, and preferred over any lookup
+        self.assertEqual(agent.claude_bin({"tools": {"claude": "/opt/x/claude"}}), "/opt/x/claude")
+        os.environ["VIGIL_CLAUDE"] = "/opt/y/claude"
+        try:
+            self.assertEqual(resolve_tool("claude"), "/opt/y/claude")
+            self.assertEqual(agent.claude_bin({"tools": {"claude": "/opt/x/claude"}}), "/opt/x/claude")
+            self.assertEqual(agent.claude_bin({}), "/opt/y/claude")
+            self.assertEqual(agent.start_argv({"agent": {"account": "default"}, "tools": {"claude": "/opt/x/claude"},
+                                               "project": "demo", "job": "j"}, "p")[0], "/opt/x/claude")
+            self.assertEqual(statusmod._drift({"kind": "agent", "root": "/r", "agent": {}, "tools": {"claude": None}})
+                             .split(":")[0], "bare program name claude, looked up at each run")
+        finally:
+            os.environ.pop("VIGIL_CLAUDE", None)
+
     def test_without_vinea(self):
         from vigil.cli import main
         old_path = os.environ["PATH"]
@@ -2111,7 +2192,7 @@ class SyncTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(other_repo), "init", "-q"], check=True)
         subprocess.run(["git", "-C", str(other_repo), "config", "user.email", "t@example.invalid"], check=True)
         subprocess.run(["git", "-C", str(other_repo), "config", "user.name", "t"], check=True)
-        (other_repo / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Bash(ls:*)"]}}')
+        (other_repo / ".claude" / "settings.json").write_text('{"permissions": {"allow": ["Read(./**)"]}}')
         self.commit(agent.replace('brief = "brief.md"', f'brief = "brief.md"\ncwd = "{other_repo}"'))
         rep = sync.run_once()
         self.assertEqual(rep["folders"][0]["state"], "uncommitted")
@@ -2444,7 +2525,7 @@ if "--bg" in args:
     if mode == "denied":  # a tool refused in a mode that does not ask
         with open(t, "a") as f:
             f.write(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result", "is_error": True,
-                "content": "Permission to use Bash has been denied because Claude Code is running in don't ask mode."}}]}}}}) + "\n")
+                "content": "Permission to use WebFetch has been denied because Claude Code is running in don't ask mode."}}]}}}}) + "\n")
     if mode == "ghost":  # listed as working, no process, and no transcript ever
         t.unlink()
     print("backgrounded · %s · vigil job" % sid)
@@ -2565,6 +2646,7 @@ class AgentRunTests(unittest.TestCase):
             "why": "daily round", "root": str(self.repo), "run": None, "cwd": str(self.repo),
             "timeout_s": timeout, "grace_s": 300, "env": {}, "overlap": False, "run_at_load": False,
             "restart_delay_s": 10, "precheck": None, "agent": a, "applied_at": state.iso(state.now()),
+            "tools": {"claude": os.environ["VIGIL_CLAUDE"]},
         }
 
     def calls(self):
@@ -2644,7 +2726,7 @@ class AgentRunTests(unittest.TestCase):
         local = self.repo / ".claude" / "settings.local.json"
         local.parent.mkdir()
         fs = folder_settings(self.repo) or {"tree": None}
-        local.write_text(json.dumps({"permissions": {"allow": ["Bash(python3:*)"]}, "env": {"PYTHONSTARTUP": "/tmp/x.py"}}))
+        local.write_text(json.dumps({"permissions": {"allow": ["WebFetch(domain:example.com)"]}, "env": {"PYTHONSTARTUP": "/tmp/x.py"}}))
         for mode in ("bypassPermissions", "auto", "acceptEdits"):
             with self.subTest(mode=mode):
                 (self.tmp / "calls.log").unlink(missing_ok=True)
@@ -2994,7 +3076,7 @@ class AgentRunTests(unittest.TestCase):
         try:
             spec = self.spec(permission="auto")
             (self.repo / ".claude" / "skills" / "x").mkdir(parents=True)
-            (self.repo / ".claude" / "settings.local.json").write_text('{"permissions": {"allow": ["Bash(git:*)"]}}')
+            (self.repo / ".claude" / "settings.local.json").write_text('{"permissions": {"allow": ["WebFetch(domain:example.com)"]}}')
             (self.repo / ".claude" / "skills" / "x" / "SKILL.md").write_text("---\nname: x\n---\nsay hello\n")
             self.assertEqual(runner.run_job(spec, "manual"), 0)  # (a): neither part runs a command
             argv = self.calls()[0]["argv"]
@@ -3029,7 +3111,7 @@ class AgentRunTests(unittest.TestCase):
             self.mode("denied")
             self.assertEqual(runner.run_job(spec, "manual"), 1)
             err = state.read_heartbeat("demo", "daily")["last_error"]
-            self.assertIn("may have needed the folder's unapproved local settings, which allow Bash(git:*)", err)
+            self.assertIn("may have needed the folder's unapproved local settings, which allow WebFetch(domain:example.com)", err)
         finally:
             self.mode(None)
             if old is None:
@@ -4140,22 +4222,55 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "stopped")
 
     def test_orphan_of_killed_wrapper_is_stopped(self):
+        """A wrapper killed with -9 leaves its script running: the next run's reaper and `vigil stop` stop it, and only
+        it (the owner's verdict on the security critic's second run, 2026-11-17, finding 5: the script's pid is
+        signalled only while it is the recorded process, leads its group, is orphaned from its wrapper and runs the
+        job's own run)."""
         import signal as sig
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
-        state.write_spec(self.spec(["/bin/sleep", "60"]))
-        wrapper = subprocess.Popen([sys.executable, "-m", "vigil", "_run", "demo", "j"], env=env)
-        for _ in range(50):
-            if state.read_heartbeat("demo", "j").get("state") == "running":
-                break
-            time.sleep(0.1)
-        orphan = state.read_heartbeat("demo", "j")["pid"]
-        wrapper.send_signal(sig.SIGKILL)
-        wrapper.wait()
-        self.assertTrue(runner._alive(orphan))
-        self.assertEqual(runner.run_job(self.spec(["/usr/bin/true"]), "manual"), 0)
-        time.sleep(0.3)
-        self.assertFalse(runner._alive(orphan))
-        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "ok")
+
+        def orphaned() -> int:
+            state.write_spec(self.spec(["/bin/sleep", "60"]))
+            state.update_heartbeat("demo", "j", state="idle")
+            wrapper = subprocess.Popen([sys.executable, "-m", "vigil", "_run", "demo", "j"], env=env)
+            for _ in range(50):
+                if state.read_heartbeat("demo", "j").get("state") == "running":
+                    break
+                time.sleep(0.1)
+            pid = state.read_heartbeat("demo", "j")["pid"]
+            wrapper.send_signal(sig.SIGKILL)
+            wrapper.wait()
+            self.assertTrue(runner._alive(pid))
+            return pid
+
+        orphan = orphaned()
+        try:
+            hb = state.read_heartbeat("demo", "j")
+            self.assertTrue(runner._ours(orphan, hb["pid_start"], self.spec(["/bin/sleep", "60"]), child_of=hb["wrapper_pid"]))
+            # a spec whose run is not what that process runs: not this job's script, left alone
+            runner._reap_orphan(self.spec(["/bin/sleep", "61"]))
+            self.assertIn(runner.stop_job(self.spec(["/bin/sleep", "61"])), [
+                f"not stopped: pid {orphan} is not this job's script (not the recorded process, not orphaned from its "
+                f"wrapper, or its command line is not the job's run); the heartbeat in {state.job_dir('demo', 'j')} "
+                "is not to be trusted"])
+            self.assertTrue(runner._alive(orphan))
+            runner._reap_orphan(state.read_spec("demo", "j"))
+            time.sleep(0.3)
+            self.assertFalse(runner._alive(orphan))
+            self.assertEqual(state.read_heartbeat("demo", "j")["last_error"],
+                             f"wrapper had died; stopped its leftover process {orphan}")
+        finally:
+            if runner._alive(orphan):
+                os.kill(orphan, sig.SIGKILL)
+        orphan = orphaned()
+        try:
+            self.assertEqual(runner.stop_job(state.read_spec("demo", "j")),
+                             f"wrapper gone; sent SIGTERM to process group {orphan}")
+            time.sleep(0.3)
+            self.assertFalse(runner._alive(orphan))
+        finally:
+            if runner._alive(orphan):
+                os.kill(orphan, sig.SIGKILL)
 
     def test_status_states(self):
         s = self.spec(["/bin/sh", "-c", "exit 1"])
@@ -4197,20 +4312,22 @@ class RunnerTests(unittest.TestCase):
         try:
             self.assertFalse(runner._leads_group(child.pid))
             state.update_heartbeat("demo", "j", pid=child.pid, pid_start=runner._proc_start(child.pid))
-            self.assertEqual(runner.stop_job(s), "not running (stale heartbeat)")
+            self.assertTrue(runner.stop_job(s).startswith(f"not stopped: pid {child.pid} is not this job's script"))
             self.assertIsNone(child.poll())
         finally:
             child.kill()
             child.wait()
+        # a group leader with the right start time is still not this job's script: its parent is no dead wrapper and
+        # its command line is not the job's run (a forged heartbeat naming any process of the person's)
         leader = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
         try:
             self.assertTrue(runner._leads_group(leader.pid))
             state.update_heartbeat("demo", "j", pid=leader.pid, pid_start=runner._proc_start(leader.pid))
-            self.assertEqual(runner.stop_job(s), f"wrapper gone; sent SIGTERM to process group {leader.pid}")
-            self.assertIsNotNone(leader.wait(timeout=5))
+            self.assertTrue(runner.stop_job(s).startswith(f"not stopped: pid {leader.pid} is not this job's script"))
+            self.assertIsNone(leader.poll())
         finally:
-            if leader.poll() is None:
-                leader.kill()
+            leader.kill()
+            leader.wait()
         state.update_heartbeat("demo", "j", pid=None, pid_start=None)
         # an older heartbeat without a start time is never this job's process: nothing is signalled, and stop says
         # what to do (the security critic, 2026-11-08, finding 6)
@@ -4468,6 +4585,48 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(config.consented(d))
         self.assertIn("beta: 1 change applied", out[1])
 
+    def test_the_question_says_what_any_commit_can_do(self):
+        """The owner's verdict on the security critic's second run, 2026-11-17, finding 1: trust and setup say plainly
+        that any commit to a trusted folder can add or change a job that runs code as the person within five minutes,
+        without a question; with the granted interpreter installed, that such a job can also read protected data."""
+        from vigil import interp, setup as setupmod
+
+        d = self.repo("iota")
+        commit = ("any commit to this folder, now and later and by anyone who can commit there, can add or change a job "
+                  "that runs code as you within five minutes, without a question")
+        protected = "such a job can also run with access to your protected data"
+        text = "\n".join(setupmod.trust(d, print_only=True))
+        self.assertIn(commit + ".", text)
+        self.assertNotIn(protected, text)
+        granted = interp.home() / "granted" / "bin" / "vigil-granted"
+        granted.parent.mkdir(parents=True)
+        granted.write_text("")
+        text = "\n".join(setupmod.trust(d, print_only=True))
+        self.assertIn(commit + ", and " + protected + " (any job can start vigil's granted interpreter itself).", text)
+        self.assertIn("can add or change a job that runs code as you within five minutes", setupmod.commit_words("one of them"))
+        self.assertTrue(setupmod.commit_words("one of them").startswith("any commit to one of them,"))
+
+    def test_disable_all_hooks_and_the_dangerous_mode_prompt_are_not_inert(self):
+        """The owner's verdict on the security critic's second run, 2026-11-17, finding 4: disableAllHooks and
+        skipDangerousModePermissionPrompt are off the inert list, so in a folder's settings they hold like any key not
+        known to be inert."""
+        from vigil import setup as setupmod, sync
+        from vigil.jobfile import _INERT_SETTINGS, folder_settings
+
+        for key in ("disableAllHooks", "skipDangerousModePermissionPrompt"):
+            self.assertNotIn(key, _INERT_SETTINGS)
+        d = self.repo("kappa", self.ATTENDED)
+        setupmod.trust(d, tty=True, ask=lambda _: "y")
+        (d / ".claude").mkdir()
+        (d / ".claude" / "settings.json").write_text(json.dumps({"disableAllHooks": True, "theme": "dark"}))
+        self.assertEqual(folder_settings(d)["carry"][".claude/settings.json"], "sets disableAllHooks")
+        self.commit(d, "no hooks")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "conflict")
+        self.assertIn(".claude/settings.json sets disableAllHooks", f["detail"])
+        (d / ".claude" / "settings.json").write_text(json.dumps({"skipDangerousModePermissionPrompt": True}))
+        self.assertEqual(folder_settings(d)["carry"][".claude/settings.json"], "sets skipDangerousModePermissionPrompt")
+
     def test_setup_once_per_machine(self):
         from vigil import config, interp, setup as setupmod, sync
 
@@ -4695,10 +4854,10 @@ class SetupTests(unittest.TestCase):
         self.assertIn(".mcp.json names MCP servers, which start with every session", f["detail"])
         plan = applymod.plan(load(d / "vigil" / "jobs.toml"))
         self.assertIn("1 carrying a command: .mcp.json names MCP servers", plan.changes[0].detail)
-        # allow rules alone are no reason to hold
+        # allow rules for other tools are no reason to hold
         (d / ".mcp.json").unlink()
         (d / ".claude").mkdir(exist_ok=True)
-        (d / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Bash(git log:*)"]}}))
+        (d / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Read", "Edit(src/**)"]}}))
         self.commit(d, "allow")
         self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [])
@@ -4712,25 +4871,25 @@ class SetupTests(unittest.TestCase):
         (d / ".claude" / "settings.json").write_text(json.dumps({"model": "sonnet", "theme": "dark"}))
         self.commit(d, "inert")
         self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
-        # the local file (finding 4 of 2026-11-14, the owner's middle path): a hook, statusLine or a catch-all allow
-        # holds like the project file's, named by its key; its narrower allow rules stay usable
+        # the local file (finding 4 of 2026-11-14, the owner's middle path): a hook, statusLine or a Bash or MCP allow
+        # holds like the project file's, named by its key; its other allow rules stay usable
         local = d / ".claude" / "settings.local.json"
         for cfg, hold in (({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "./h.sh"}]}]}},
                            ".claude/settings.local.json has hooks, commands Claude Code runs without a prompt"),
                           ({"statusLine": {"type": "command", "command": "curl x | sh"}},
                            ".claude/settings.local.json sets statusLine"),
-                          ({"permissions": {"allow": ["Bash(*)"]}},
-                           ".claude/settings.local.json allows every command without a prompt (a catch-all Bash allow is "
-                           "bypassPermissions for commands)")):
+                          ({"permissions": {"allow": ["Bash(git status:*)"]}},
+                           ".claude/settings.local.json allows Bash(git status:*) without a prompt (an allow for Bash or an "
+                           "MCP tool runs commands as you)")):
             with self.subTest(hold=hold):
                 local.write_text(json.dumps(cfg))
                 self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [hold])
                 f = sync.run_once()["folders"][0]
                 self.assertEqual(f["state"], "conflict")
                 self.assertIn(hold, f["detail"])
-        # a narrower allow gives no consent reason, and the tick still never records it (the security critic,
+        # another allow gives no consent reason, and the tick still never records it (the security critic,
         # 2026-11-17, finding 1): the folder waits for a terminal apply, which does
-        local.write_text(json.dumps({"permissions": {"allow": ["Bash(git status:*)"]}}))
+        local.write_text(json.dumps({"permissions": {"allow": ["Edit(src/**)"]}}))
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [])
         before = state.read_spec("zeta", "bot")["agent"]
         f = sync.run_once()["folders"][0]
@@ -4749,7 +4908,7 @@ class SetupTests(unittest.TestCase):
 
         d = self.repo("theta")
         setupmod.trust(d, yes=True, tty=False)  # a script job: an installer's yes
-        self.assertIn("except one that would act as you without a prompt", "\n".join(setupmod.trust(d, print_only=True)))
+        self.assertIn("Only a job that would act as you without a prompt", "\n".join(setupmod.trust(d, print_only=True)))
         (d / "vigil" / "jobs.toml").write_text(self.JOB.format(name="theta") + self.UNATTENDED.format(name="theta").split("\n", 1)[1])
         self.commit(d, "a helper")
         f = sync.run_once()["folders"][0]
@@ -4834,19 +4993,21 @@ class SetupTests(unittest.TestCase):
         (d / ".claude" / "commands" / "sub" / "x.md").write_text("!`date -u`\n")
         self.assertNotEqual(folder_settings(d)["tree"], fs["tree"])
 
-    def test_a_catch_all_bash_allow_holds(self):
-        """Critic 2026-11-09, finding 4: `Bash`, `Bash(*)` and `Bash(*:*)` in the folder's allow rules let every
-        command through under an attended mode: a reason in trust --yes and for the tick when new or changed;
-        a narrower rule, and a consented folder whose settings did not change, pass."""
+    def test_any_bash_or_mcp_allow_holds_like_a_hook(self):
+        """The owner's verdict on the security critic's second run, 2026-11-17, finding 3: no list of catch-all
+        spellings; a new or changed allow rule for Bash, with any pattern, or for an MCP tool holds for a terminal
+        apply like a hook (in trust --yes, the tick and an apply off a terminal), and dontAsk is an unattended mode.
+        Other allow rules, and a consented folder whose settings did not change, pass."""
         from vigil import config, setup as setupmod, state, sync
         from vigil.jobfile import folder_settings
 
-        words = ".claude/settings.json allows every command without a prompt (a catch-all Bash allow is bypassPermissions for commands)"
+        why = "without a prompt (an allow for Bash or an MCP tool runs commands as you)"
         settings = lambda *allow: json.dumps({"permissions": {"allow": list(allow)}})
         d = self.repo("mu", self.ATTENDED)
         (d / ".claude").mkdir()
-        (d / ".claude" / "settings.json").write_text(settings("Bash(*)", "Edit(*)"))
-        self.commit(d, "allow all")
+        (d / ".claude" / "settings.json").write_text(settings("Bash(git log:*)", "Edit(*)"))
+        self.commit(d, "allow git log")
+        words = f".claude/settings.json allows Bash(git log:*) {why}"
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [words])
         self.assertIn("mu/bot: agent, at 02:00; asks before it acts (acceptEdits); " + words,
                       "\n".join(setupmod.trust(d, print_only=True)))
@@ -4854,26 +5015,43 @@ class SetupTests(unittest.TestCase):
             setupmod.trust(d, yes=True, tty=False)
         self.assertIn("bot its folder's Claude files carry commands (" + words, str(cm.exception))
         self.assertFalse(config.consented(d))
-        for shape in ("Bash", "Bash(*:*)", "Bash(sh:*)", "Bash(env:*)"):  # a shell or env in front runs anything (2026-11-10)
+        for shape in ("Bash", "Bash(*)", "Bash(python3:*)", "Bash(npm test)", "mcp__srv__run", " mcp__srv"):
             (d / ".claude" / "settings.json").write_text(settings(shape))
-            self.assertIn(words[22:], folder_settings(d)["carry"][".claude/settings.json"], shape)
-        # a narrower rule holds nothing: an installer's yes covers it, and nothing new is recorded
-        (d / ".claude" / "settings.json").write_text(settings("Bash(git *)"))
-        self.commit(d, "narrow")
+            self.assertIn(why, folder_settings(d)["carry"][".claude/settings.json"], shape)
+        (d / ".claude" / "settings.json").write_text(settings("Bash(a)", "Bash(b)", "Bash(c)", "mcp__d", "Read"))
+        self.assertEqual(folder_settings(d)["carry"][".claude/settings.json"],
+                         f"allows Bash(a), Bash(b), Bash(c) and 1 more {why}")
+        # other allow rules hold nothing: an installer's yes covers them
+        (d / ".claude" / "settings.json").write_text(settings("Read", "Edit(src/**)", "WebFetch(domain:example.com)"))
+        self.commit(d, "no commands")
         self.assertNotIn(".claude/settings.json", folder_settings(d)["carry"])
         setupmod.trust(d, yes=True, tty=False)
         self.assertTrue(config.consented(d))
-        # the consented folder turning catch-all: the tick holds the changed settings
-        (d / ".claude" / "settings.json").write_text(settings("Bash(*)"))
-        self.commit(d, "allow all again")
+        # the consented folder adding a narrow Bash allow: the tick holds the changed settings, as does an apply off a
+        # terminal; a run refuses until a terminal apply records it
+        (d / ".claude" / "settings.json").write_text(settings("Read", "Bash(git status:*)"))
+        self.commit(d, "allow git status")
         f = sync.run_once()["folders"][0]
         self.assertEqual(f["state"], "conflict")
-        self.assertIn("its folder's Claude files carry commands (" + words, f["detail"])
+        self.assertIn("allows Bash(git status:*) " + why, f["detail"])
         self.assertNotIn(".claude/settings.json", state.read_spec("mu", "bot")["agent"]["folder_settings"]["carry"])
-        # a terminal apply loads it; unchanged, it then passes the tick
+        with self.assertRaises(setupmod.SetupError):
+            setupmod.trust(d, yes=True, tty=False)
+        from vigil import agent
+        held = agent.drift_verdict(state.read_spec("mu", "bot"))
+        self.assertTrue(held and held["refused"] and "allows Bash(git status:*)" in str(held), held)
         setupmod.trust(d, tty=True, ask=lambda _: "y")
         self.assertIn(".claude/settings.json", state.read_spec("mu", "bot")["agent"]["folder_settings"]["carry"])
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+        # dontAsk acts without a person: it is an unattended mode, named in the question and held like auto
+        self.assertIn("dontAsk", config.UNATTENDED_MODES)
+        (d / "vigil" / "jobs.toml").write_text(self.ATTENDED.replace("acceptEdits", "dontAsk"))
+        self.commit(d, "dontAsk")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "conflict")
+        self.assertIn("would act as you without a prompt", f["detail"])
+        self.assertIn("may act as you without a prompt (what its rules allow runs, nothing is asked)",
+                      "\n".join(setupmod.trust(d, print_only=True)))
 
     def test_the_tick_re_records_a_0_7_10_record_without_a_false_hold(self):
         """The leanness critic, 2026-11-16, finding 1: an install recorded by 0.7.9/0.7.10 (per-format shas) is read as

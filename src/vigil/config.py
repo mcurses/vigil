@@ -6,7 +6,7 @@
 
 `vigil setup` and `vigil trust` write trusted_roots and code_root, one line each, and leave every other line as it is.
 
-Everything here is optional; without the file vigil reads no usage and refuses auto and bypassPermissions
+Everything here is optional; without the file vigil reads no usage and refuses auto, bypassPermissions and dontAsk
 everywhere.
 """
 
@@ -20,7 +20,7 @@ from pathlib import Path
 
 _KNOWN = {"usage_command", "trusted_roots", "bypass_roots", "code_root"}
 _RETIRED = {"bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
-UNATTENDED_MODES = ("auto", "bypassPermissions")  # the modes that act as the user without a person
+UNATTENDED_MODES = ("auto", "bypassPermissions", "dontAsk")  # the modes that act as the user without a person
 
 
 class ConfigError(ValueError):
