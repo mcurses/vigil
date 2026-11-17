@@ -142,6 +142,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "recorded": (f"script recorded from the commit {rc['commit']} on {rc['at'][:10]}, without a person: the commit "
                      "was the gate" if (rc := spec.get("programs_from_commit")) and not rc.get("shown") else None),
         "drift": _drift(spec),  # an unattended job's files drifted since apply: what its next run does, and the approve command
+        **_launcher(spec),  # a launcher an older vigil wrote, and where it imports vigil from when not an installed one
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
@@ -168,7 +169,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
-    "last_work_s", "last_turns", "brief_changed", "recorded", "drift",
+    "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
@@ -196,6 +197,35 @@ def mark_recorded_shown(project: str, job: str) -> None:
     if spec and spec.get("programs_from_commit"):
         spec["programs_from_commit"]["shown"] = True
         state.write_spec(spec)
+
+
+def _launcher(spec: dict) -> dict:
+    """"launcher": a note when the job's launcher is not what this vigil writes for it today (written by an older vigil:
+    the no-site flag of 0.7.14 reached only the jobs applied since, the security review of 2026-11-17, fourth run,
+    finding 4), compared as if it imported from where it does, so a checkout's status does not mark every job;
+    "launcher_source": where it imports vigil from when that is not an installed vigil (finding 2); "unhashed": a job
+    whose script behind an interpreter or a wrapper is not recorded (finding 6)."""
+    from vigil.jobfile import unhashed_script
+
+    out = {"launcher": None, "launcher_source": None, "unhashed": None if spec.get("builtin") else unhashed_script(spec)}
+    try:
+        text = launchd.launcher_path(spec["project"], spec["job"]).read_text()
+    except (OSError, UnicodeDecodeError):
+        return out  # no launcher: the state says unloaded or the like
+    root = launchd.imported_root(text)
+    if root:
+        out["launcher_source"] = launchd.source_note(root)
+    try:
+        today = launchd.launcher_script(spec, root)
+    except Exception:
+        return out
+    if text != today:
+        where = "any folder" if spec.get("builtin") else spec.get("root") or "its folder"
+        recorded = spec.get("launcher_sha")
+        out["launcher"] = (f"launcher edited by hand since vigil wrote it: `vigil apply --force` in {where} rewrites it"
+                           if recorded and launchd.sha(text.encode()) != recorded
+                           else f"launcher from an older vigil: run `vigil apply` in {where}")
+    return out
 
 
 def _brief_changed(spec: dict) -> bool | None:

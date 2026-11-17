@@ -433,19 +433,51 @@ def recorded_tool(spec: dict | None, name: str) -> str | None:
 
 
 def _script_of(argv: list[str], cwd: str) -> list[Path]:
-    """The files an argv starts from: its program, and for an interpreter the first argument that is not a flag (none
-    after `-c`, `-m` or `-e`, which take code, not a file), relative to the folder it runs in."""
+    """The files an argv starts from: its program, and for an interpreter the first argument that is neither a flag nor
+    the value of a flag that takes one (`python -X dev`, `-W ignore`; `sh -o errexit`), none after `-c`, `-m` (python)
+    or `-e` (node, ruby, perl), which take code, not a file; relative to the folder it runs in."""
     if not argv:
         return []
     out = [Path(argv[0])]
-    if _family(os.path.basename(argv[0])) or _family(os.path.basename(os.path.realpath(argv[0]))):
-        for a in argv[1:]:
-            if a in ("-c", "-m", "-e"):
+    fam = _family(os.path.basename(argv[0])) or _family(os.path.basename(os.path.realpath(argv[0])))
+    if fam:
+        args = iter(argv[1:])
+        for a in args:
+            if a in _CODE_FLAGS.get(fam, ("-c", "-m", "-e")):
                 break
-            if not a.startswith("-"):
+            if a in _VALUE_FLAGS.get(fam, ()):
+                next(args, None)  # the flag's value, not the script
+                continue
+            if not a.startswith(("-", "+")):
                 out.append(Path(cwd, os.path.expanduser(a)))
                 break
     return out
+
+
+# the flags after which the interpreter runs code from the command line, not a file (for sh, `-e` is errexit)
+_CODE_FLAGS = {"python": ("-c", "-m"), "sh": ("-c",)}
+# the interpreter flags whose next word is their value (the security review of 2026-11-17, fourth run, finding 6)
+_VALUE_FLAGS = {"python": {"-X", "-W", "--check-hash-based-pycs"}, "sh": {"-o", "+o", "-O", "+O"}}
+
+
+def unhashed_script(spec: dict) -> str | None:
+    """One sentence for a job that runs a script through an interpreter or a wrapper (env, nice, caffeinate, uv, ...)
+    where apply finds no script of its root behind it to record: a change to what it runs is not noticed. A note, not a refusal,
+    for a job that is not protected (a protected one is refused this shape at apply, `protected_shape`); None else."""
+    if spec.get("protected") or spec.get("kind") == "agent" or not spec.get("root"):
+        return None
+    for argv in (spec.get("run"), spec.get("precheck")):
+        if not argv:
+            continue
+        prog = os.path.basename(argv[0])
+        if not (_family(prog) or _family(os.path.basename(os.path.realpath(argv[0]))) or prog in _PASS_ON or prog == "uv"):
+            continue
+        cwd = spec.get("cwd") or spec["root"]
+        found = program_shas(argv, None, cwd, spec["root"])  # by the shape: what apply can record, recorded yet or not
+        if not set(found) - {os.path.realpath(resolve_program(argv)[0])}:
+            return (f"no script recorded behind {prog} in `{' '.join(argv)[:80]}`: a change to the file it runs is not "
+                    "noticed; a script of the folder as the first word (or an interpreter, plain flags, the script) is")
+    return None
 
 
 # the flags a protected job's interpreter may take before its script: single letters that take no value and run no
@@ -548,7 +580,8 @@ def folder_settings(folder: Path) -> dict | None:
     """What apply records of the Claude files a session in this folder loads (the owner's verdict on the leanness
     critic's finding 1, 2026-11-16: one byte hash decides drift). `tree`: one sha over every file of the tree
     (`claude_files`: everything under `.claude/` but the local settings, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
-    and the parents' `CLAUDE.md` and `.claude/rules/` up to the repository's top, keyed `../CLAUDE.md` and so on),
+    the parents' `CLAUDE.md` and `CLAUDE.local.md` up to the root and `.claude/rules/` up to the repository's top,
+    keyed `../CLAUDE.md` and so on; `untracked` names those no commit holds),
     with `each`, the per-file shas, so a run can tell which changed; `carry`: the files that carry a command by the
     strict rule (`carries_command`), the consent reasons; `hook_files`: the files the hooks run outside the tree, each
     with its sha (the security critic, 2026-11-15, finding 3); `local`: `.claude/settings.local.json` apart, untracked,
@@ -575,6 +608,11 @@ def folder_settings(folder: Path) -> dict | None:
             del outside[key]
     if outside:
         out["hook_files"] = dict(sorted(outside.items()))
+    # the parents' files no commit holds (above the repository's top, or a parent's CLAUDE.local.md): held like the
+    # folder's own local files; recorded only when there are any, so a recording without them stays as it was
+    above = sorted(r for q in uncommitted_claude_files(folder, files) if (r := os.path.relpath(q, folder)) != LOCAL_FILES[0])
+    if above:
+        out["untracked"] = above
     return out if each or len(out) > 3 else None
 
 
@@ -602,23 +640,37 @@ UNTRACKED_CLAUDE_FILES = ("CLAUDE.local.md",)  # in the tree, but untracked by d
 def claude_files(folder: Path) -> list[Path]:
     """The tree of the folder's Claude files, in one walk: every file under `.claude/` (the project settings, skills
     with their scripts, agents, commands, rules, hook scripts, anything a session there may read or run), `.mcp.json`,
-    and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like the brief; and of each parent folder up
-    to the repository's top, the `CLAUDE.md` and everything under `.claude/rules/`, which a session loads from above
-    (the owner's verdict on the security review of 2026-11-16, finding 7; outside a repository, none). Nested
-    `CLAUDE.md` files below the folder stay out. Left out: the local settings (their own rule), what Claude Code writes
-    there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`. A symlinked directory counts as the link
-    itself. Sorted, so the tree's sha is stable."""
+    and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like the brief; of each parent folder up to
+    the filesystem's root, the `CLAUDE.md` and `CLAUDE.local.md`, which Claude Code loads from every folder above the
+    one it works in (the owner's verdict on the security review of 2026-11-17, fourth run, finding 3; also outside a
+    repository); and of each parent up to the repository's top, everything under `.claude/rules/` (none outside a
+    repository). Nested `CLAUDE.md` files below the folder stay out. Left out: the local settings (their own rule),
+    what Claude Code writes there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`. A symlinked directory
+    counts as the link itself. Sorted, so the tree's sha is stable."""
     out = [folder / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES, ".mcp.json")
            if (folder / n).is_file() or (folder / n).is_symlink()]
     out += _walk(folder / ".claude", folder)
-    top = next((d for d in (folder, *folder.parents) if (d / ".git").exists()), None)
-    for d in folder.parents if top and top != folder else ():
-        if (d / "CLAUDE.md").is_file() or (d / "CLAUDE.md").is_symlink():
-            out.append(d / "CLAUDE.md")
-        out += _walk(d / ".claude" / "rules", d)
-        if d == top:
-            break
+    top = repo_top(folder)
+    in_repo = top is not None and top != folder
+    for d in folder.parents:
+        out += [d / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES) if (d / n).is_file() or (d / n).is_symlink()]
+        if in_repo:
+            out += _walk(d / ".claude" / "rules", d)
+            in_repo = d != top
     return sorted(out)
+
+
+def repo_top(folder: Path) -> Path | None:
+    """The top of the repository the folder is in (the nearest folder with a `.git`), or None outside one."""
+    return next((d for d in (folder, *folder.parents) if (d / ".git").exists()), None)
+
+
+def uncommitted_claude_files(folder: Path, files: list[Path]) -> list[Path]:
+    """The Claude files of the folder that no commit of its repository can hold: `CLAUDE.local.md` (untracked by
+    design) and every file above the repository's top (all of the parents' files outside a repository). The tick's
+    commit gate leaves them out; like the local settings, only the person's `vigil apply` on a terminal records them."""
+    base = repo_top(folder) or folder
+    return [f for f in files if f.name in UNTRACKED_CLAUDE_FILES or f.parent != base and base not in f.parents]
 
 
 def _walk(top: Path, folder: Path) -> list[Path]:
@@ -940,14 +992,15 @@ LOCAL_FILES = ("CLAUDE.local.md", ".claude/settings.local.json")
 
 
 def local_files_changed(old: dict | None, now: dict | None) -> list[str]:
-    """The folder's two untracked files a session loads, CLAUDE.local.md and the local settings, that differ from the
+    """The folder's untracked files a session loads, CLAUDE.local.md, the local settings and the parents' files no
+    commit holds (`untracked`: above the repository's top, or a parent's CLAUDE.local.md), that differ from the
     recording (added, changed or removed). No commit gates them, so only the person's `vigil apply` on a terminal
     records them: the tick and an apply without a terminal hold them (the security critic, 2026-11-17, finding 1). No
     recording counts as an empty one: a file there now is a change."""
     old, now = old or {}, now or {}
-    out = []
-    if (old.get("each") or {}).get(LOCAL_FILES[0]) != (now.get("each") or {}).get(LOCAL_FILES[0]):
-        out.append(LOCAL_FILES[0])
+    a, b = old.get("each") or {}, now.get("each") or {}
+    out = [rel for rel in sorted({LOCAL_FILES[0], *(old.get("untracked") or []), *(now.get("untracked") or [])})
+           if a.get(rel) != b.get(rel)]
     if local_changed(old, now):
         out.append(LOCAL_FILES[1])
     return out

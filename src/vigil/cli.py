@@ -76,6 +76,15 @@ def cmd_apply(args) -> int:
     # or with --yes holds it as the tick does, and asks for nothing it cannot ask (the security review of 2026-11-16,
     # second run, finding 1)
     tty, yes = sys.stdin.isatty(), getattr(args, "yes", False)
+    # a launcher imports the vigil that wrote it: one from a git working tree runs that tree's uncommitted code at every
+    # fire, so it takes the person's --from-checkout (the security review of 2026-11-17, fourth run, finding 2)
+    launchd.FROM_CHECKOUT = launchd.FROM_CHECKOUT or getattr(args, "from_checkout", False)
+    tree = launchd.checkout_of(launchd.package_root())
+    if tree and not launchd.FROM_CHECKOUT:
+        print(f"vigil: nothing applied; this vigil runs from the git working tree {tree}, and every launcher it writes "
+              "would import that code at each fire: apply with the installed vigil, or pass --from-checkout to mean it",
+              file=sys.stderr)
+        return 1
     plan = applymod.plan(project, force=args.force, by_hand=tty and not yes)
     if plan.conflicts:
         _print_plan(plan, verbose=True)
@@ -124,6 +133,8 @@ def cmd_apply(args) -> int:
 def _print_plan(plan, verbose: bool) -> None:
     if not plan.changes:
         print("no jobs")
+    elif note := launchd.source_note(launchd.package_root()):
+        print(f"launchers: each {note}")
     for c in plan.changes:
         if c.action == "unchanged" and c.detail == "builtin":
             continue  # vigil's own feeds are checked on every apply; they get a row only when something is to do
@@ -208,6 +219,9 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # an unattended job whose folder drifted since apply: what its next run does, how to approve
         if j.get("drift"):
             print(f"drift: {j['project']}/{j['job']}: {j['drift']}")
+    for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
+        if j.get("launcher"):
+            print(f"launcher: {j['project']}/{j['job']}: {j['launcher']}")
     sync = data.get("sync") or {}
     if sync.get("on") and not args.project and not args.owner:
         from vigil.sync import attention
@@ -235,6 +249,10 @@ def cmd_status(args) -> int:
                 else:
                     print(f"  runs as {ip['real']}{via}: macOS grants folder and disk access per program; `vigil python install` "
                           "gives vigil interpreters of its own, so a grant never goes to this shared one")
+            if j.get("launcher_source"):
+                print(f"  its launcher {j['launcher_source']}")
+            if j.get("unhashed"):
+                print(f"  {j['unhashed']}")
             if j.get("error"):
                 print(f"  {j['error']}")
             if j.get("last_error") and j.get("last_result") != "ok":
@@ -658,6 +676,8 @@ def main(argv: list[str] | None = None) -> int:
     p = with_file(sub.add_parser("apply", help="install, update and load this project's jobs as launchd agents; "
                                                "a job that leaves the file is uninstalled on the next apply"))
     p.add_argument("--force", action="store_true", help="overwrite agents edited by hand")
+    p.add_argument("--from-checkout", action="store_true",
+                   help="this vigil runs from a git working tree: write launchers that import it anyway (a developer's try)")
     p.add_argument("--yes", action="store_true", help="the person said yes (on a terminal, or to the session in its own words): load jobs that would run new code without asking; never protected data, an unattended mode or Claude files that run commands")
     p.set_defaults(fn=cmd_apply)
     p = with_file(sub.add_parser("diff", help="show what apply would change"))

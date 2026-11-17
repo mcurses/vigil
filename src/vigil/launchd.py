@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import time
@@ -37,27 +38,67 @@ def launcher_path(project: str, job: str) -> Path:
     return state.job_dir(project, job) / f"vigil-{project}-{job}"
 
 
-def launcher_script(spec: dict) -> str:
+def package_root() -> str:
+    """The folder this vigil is imported from (the one holding `vigil/`): what a launcher written now puts on its path."""
+    return str(Path(__file__).resolve().parents[1])
+
+
+def checkout_of(root: str) -> str | None:
+    """The git working tree the folder is in (the nearest folder with a `.git`), or None: a vigil imported from there
+    is a checkout's code, uncommitted and writable by every session working in it."""
+    return next((str(d) for d in (Path(root), *Path(root).parents) if (d / ".git").exists()), None)
+
+
+def source_note(root: str) -> str | None:
+    """A sentence naming where a launcher imports vigil from when that is not an installed vigil (a `site-packages`
+    folder), or None (the security review of 2026-11-17, fourth run, finding 2)."""
+    if Path(root).name == "site-packages":
+        return None
+    tree = checkout_of(root)
+    return (f"imports vigil from {root}, " + (f"in the git working tree {tree}" if tree else "not an installed vigil")
+            + ": every fire runs the code as it is there")
+
+
+# a person's --from-checkout: write launchers that import the checkout vigil runs from
+FROM_CHECKOUT = False
+
+
+class CheckoutError(RuntimeError):
+    pass
+
+
+def launcher_script(spec: dict, root: str | None = None) -> str:
     """A tiny Python shim, like a console script: this very interpreter, so the installed vigil is used. `-I` keeps
     the script's own folder and PYTHON* variables out of the import path, so a `vigil/` planted beside it is not
     what runs; `-S` skips `site`, so no .pth or sitecustomize file in the interpreter's tree runs either (vigil has no
-    dependencies: its own folder on the path is all it needs)."""
+    dependencies: its own folder on the path is all it needs). `root`: the folder it imports vigil from, by default
+    the one this vigil is imported from."""
     from vigil.interp import interpreter_for
 
     why = " ".join(str(spec.get("why", "")).split())
-    pkg_root = str(Path(__file__).resolve().parents[1])  # where this vigil is installed: the one the launcher runs
     return (
         f"#!{interpreter_for(spec)} -I -S\n"
         f"# vigil job {spec['project']}/{spec['job']}: {why}\n"
         "# Written by `vigil apply`; launchd starts it. Edit the job file, not this.\n"
         "import sys\n"
-        f"sys.path.insert(0, {pkg_root!r})\n"
+        f"sys.path.insert(0, {root or package_root()!r})\n"
         "from vigil.cli import main\n"
         f"sys.exit(main(['_run', {spec['project']!r}, {spec['job']!r}]))\n"
     )
 
 
+def imported_root(text: str) -> str | None:
+    """The folder a launcher's text imports vigil from, or None when it has no such line."""
+    m = re.search(r"^sys\.path\.insert\(0, (['\"])(.*)\1\)$", text, re.M)
+    return m.group(2) if m else None
+
+
 def write_launcher(spec: dict) -> Path:
+    tree = checkout_of(package_root())
+    if tree and not FROM_CHECKOUT:
+        raise CheckoutError(f"this vigil runs from the git working tree {tree}: a launcher written now would import its "
+                            "code, uncommitted, at every fire; apply with the installed vigil, or pass --from-checkout "
+                            "to `vigil apply` to mean it")
     path = launcher_path(spec["project"], spec["job"])
     state.ensure_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")

@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import stat
 import tempfile
 from pathlib import Path
 
@@ -40,7 +41,9 @@ def private_open(path: Path, mode: str, fresh: bool = False):
 
 
 def ensure_dir(path: Path) -> Path:
-    """mkdir -p with 0700 for what it creates (the state root and job directories)."""
+    """mkdir -p with 0700 for what it creates (the state root and job directories); the state root, when it is there
+    already and the person's own, is made 0700 too: an older vigil or a hand mkdir may have left it readable by every
+    account, and its listing names the projects and jobs (the security review of 2026-11-17, fourth run, finding 7)."""
     missing = []
     p = path
     while not p.exists():
@@ -48,6 +51,14 @@ def ensure_dir(path: Path) -> Path:
         p = p.parent
     for d in reversed(missing):
         d.mkdir(mode=0o700, exist_ok=True)
+    root = state_root()
+    if path == root or root in path.parents:
+        try:
+            st = root.lstat()
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) & 0o077:
+                root.chmod(0o700)
+        except OSError:
+            pass
     return path
 
 

@@ -21,13 +21,14 @@ import sys
 from pathlib import Path
 
 from vigil import config, launchd, state
-from vigil.jobfile import RESERVED_PROJECT, UNTRACKED_CLAUDE_FILES, Job, JobFileError, claude_files, load, program_shas, this_host
+from vigil.jobfile import (RESERVED_PROJECT, Job, JobFileError, claude_files, load, program_shas, this_host,
+                           uncommitted_claude_files)
 from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = RESERVED_PROJECT, "sync"
 EVERY_S = 300
 FILE = Path("vigil") / "jobs.toml"
-STATES = ("applied", "unchanged", "conflict", "uncommitted", "held", "unloadable", "new", "no longer consented")
+STATES = ("applied", "unchanged", "conflict", "uncommitted", "held", "unloadable", "failed", "new", "no longer consented")
 
 
 def tick_job(every_s: int | None = None) -> Job:
@@ -86,10 +87,52 @@ def _roots() -> list[Path]:
     return [Path(os.path.expanduser(r)).resolve() for r in (config.load().get("trusted_roots") or [])]
 
 
-def run_once() -> dict:
-    """One pass over the consented folders; the report is kept beside the tick's state and returned."""
+def _one_folder(root: Path, file: Path, entry: dict) -> None:
+    """The tick's pass over one consented folder: load, gate, plan and apply; `entry` records what came of it."""
     from vigil import apply as applymod
 
+    try:
+        project = load(file)
+    except Exception as e:  # any error, not only the parser's own: one folder's file never stops the others
+        what = " ".join(line.strip() for line in str(e).splitlines())  # the parser's first line is only the path
+        entry.update(state="unloadable", detail=(what if isinstance(e, JobFileError) else f"{type(e).__name__}: {what}")[:300])
+        return
+    if _git_marker(root) is None:
+        # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
+        # bytes `vigil trust` saw, and only those; a changed file waits for `vigil trust` again (the security review
+        # of 2026-11-16, second run, finding 3). No repository means no .git from the folder up: with one there, a
+        # git that fails is "uncommitted" (the same review's first run, finding 2)
+        changed = changed_since_trust(root, project)
+        if changed:
+            entry.update(state="held", detail=changed[:300])
+            return
+    else:
+        dirty = _uncommitted(root, gated_paths(root, project))
+        if dirty:
+            entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
+            return
+    plan = applymod.plan(project, by_hand=False)  # a job turning protected, or Claude files that run commands, wait for a terminal apply
+    conflicts = [c for c in plan.changes if c.action == "conflict"]
+    if conflicts:
+        # the folder's untracked CLAUDE.local.md or local settings changed: the folder waits for the person's
+        # `vigil apply`, and nothing of it is recorded (the security critic, 2026-11-17, finding 1)
+        waits = all(c.local for c in conflicts)
+        entry.update(state="held" if waits else "conflict",
+                      detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
+        return
+    done = applymod.execute(plan)
+    for c in plan.changes:
+        if c.action in ("add", "update", "settings"):
+            spec = state.read_spec(c.project, c.job)
+            if spec and not spec.get("builtin"):  # vigil's own jobs come with every plan, from no folder
+                state.write_spec(dict(spec, applied_by="sync"))
+    entry["done"] = [line.strip() for line in done]
+    entry["state"] = "applied" if done else "unchanged"
+    entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
+
+
+def run_once() -> dict:
+    """One pass over the consented folders; the report is kept beside the tick's state and returned."""
     folders = []
     for root in _roots():
         file = root / FILE
@@ -98,43 +141,9 @@ def run_once() -> dict:
         entry = {"root": str(root), "state": "unchanged", "detail": "", "done": []}
         folders.append(entry)
         try:
-            project = load(file)
-        except Exception as e:  # any error, not only the parser's own: one folder's file never stops the others
-            what = " ".join(line.strip() for line in str(e).splitlines())  # the parser's first line is only the path
-            entry.update(state="unloadable", detail=(what if isinstance(e, JobFileError) else f"{type(e).__name__}: {what}")[:300])
-            continue
-        if _git_marker(root) is None:
-            # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
-            # bytes `vigil trust` saw, and only those; a changed file waits for `vigil trust` again (the security review
-            # of 2026-11-16, second run, finding 3). No repository means no .git from the folder up: with one there, a
-            # git that fails is "uncommitted" (the same review's first run, finding 2)
-            changed = changed_since_trust(root, project)
-            if changed:
-                entry.update(state="held", detail=changed[:300])
-                continue
-        else:
-            dirty = _uncommitted(root, gated_paths(root, project))
-            if dirty:
-                entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
-                continue
-        plan = applymod.plan(project, by_hand=False)  # a job turning protected, or Claude files that run commands, wait for a terminal apply
-        conflicts = [c for c in plan.changes if c.action == "conflict"]
-        if conflicts:
-            # the folder's untracked CLAUDE.local.md or local settings changed: the folder waits for the person's
-            # `vigil apply`, and nothing of it is recorded (the security critic, 2026-11-17, finding 1)
-            waits = all(c.local for c in conflicts)
-            entry.update(state="held" if waits else "conflict",
-                          detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
-            continue
-        done = applymod.execute(plan)
-        for c in plan.changes:
-            if c.action in ("add", "update", "settings"):
-                spec = state.read_spec(c.project, c.job)
-                if spec and not spec.get("builtin"):  # vigil's own jobs come with every plan, from no folder
-                    state.write_spec(dict(spec, applied_by="sync"))
-        entry["done"] = [line.strip() for line in done]
-        entry["state"] = "applied" if done else "unchanged"
-        entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
+            _one_folder(root, file, entry)
+        except Exception as e:  # one folder never stops the pass: it is reported, and the others go on
+            entry.update(state="failed", detail=f"{type(e).__name__}: {' '.join(str(e).split())}"[:300])
     consented = {f["root"] for f in folders} | {str(r) for r in _roots()}
     for spec in state.installed_specs():  # a protected job an older vigil recorded without its script's hash
         if spec.get("protected") and spec.get("programs") is None and spec.get("root") in consented:
@@ -186,9 +195,9 @@ def gated_paths(root: Path, project) -> list[Path]:
         if j.kind != "agent":
             continue
         for here in dict.fromkeys([Path(j.cwd or j.root), Path(j.root)]):
-            for f in claude_files(here):
-                if f not in paths and f.name not in UNTRACKED_CLAUDE_FILES:
-                    paths.append(f)
+            files = claude_files(here)
+            skip = set(uncommitted_claude_files(here, files))  # no commit holds them: held as local files are
+            paths += [f for f in files if f not in paths and f not in skip]
     return paths
 
 
@@ -260,6 +269,9 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
         if repo is None:
             out.append(f"{_name(p, root)}: git failed: {why}" if _git_marker(p.parent)
                        else f"{p}: outside any git repository, so nothing counts as committed")
+            continue
+        if not p.is_relative_to(repo):  # a folder on the way is a link into another repository (finding 5, 2026-11-17 run 4)
+            out.append(f"{_name(p, root)}: lies in {repo} through a link, so it does not count as committed")
             continue
         rel = str(p.relative_to(repo))
         try:
@@ -371,7 +383,7 @@ def attention(report: dict | None) -> list[dict]:
     """Folders that need a person, as Status items for the boards."""
     items = []
     for f in (report or {}).get("folders") or []:
-        if f["state"] in ("conflict", "held", "unloadable", "no longer consented"):
+        if f["state"] in ("conflict", "held", "unloadable", "failed", "no longer consented"):
             items.append({"label": config.short(f["root"]), "state": "warn",
                           "detail": config.short_paths(f"{f['state']}: {f['detail']}")[:160]})
         elif f["state"] == "new":
