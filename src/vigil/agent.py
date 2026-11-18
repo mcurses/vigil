@@ -840,6 +840,27 @@ def stall_seconds() -> float:
     return float(os.environ.get("VIGIL_STALL_S") or 1200)
 
 
+def api_quiet_seconds() -> float:
+    """How long a session whose last reply is an API connection error must stay quiet before the run ends: Claude Code
+    retries a connection before it writes that reply, so a short pause only lets a late retry show."""
+    return float(os.environ.get("VIGIL_API_QUIET_S") or 60)
+
+
+# how Claude Code words a connection that never reached the API (seen 2026-11-18: "API Error: Can't reach the API
+# server — check your internet or DNS (ENOTFOUND)"); only a reply that starts with "API Error:" is read at all
+_NO_API = re.compile(r"ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN"
+                     r"|Can't reach the API|Connection error|Unable to connect", re.IGNORECASE)
+
+
+def api_unreachable(path: Path) -> str | None:
+    """The first line of the session's last reply when it says the API could not be reached; None otherwise."""
+    reply = last_reply(path, limit=1000)
+    if not reply or not reply.startswith("API Error:"):
+        return None
+    first = reply.splitlines()[0].strip()
+    return first[:200] if _NO_API.search(first) else None
+
+
 def blocked_grace() -> float:
     """How long a session may sit on a permission prompt before the run ends: nobody answers an unattended session's
     prompt, so waiting until the timeout only holds the lock and the window."""
@@ -873,6 +894,7 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
     tp: Path | None = None  # the transcript, once the listing names the session
     last_size, last_grew = -1, time.time()  # the transcript's size and when it last grew
     waiting_logged = False  # the note that a quiet session waits on its own background tasks
+    api_size, api_since, api_read = -1, time.time(), -1  # the transcript's size for the API check, since, last read
     problem: str | None = None  # the last poll gave no usable listing
     turns = 0
     while True:
@@ -910,6 +932,22 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 log.flush()
                 state.update_heartbeat(project, job, agent_state=st)
                 last_state = st
+            if tp is not None:
+                # a last reply that says the API could not be reached, and a session gone quiet after it (or whose
+                # turn ended on it): no work comes, so the run ends now instead of at the timeout (the owner's go,
+                # 2026-11-18)
+                try:
+                    size = tp.stat().st_size
+                except OSError:
+                    size = -1
+                if size != api_size:
+                    api_size, api_since = size, now
+                ended = item.get("state") == "done" or item.get("status") == "idle"
+                if size >= 0 and size != api_read and (ended or now - api_since >= api_quiet_seconds()):
+                    api_read = size
+                    down = api_unreachable(tp)
+                    if down:
+                        return "failed", 1, f"the session could not reach the API ({down})"
             if done_since is not None and item.get("state") == "stopped":
                 # a waker (stop, then `claude --bg --resume`) may stop the idle session to give it a new turn in the
                 # same id: during the linger time that counts as still lingering, not as the session ending

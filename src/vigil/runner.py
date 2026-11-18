@@ -484,6 +484,9 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 log.write("# vigil: the session sits on a prompt nobody can answer here, stopping it\n")
             elif error and error.startswith("stalled"):
                 log.write("# vigil: the session has gone quiet while listed as working, stopping it\n")
+            elif error and error.startswith("the session could not reach the API"):
+                log.write("# vigil: the session's last reply is an API connection error and it has gone quiet, "
+                          "stopping it\n")
             agent.stop_session(info["claude_id"], env, spec)
             log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
             extra["session_id"] = info["claude_id"]

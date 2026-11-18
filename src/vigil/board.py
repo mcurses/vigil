@@ -129,6 +129,7 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
 
     spec = feed_spec(board_id, every_s, kind)
     every_s = spec["schedule"]["every_s"]
+    ask_to = ask_to or config.board_ask_to()  # the config's address, for both boards, when --ask-to names none
     vinea_bin()
     d = render_definition(board_id, every_s, ask_to, kind)
     path = definition_path(kind)
@@ -191,28 +192,25 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         if j["project"] == PROJECT and j["job"] == JOB and j["state"] == "running":
             continue  # the feed itself, running to write this
         by_state[j["state"]] = by_state.get(j["state"], 0) + 1
-    late = by_state.get("late", 0) + by_state.get("held", 0)  # held: due, but usage was over the limit
-    failing = by_state.get("failing", 0) + by_state.get("down", 0)
     running = by_state.get("running", 0)
+    split = failures(jobs, data.get("sync"))
+    for_you, others = len(split["clear"]) + len(split["yours"]), len(split["others"])
 
-    if not jobs:
-        status, st = "nothing installed", "muted"
-    elif failing:
-        status, st = f"{failing} failing", "bad"
-    elif late:
-        status, st = f"{late} late", "warn"
-    elif running:
-        status, st = f"{running} running", "running"
+    # one state for whatever waits for him, `waiting`, the only one vinea shows outside the board; nothing waiting is
+    # ok, a quiet card (the owner, 2026-11-18: "alert me only when there's something to do")
+    status, what = headline(split)
+    if for_you:
+        st, line = "waiting", "; ".join(what)
     else:
-        status, st = "all ok", "ok"
-    nxt = min((j for j in jobs if j["next_run"]), key=lambda j: j["next_run"], default=None)
-    line = f"{len(jobs)} jobs on {data['host']}"
-    if nxt:
-        line += f"; next {nxt['project']}/{nxt['job']} {_in(nxt['next_run'], now)}"
-    summary = {"status": status, "state": st, "line": line[:120], "figures": [
+        status, st = ("nothing needs you" if jobs else "nothing installed"), "ok"
+        nxt = min((j for j in jobs if j["next_run"]), key=lambda j: j["next_run"], default=None)
+        line = f"{len(jobs)} jobs on {data['host']}"
+        if nxt:
+            line += f"; next {nxt['project']}/{nxt['job']} {_in(nxt['next_run'], now)}"
+    summary = {"status": status[:32], "state": st, "line": line[:120], "figures": [  # vinea takes four figures
         {"label": "jobs", "value": len(jobs)},
-        {"label": "late or held", "value": late, "tone": "warn" if late else "muted"},
-        {"label": "failing", "value": failing, "tone": "bad" if failing else "muted"},
+        {"label": "for you", "value": for_you, "tone": "warn" if for_you else "muted"},
+        {"label": "others' failing", "value": others, "tone": "muted"},
         {"label": "running", "value": running, "tone": "info" if running else "muted"},
     ]}
 
@@ -344,6 +342,82 @@ def _result(j: dict) -> str:
 def _took(j: dict) -> str | None:
     secs = j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"]
     return format_duration(secs) if secs is not None else None
+
+
+# what a refused run's reason names when only the person clears it: a vigil command, a profile login, a macOS grant
+_FOR_THE_PERSON = ("`vigil apply`", "`vigil trust", "`vigil python install`", "was never logged in",
+                   "macOS blocked a protected folder")
+
+
+def mine(j: dict, me: str | None = None) -> bool:
+    """A job of the person this Mac's board is for: owner human:<login name>, or no owner."""
+    owner = (j.get("owner") or "").strip()
+    return not owner or owner == f"human:{me or getpass.getuser()}"
+
+
+def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) -> dict[str, list[dict]]:
+    """What the headline counts, split by who can act (the owner, 2026-11-18: "if i cant do anything i dont want red stuff
+    in my workspace card"; "i want my stuff to alert me only when there's something to do").
+
+    "clear": a run refused with a reason only the person clears (`vigil apply`, `vigil trust`, a profile login),
+    whoever owns the job; a job whose next run is refused for a drift since apply, or that launchd does not have (both
+    clear with his `vigil apply`); a keepalive of his that is down; a folder the tick holds for his terminal (held or
+    a local conflict). "yours": his own jobs whose last run failed or timed out, which retry on schedule. "others":
+    failures of jobs a role or another person owns, whose maintainers hear of them. A late or held-by-usage job, a
+    change a commit clears, and an older vigil's note (a launcher, a recording) are no count here; the attention list
+    and the table keep every one."""
+    out: dict[str, list[dict]] = {"clear": [], "yours": [], "others": []}
+    for j in jobs:
+        err = j.get("last_error") or ""
+        refused = (j["state"] == "failing" and j.get("last_result") == "failed" and any(m in err for m in _FOR_THE_PERSON)
+                   and "commit it and wait for the tick" not in err)  # a commit by the job's maintainers clears that
+        will_refuse = (j.get("drift") or "").startswith("the next run is refused")  # not an older vigil's note
+        if refused or will_refuse or j["state"] == "unloaded" or (j["state"] == "down" and mine(j, me)):
+            out["clear"].append(j)
+        elif j["state"] in ("failing", "down"):
+            out["yours" if mine(j, me) else "others"].append(j)
+    if sync and sync.get("on"):
+        for f in (sync.get("report") or {}).get("folders") or []:
+            if f.get("state") in ("held", "conflict"):
+                out["clear"].append({"project": "sync", "job": f.get("root"), "state": f["state"]})
+    return out
+
+
+def _action(j: dict) -> str:
+    """What the person does to clear a job or folder of failures()["clear"], in a few words."""
+    if j["state"] == "down":
+        return "keepalive down"
+    text = (j.get("last_error") or "") + " " + (j.get("drift") or "")
+    for mark, words in (("`vigil trust", "your vigil trust"), ("never logged in", "a profile login"),
+                        ("`vigil python install`", "vigil python install"), ("macOS blocked", "a macOS grant")):
+        if mark in text:
+            return words
+    return "your vigil apply"  # a refusal or drift that names it, a job launchd lacks, a folder held for the terminal
+
+
+def headline(split: dict[str, list[dict]]) -> tuple[str, list[str]]:
+    """The status words for what waits for the person (what he must do, in a few words: "1 needs your vigil apply",
+    "2 of yours failed last run") and one short part per job or folder for the line; ("", []) when nothing waits."""
+    clear, yours = split["clear"], split["yours"]
+    def part(j: dict) -> str:
+        name = f"{j['project']}/{j['job']}" if j["project"] != "sync" else f"{config.short(j['job'])} ({j['state']})"
+        act = _action(j)
+        return f"{name}: {act}" if act == "keepalive down" else f"{name} needs {act}"
+
+    what = [part(j) for j in clear]
+    what += [f"{j['project']}/{j['job']} failed last run" for j in yours]
+    if clear:
+        kinds = {_action(j) for j in clear}
+        n = len(clear)
+        if kinds == {"keepalive down"}:
+            status = f"{n} keepalive{'s' if n != 1 else ''} down"
+        else:
+            status = f"{n} need{'s' if n == 1 else ''} " + (kinds.pop() if len(kinds) == 1 else "you")
+    elif yours:
+        status = f"{len(yours)} of yours failed last run"
+    else:
+        status = ""
+    return status, what
 
 
 def _trouble(j: dict) -> str | None:

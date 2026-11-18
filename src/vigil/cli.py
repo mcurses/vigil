@@ -91,7 +91,7 @@ def cmd_apply(args) -> int:
         sys.stdout.flush()
         if any(c.held for c in plan.conflicts):
             print("\nvigil: nothing applied; the jobs held above are the person's yes: they type `vigil apply` on a "
-                  "terminal, without --yes", file=sys.stderr)
+                  f"terminal, without --yes ({config.NOT_A_TERMINAL})", file=sys.stderr)
         else:
             print("\nvigil: nothing applied; resolve the conflicts above or pass --force", file=sys.stderr)
         return 1
@@ -744,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     bp.add_argument("--board", help="board id <owner>/<project>/<board>; default <user>/<host>/vigil")
     bp.add_argument("--every", default="5m", help="feed interval (default 5m)")
     bp.add_argument("--ask-to", help="who answers questions typed on the board: an AXOS address such as "
-                    "role:<owner>/vigil/maintainer (default: the board takes no questions)")
+                    "role:<owner>/vigil/maintainer (default: board_ask_to in the config, else the board takes no questions)")
     bsub.add_parser("disconnect", help="remove the feed job; the board stays in vinea")
     bp = bsub.add_parser("feed", help="push this Mac's jobs and costs to the board once")
     bp.add_argument("--board", help="board id (default: the connected one)")
@@ -755,6 +755,8 @@ def main(argv: list[str] | None = None) -> int:
     bp = bsub.add_parser("connect", help="apply the fleet board to vinea and install the feed job (a launch agent)")
     bp.add_argument("--board", help="board id <owner>/<project>/<board>; default <user>/<host>/fleet")
     bp.add_argument("--every", help="feed interval (default 5m)")
+    bp.add_argument("--ask-to", help="who answers questions typed on the board, as for `vigil board connect` "
+                    "(default: board_ask_to in the config)")
     bsub.add_parser("disconnect", help="remove the feed job; the board stays in vinea")
     bp = bsub.add_parser("feed", help="push this Mac's sessions and jobs to the fleet board once")
     bp.add_argument("--board", help="board id (default: the connected one)")

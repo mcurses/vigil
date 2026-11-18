@@ -3,6 +3,7 @@
     usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile>/usage/last-usage.json
     trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions)
     code_root           = "~/code"                           # the person's code folder: the tick reports a new repository with a job file there
+    board_ask_to        = "role:<owner>/vigil/maintainer"    # who answers questions typed on vigil's boards (connect's default)
 
 `vigil setup` and `vigil trust` write trusted_roots and code_root, one line each, and leave every other line as it is.
 
@@ -18,7 +19,7 @@ import shlex
 import tomllib
 from pathlib import Path
 
-_KNOWN = {"usage_command", "trusted_roots", "bypass_roots", "code_root"}
+_KNOWN = {"usage_command", "trusted_roots", "bypass_roots", "code_root", "board_ask_to"}
 _RETIRED = {"bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
 UNATTENDED_MODES = ("auto", "bypassPermissions", "dontAsk")  # the modes that act as the user without a person
 
@@ -59,6 +60,17 @@ def load() -> dict:
     return data
 
 
+def board_ask_to() -> str | None:
+    """The AXOS address that answers questions typed on vigil's boards (and that vinea tells of a stale headline),
+    when `--ask-to` names none; unset: the boards take no questions."""
+    v = load().get("board_ask_to")
+    if v is None or v == "":
+        return None
+    if not isinstance(v, str) or len(v) > 200 or any(c.isspace() or ord(c) < 32 for c in v):
+        raise ConfigError(f"{path()}: board_ask_to must be one address such as role:<owner>/vigil/maintainer")
+    return v
+
+
 def usage_command() -> list[str] | None:
     env = os.environ.get("VIGIL_USAGE_COMMAND")
     if env is not None:
@@ -78,6 +90,10 @@ def retired_settings() -> list[str]:
 def _real(p) -> str:
     return os.path.realpath(os.path.expanduser(str(p)))
 
+
+# Claude Code runs a `!` command without a terminal on stdin: the person typed it, but vigil cannot ask there (the
+# owner's go, 2026-11-18)
+NOT_A_TERMINAL = "a `!` command in Claude Code is not a terminal: run it in a terminal tab"
 
 _provisional: list[str] = []  # folders consented in this process only, while `vigil trust` applies before it writes
 

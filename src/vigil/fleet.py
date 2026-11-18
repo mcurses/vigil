@@ -13,7 +13,7 @@ import os
 import re
 
 from vigil import agent, state
-from vigil.board import attention_items
+from vigil.board import attention_items, failures, headline
 
 PROFILE = "default"
 
@@ -131,31 +131,37 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
 
     jobs = [j for j in data["jobs"] if not (j["project"] in (PROJECT, OLD_PROJECT) and j["job"] in ("board-feed", "fleet-feed"))]
     not_ok = attention_items(jobs, data.get("sync"))  # with the jobs whose folder drifted since apply
-    failing = sum(1 for i in not_ok if i["state"] == "bad")
-    lit = waiting + len(not_ok) + (n_asks or 0)
+    # as on the board: what he must clear with a command and his own failed jobs wait for him; a failure of a job a
+    # role or another person owns, or a late one, is no count of his (the owner, 2026-11-18)
+    split = failures(jobs, data.get("sync"))
+    his = len(split["clear"]) + len(split["yours"])
+    others = len(split["others"])
+    lit = waiting + his + (n_asks or 0)
 
     if problem:
-        status, st = "no session listing", "warn"
-        line = f"Claude's listing gave nothing ({problem[:70]}); jobs: {len(not_ok) or 'all'} {'not ok' if not_ok else 'ok'}"
+        status, st = "no session listing", "waiting" if his else "warn"  # warn stays on the board
+        line = f"Claude's listing gave nothing ({problem[:70]}); jobs: {his or 'nothing'} for you"
     elif lit:
-        status = f"{lit} need{'s' if lit == 1 else ''} you"
-        st = "bad" if failing else "warn"
+        jobs_status, _what = headline(split)
+        # only jobs wait: the board's words for what to do; anything else besides: the count
+        status = jobs_status if lit == his else f"{lit} need{'s' if lit == 1 else ''} you"
+        st = "waiting"  # the one state vinea shows outside the board (the owner, 2026-11-18)
         parts = []
         if waiting:
             parts.append(f"{waiting} session{'s' if waiting != 1 else ''} wait{'s' if waiting == 1 else ''} for you")
         if n_asks:
             parts.append(f"{n_asks} question{'s' if n_asks != 1 else ''} for you in AXOS")
-        if not_ok:
-            parts.append(f"{len(not_ok)} job{'s' if len(not_ok) != 1 else ''} not ok")
+        if his:
+            parts.append(f"{his} job{'s' if his != 1 else ''} for you")
         line = "; ".join(parts) + f". {working} working, {idle} idle on {data['host']}."
     else:
-        status, st = "all quiet", "muted"
-        line = f"{len(rows)} session{'s' if len(rows) != 1 else ''} on {data['host']}: {working} working, {idle} idle; jobs all ok."
-    summary = {"status": status[:32], "state": st, "line": line[:120], "figures": [
-        {"label": "need you", "value": lit, "tone": "warn" if lit else "muted"},
+        status, st = "all quiet", "ok"
+        line = f"{len(rows)} session{'s' if len(rows) != 1 else ''} on {data['host']}: {working} working, {idle} idle."
+    summary = {"status": status[:32], "state": st, "line": line[:120], "figures": [  # vinea takes four figures
         {"label": "sessions waiting", "value": waiting, "tone": "warn" if waiting else "muted"},
         {"label": "questions in AXOS", "value": n_asks if n_asks is not None else "-", "tone": "warn" if n_asks else "muted"},
-        {"label": "jobs not ok", "value": len(not_ok), "tone": ("bad" if failing else "warn") if not_ok else "muted"},
+        {"label": "jobs for you", "value": his, "tone": "warn" if his else "muted"},
+        {"label": "others' failing", "value": others, "tone": "muted"},
     ]}
     table = {
         "columns": [

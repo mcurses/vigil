@@ -168,10 +168,11 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         held = held_jobs(folder)
         if held:
             raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {config.short(folder)}`; "
-                             "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands")
+                             "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands; "
+                             f"{config.NOT_A_TERMINAL}")
     elif not tty:
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
-                         f"words (`vigil trust --print` gives the words; script jobs and attended modes only).\n{text}")
+                         f"words (`vigil trust --print` gives the words; script jobs and attended modes only); {config.NOT_A_TERMINAL}.\n{text}")
     else:
         print(text)
         try:

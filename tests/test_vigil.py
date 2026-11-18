@@ -1976,7 +1976,7 @@ class BoardTests(unittest.TestCase):
                          sorted([w["key"] for w in d["widgets"]] + [demo_key, feed_key]))
         by_key = {c["argv"][2]: json.loads(c["stdin"]) for c in pushes}
         flags = {c["argv"][2]: c["argv"][3:] for c in pushes}
-        self.assertEqual(by_key["summary"]["status"], "1 failing")
+        self.assertEqual((by_key["summary"]["status"], by_key["summary"]["state"]), ("nothing needs you", "ok"))  # role:dev's
         self.assertEqual(by_key["attention"]["items"][0]["label"], "demo/j")
         rows = by_key["jobs"]["rows"]
         self.assertEqual([r["job"] for r in rows], ["j", "board-feed"])
@@ -2034,6 +2034,25 @@ class BoardTests(unittest.TestCase):
         self.assertIsNone(state.read_spec("this-mac", "board-feed"))
         self.assertNotIn("vigil.this-mac.board-feed", launchd.loaded_labels())
         self.assertFalse(launchd.plist_path("vigil.this-mac.board-feed").exists())
+        from vigil import config as cfgmod
+
+        # board_ask_to in the config: both boards take that address when --ask-to names none
+        cfg = self.tmp / "ask.toml"
+        cfg.write_text('board_ask_to = "role:ann/vigil/maintainer"\n')
+        old_cfg = os.environ["VIGIL_CONFIG"]
+        os.environ["VIGIL_CONFIG"] = str(cfg)
+        try:
+            for kind in ("board", "fleet"):
+                n = len(self.calls())
+                self.assertEqual(main([kind, "connect", "--board", f"ann/mac/{kind}"]), 0)
+                d = json.loads(Path(self.calls()[n]["argv"][1]).read_text())
+                self.assertEqual(d["ask_to"], "role:ann/vigil/maintainer", kind)
+            cfg.write_text('board_ask_to = "role:ann x"\n')
+            with self.assertRaises(cfgmod.ConfigError):
+                cfgmod.board_ask_to()
+        finally:
+            os.environ["VIGIL_CONFIG"] = old_cfg
+        self.assertIsNone(cfgmod.board_ask_to())
 
     def test_the_definition_is_private_and_a_retired_feeds_copy_goes(self):
         """The security critic's second run, 2026-11-17, finding 8: board.json names the board and the address questions
@@ -2158,10 +2177,10 @@ class BoardTests(unittest.TestCase):
         self.assertNotIn("_tone", rows[1])
         self.assertEqual(rows[1]["folder"], "x")
         summary = w["summary"][1]
-        self.assertEqual((summary["status"], summary["state"]), ("2 need you", "bad"))
+        self.assertEqual((summary["status"], summary["state"]), ("2 need you", "waiting"))  # a job of his own (no owner) failed
         self.assertEqual(w["jobs"][1]["items"][0]["label"], "demo/j")  # the feed itself is not a job to look at
         quiet = fleet.widgets({"host": "mac", "jobs": []}, ([listing[0], listing[3]], None), state.now())["summary"][1]
-        self.assertEqual((quiet["status"], quiet["state"]), ("all quiet", "muted"))
+        self.assertEqual((quiet["status"], quiet["state"]), ("all quiet", "ok"))
         self.assertTrue(all(f["tone"] == "muted" for f in quiet["figures"]))
         broken = fleet.widgets({"host": "mac", "jobs": []}, ([], "daemon unreachable"), state.now())["summary"][1]
         self.assertEqual(broken["status"], "no session listing")
@@ -2175,6 +2194,60 @@ class BoardTests(unittest.TestCase):
                          (True, "ann/mac/fleet", {"every_s": 300}, ["-P", "-m", "vigil", "fleet", "feed", "--board", "ann/mac/fleet"]))
         self.assertEqual(board.kind_of_job("fleet-feed"), "fleet")
         self.assertIn("removed this-mac/fleet-feed", board.disconnect("fleet"))
+
+    def test_the_summary_waits_only_on_what_the_person_must_do(self):
+        """The owner, 2026-11-18: "if i cant do anything i dont want red stuff in my workspace card", and "alert me only
+        when there's something to do". What waits for him (a run refused with a command for him whoever owns the job,
+        a drift that refuses the next run, a keepalive of his that is down, a folder held for his terminal, his own job
+        that failed last run) makes the summary `waiting`, the one state vinea shows outside the board, with what to
+        do in a few words; anything else is `ok`, and a failure of a role's or another person's job only a muted
+        figure. The fleet strip counts the same way; the attention list keeps every job."""
+        import getpass
+
+        from vigil import board, fleet
+
+        def row(job, st, owner, result="failed", error=""):
+            return {"project": "p", "job": job, "state": st, "owner": owner, "last_result": result, "last_exit": 1,
+                    "last_error": error, "late_since": None, "schedule_text": "every 1d", "next_run": None,
+                    "current_start": None, "last_end": None, "last_duration_s": None, "runs": []}
+
+        others = [row("critic", "failing", "role:maintainer", "timeout"), row("hers", "down", "human:bea"),
+                  row("late", "late", "role:maintainer", "ok")]
+        mine = row("report", "failing", f"human:{getpass.getuser()}", "timeout")
+        refused = row("health", "failing", "role:maintainer",
+                      error="the folder's local Claude settings file appeared since apply; run `vigil apply` in /srv/p")
+
+        def summary(jobs, sync=None):
+            s = board.widgets({"host": "mac", "jobs": jobs, "sync": sync}, [], state.now())["summary"][1]
+            self.assertLessEqual(len(s["figures"]), 4)  # vinea's limit
+            return s["status"], s["state"], {f["label"]: (f["value"], f.get("tone")) for f in s["figures"]}
+
+        status, st, figs = summary(others)
+        self.assertEqual((status, st), ("nothing needs you", "ok"))
+        self.assertEqual(figs["others' failing"], (2, "muted"))
+        self.assertEqual(summary(others + [mine])[:2], ("1 of yours failed last run", "waiting"))
+        self.assertEqual(summary(others + [mine, refused])[:2], ("1 needs your vigil apply", "waiting"))
+        self.assertEqual(summary(others + [mine, refused])[2]["for you"], (2, "warn"))
+        self.assertEqual(summary([row("listener", "down", "")])[:2], ("1 keepalive down", "waiting"))  # his own
+        drifted = dict(row("critic2", "late", "role:maintainer", "ok"), drift="the next run is refused: the brief changed")
+        self.assertEqual(summary(others + [drifted])[:2], ("1 needs your vigil apply", "waiting"))
+        self.assertEqual(summary([dict(row("old", "ok", "", "ok"), drift="recorded by an older vigil: run `vigil apply` in /srv/p")])[:2],
+                         ("nothing needs you", "ok"))  # an older vigil's note: the runs go on
+        held = {"on": True, "report": {"folders": [{"root": "/srv/q", "state": "held", "detail": "an unattended mode"}]}}
+        self.assertEqual(summary(others, held)[:2], ("1 needs your vigil apply", "waiting"))  # consent held for his terminal
+        login = row("brief", "failing", "role:maintainer", error="profile 'work' was never logged in (x missing)")
+        self.assertEqual(summary([refused, login])[:2], ("2 need you", "waiting"))  # two different things to do
+        w = board.widgets({"host": "mac", "jobs": others + [mine]}, [], state.now())
+        self.assertEqual(len(w["attention"][1]["items"]), 4)  # the list still shows every job
+        self.assertEqual(w["summary"][1]["line"], "p/report failed last run")
+
+        quiet = fleet.widgets({"host": "mac", "jobs": others}, ([], None), state.now())["summary"][1]
+        self.assertEqual((quiet["status"], quiet["state"]), ("all quiet", "ok"))
+        self.assertEqual(quiet["figures"][-1], {"label": "others' failing", "value": 2, "tone": "muted"})
+        lit = fleet.widgets({"host": "mac", "jobs": others + [mine]}, ([], None), state.now())["summary"][1]
+        self.assertEqual((lit["status"], lit["state"]), ("1 of yours failed last run", "waiting"))
+        red = fleet.widgets({"host": "mac", "jobs": others + [refused]}, ([], None), state.now())["summary"][1]
+        self.assertEqual((red["status"], red["state"]), ("1 needs your vigil apply", "waiting"))
 
     def test_a_builtin_at_the_default_follows_it_on_upgrade(self):
         """The leanness critic, 2026-11-16: a builtin installed without --every is marked so, and apply or the tick
@@ -2226,12 +2299,12 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         w = fleet.widgets({"host": "mac", "jobs": []}, ([], None), state.now(), (2, None))
         self.assertEqual(w["summary"][1]["status"], "2 need you")
         self.assertIn("2 questions for you in AXOS", w["summary"][1]["line"])
-        self.assertEqual([f["value"] for f in w["summary"][1]["figures"]], [2, 0, 2, 0])
+        self.assertEqual([f["value"] for f in w["summary"][1]["figures"]], [0, 2, 0, 0])
         # recorded as not found: no lookup, a soft failure
         n, why = fleet.open_asks(dict(spec, tools=dict(spec["tools"], axos=None)))
         self.assertEqual((n, why), (None, "the axos command was not found when the feed was applied"))
         w = fleet.widgets({"host": "mac", "jobs": []}, ([], None), state.now(), (n, why))
-        self.assertEqual(w["summary"][1]["figures"][2]["value"], "-")
+        self.assertEqual(w["summary"][1]["figures"][1]["value"], "-")
         # an older spec: looked up (the override), and status names it
         older = dict(spec, tools={k: v for k, v in spec["tools"].items() if k != "axos"})
         self.assertEqual(fleet.open_asks(older)[0], None)  # the override points at no file: no listing, no refusal
@@ -2943,6 +3016,10 @@ if "--bg" in args:
         with open(t, "a") as f:
             f.write(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result", "is_error": True,
                 "content": "Permission to use WebFetch has been denied because Claude Code is running in don't ask mode."}}]}}}}) + "\n")
+    if mode == "api_down":  # Claude Code's reply when the API cannot be reached, then nothing more
+        with open(t, "a") as f:
+            f.write(json.dumps({{"type": "assistant", "isApiErrorMessage": True, "message": {{"id": "m3", "content": [{{"type": "text",
+                "text": "API Error: Can't reach the API server \u2014 check your internet or DNS (ENOTFOUND)"}}]}}}}) + "\n")
     if mode == "ghost":  # listed as working, no process, and no transcript ever
         t.unlink()
     print("backgrounded · %s · vigil job" % sid)
@@ -2966,7 +3043,7 @@ elif args[:1] == ["agents"]:
                 item["state"] = "stopped"
             out.append(item)
             continue
-        if mode == "stalled":  # working forever, and the transcript (written at start) never grows
+        if mode in ("stalled", "api_down"):  # working forever, and the transcript (written at start) never grows
             item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
                      "status": "busy", "state": "working"}}
             if s["stopped"]:
@@ -3417,6 +3494,26 @@ class AgentRunTests(unittest.TestCase):
             self.assertIn("gone quiet", Path(hb["last_log"]).read_text())
         finally:
             os.environ.pop("VIGIL_STALL_S", None)
+
+    def test_a_session_that_cannot_reach_the_api_is_ended_at_once(self):
+        """The owner's go, 2026-11-18: a session whose last reply is an API connection error and that has gone quiet
+        ends the run as failed with that reason, not at the job's timeout; a run whose last reply is ordinary text is
+        not touched by it."""
+        self.mode("api_down")
+        os.environ["VIGIL_API_QUIET_S"] = "0.3"
+        try:
+            t0 = time.time()
+            self.assertEqual(runner.run_job(self.spec(timeout=30), "launchd"), 1)
+            self.assertLess(time.time() - t0, 10)  # not the timeout, nor the 20-minute stall
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "failed")
+            self.assertTrue(hb["last_error"].startswith("the session could not reach the API (API Error: Can't reach"), hb["last_error"])
+            self.assertEqual([c["argv"] for c in self.calls() if c["argv"][:1] == ["stop"]], [["stop", "abcd0000"]])
+            self.assertIn("API connection error and it has gone quiet", Path(hb["last_log"]).read_text())
+            self.mode("stalled")  # quiet too, but its last reply is "round finished": the timeout is the cap
+            self.assertEqual(runner.run_job(self.spec(timeout=1), "launchd"), 124)
+        finally:
+            os.environ.pop("VIGIL_API_QUIET_S", None)
 
     def test_a_quiet_session_waiting_on_its_own_background_task_is_not_stalled(self):
         self.mode("bg_wait")
@@ -4049,7 +4146,7 @@ class AgentRunTests(unittest.TestCase):
             self.assertEqual(item["state"], "warn")  # waits for the person, like a session that waits
             self.assertIn("drift: the next run is refused", item["detail"])
             self.assertIn("vigil apply", item["detail"])
-            self.assertEqual(w["summary"][1]["figures"][3]["value"], 2)  # unloaded, and the drift
+            self.assertEqual(w["summary"][1]["figures"][2]["value"], 1)  # one job for him: unloaded, and drifted
             # an attended job's run reads the other files as they are; the changed local settings it leaves out too
             # (2026-11-17, finding 1d), and status says so
             self.assertEqual(statusmod.job_status(self.spec(), {}, state.now())["drift"],
@@ -5631,6 +5728,7 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(setupmod.SetupError) as cm:
             setupmod.trust(d, yes=True, tty=False)
         self.assertIn("tick reads protected data (Full Disk Access): that yes is theirs", str(cm.exception))
+        self.assertIn("a `!` command in Claude Code is not a terminal: run it in a terminal tab", str(cm.exception))
         self.assertFalse(config.consented(d))
         # on a terminal the question is the consent: applied, protected
         setupmod.trust(d, tty=True, ask=lambda _: "y")
@@ -5645,6 +5743,7 @@ class SetupTests(unittest.TestCase):
         by = {Path(f["root"]).name: f for f in report["folders"]}
         self.assertEqual(by["eps"]["state"], "held")  # waits for the person's yes: held, not failed
         self.assertIn("reads protected data (Full Disk Access): the tick does not load that on a commit", by["eps"]["detail"])
+        self.assertIn("(a `!` command in Claude Code is not a terminal: run it in a terminal tab)", by["eps"]["detail"])
         self.assertFalse(state.read_spec("eps", "tick")["protected"])
         self.assertEqual(by["delta"]["state"], "unchanged")  # already protected, unchanged: passes
         self.assertEqual([i["state"] for i in sync.attention(report)], ["warn"])

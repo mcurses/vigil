@@ -318,7 +318,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
 # the one rule for what only the person's yes on a terminal loads: the tick, an apply without a terminal, `vigil apply
 # --yes` and `vigil trust --yes` all hold it (the security review of 2026-11-16, second run, finding 1)
 HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a terminal or with --yes; `vigil apply` on "
-               "a terminal does")
+               "a terminal does (a `!` command in Claude Code is not a terminal: run it in a terminal tab)")
 
 
 def _held(spec: dict, old_spec: dict | None) -> str | None:
