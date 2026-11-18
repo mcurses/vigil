@@ -1043,8 +1043,10 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(runner.run_job(plain, "manual"), 2)
         hb = state.read_heartbeat("demo", "plain")
         self.assertEqual(hb["last_result"], "failed")
-        self.assertIn("vigil does not run it until it is recorded: commit it and wait for the tick, or `vigil apply` in ",
+        # a folder the tick does not pick (not itself in trusted_roots): the command is apply alone
+        self.assertIn(f"vigil does not run it until it is recorded: run `vigil apply` in {plain['root']}",
                       hb["last_error"])
+        self.assertNotIn("wait for the tick", hb["last_error"])
         row = statusmod.job_status(plain, {plain["label"]: None}, state.now())
         self.assertEqual(row["state"], "failing")
         for items in (board.attention_items([row]),
@@ -1878,8 +1880,19 @@ def _fake_vinea(dirpath: Path) -> Path:
     script.write_text(textwrap.dedent(f"""\
         #!{sys.executable}
         import sys, json
+        import pathlib
+        here = pathlib.Path({str(dirpath)!r})
+        if sys.argv[1] == "components":  # the schemas a test wrote, else none known
+            known = json.loads((here / "schemas.json").read_text()) if (here / "schemas.json").exists() else {{}}
+            if sys.argv[2] not in known:
+                sys.exit("vinea: no such component")
+            print(json.dumps({{"name": sys.argv[2], "props_schema": known[sys.argv[2]]}}))
+            sys.exit(0)
         with open({str(dirpath / 'vinea.log')!r}, 'a') as f:
             f.write(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read() if not sys.stdin.isatty() else ""}}) + '\\n')
+        refused = (here / "refuse.txt").read_text().split() if (here / "refuse.txt").exists() else []
+        if sys.argv[1] == "push" and sys.argv[3] in refused:
+            sys.exit("vinea push failed: props: refused")
         print("ok")
     """))
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
@@ -2133,6 +2146,48 @@ class BoardTests(unittest.TestCase):
                              .split(":")[0], "bare program name claude, looked up at each run")
         finally:
             os.environ.pop("VIGIL_CLAUDE", None)
+
+    def test_the_feed_cuts_every_string_to_vineas_limits_and_one_refusal_spares_the_rest(self):
+        """A reason of 400 characters made both feeds fail every run (a Status detail takes 160): every string is cut
+        to the limit vinea's own schema gives, with an ellipsis, and a widget vinea still refuses leaves the others
+        pushed."""
+        from vigil import board
+
+        status_schema = {"type": "object", "properties": {"items": {"type": "array", "maxItems": 200, "items": {
+            "type": "object", "properties": {"label": {"type": "string", "maxLength": 80},
+                                             "detail": {"type": "string", "maxLength": 160}}}}}}
+        summary_schema = {"type": "object", "properties": {
+            "status": {"type": "string", "maxLength": 32}, "line": {"type": "string", "maxLength": 120},
+            "figures": {"type": "array", "maxItems": 4, "items": {"type": "object", "properties": {
+                "value": {"anyOf": [{"type": "string", "maxLength": 16}, {"type": "number"}]}}}}}}
+        (self.tmp / "schemas.json").write_text(json.dumps({"Status": status_schema, "Summary": summary_schema}))
+        spec = {"project": "demo", "job": "long", "label": "vigil.demo.long", "kind": "script", "schedule": {"every_s": 60},
+                "host": ["any"], "owner": "", "why": "w", "root": str(self.tmp), "run": ["/bin/true"],
+                "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+                "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
+                "applied_at": state.iso(state.now())}
+        state.write_spec(spec)
+        state.ensure_dir(state.job_dir("demo", "long"))
+        (state.job_dir("demo", "long") / "heartbeat.json").write_text(json.dumps(
+            {"last_result": "failed", "last_exit": 1, "last_error": "x" * 400, "consecutive_failures": 3,
+             "last_end": state.iso(state.now())}))
+        (self.tmp / "loaded.json").write_text(json.dumps(["vigil.demo.long"]))  # launchd has it
+        (self.tmp / "refuse.txt").write_text("tokens\n")
+        with self.assertRaisesRegex(RuntimeError, r"1 of \d+ widgets not pushed: tokens: vinea push failed"):
+            board.feed("ann/mac/vigil")
+        pushed = {c["argv"][2]: json.loads(c["stdin"]) for c in self.calls() if c["argv"][0] == "push"}
+        self.assertTrue({"summary", "attention", "jobs", "runs"} <= set(pushed), set(pushed))
+        details = [i.get("detail", "") for i in pushed["attention"]["items"]]
+        self.assertTrue(all(len(d) <= 160 for d in details), details)
+        self.assertTrue(any(d.endswith("…") and len(d) == 160 for d in details), details)
+        # the cut itself: UTF-16 length as vinea counts it, the branch of an anyOf that fits, lists to maxItems
+        self.assertEqual(board.fit("\U0001F600" * 10, {"type": "string", "maxLength": 5}), "\U0001F600\U0001F600…")
+        cut = board.fit({"figures": [{"value": "z" * 30}] * 6, "status": "s" * 40}, summary_schema)
+        self.assertEqual((len(cut["figures"]), cut["figures"][0]["value"], len(cut["status"])),
+                         (4, "z" * 15 + "…", 32))
+        self.assertEqual(board.fit({"figures": [{"value": 12345678901234567890}]}, summary_schema)["figures"][0]["value"],
+                         12345678901234567890)
+        self.assertEqual(board.fit("abc", {}), "abc")
 
     def test_without_vinea(self):
         from vigil.cli import main
@@ -2677,7 +2732,7 @@ class SyncTests(unittest.TestCase):
         self.assertIn("edited by hand", rep["folders"][0]["detail"])
         self.assertEqual(state.read_spec("demo", "tick")["schedule"], {"every_s": 60})  # nothing applied
         self.assertEqual(sync.attention(rep), [{"label": str(self.proj), "state": "warn",
-                                                "detail": f"conflict: {rep['folders'][0]['detail']}"[:160]}])
+                                                "detail": f"conflict: {rep['folders'][0]['detail']}"}])  # cut at the push
         applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml"), force=True))  # a person resolves it
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
         # the folder's own Claude settings shape an agent run: uncommitted, they hold the folder (finding 2)
@@ -5642,6 +5697,31 @@ class SetupTests(unittest.TestCase):
             load(f)
         with self.assertRaisesRegex(setupmod.SetupError, "a job's kind is script or agent"):
             setupmod.trust(d, print_only=True)
+
+    def test_the_command_that_records_a_change_names_the_tick_only_where_it_picks_the_folder(self):
+        """A changed program in a folder the tick does not apply (a parent of consented folders, a folder not in
+        trusted_roots, one without a job file) is recorded by `vigil apply` there, never by waiting for the tick."""
+        from vigil import sync
+
+        parent = self.tmp / "parent"
+        child = parent / "child"
+        (child / "vigil").mkdir(parents=True)
+        (child / "vigil" / "jobs.toml").write_text("project = 'c'\n")
+        (parent / "vigil").mkdir()
+        (parent / "vigil" / "jobs.toml").write_text("project = 'p'\n")
+        bare = self.tmp / "bare"
+        bare.mkdir()
+        self.cfg.write_text(f'trusted_roots = ["{child}", "{bare}"]\n')
+        old = os.environ["VIGIL_CONFIG"]
+        os.environ["VIGIL_CONFIG"] = str(self.cfg)
+        try:
+            self.assertTrue(sync.picks(child))
+            self.assertIn("wait for the tick", sync.how_to_record(child))
+            for folder in (parent, bare, self.tmp / "elsewhere"):
+                self.assertFalse(sync.picks(folder), folder)
+                self.assertEqual(sync.how_to_record(folder), f"run `vigil apply` in {folder}")
+        finally:
+            os.environ["VIGIL_CONFIG"] = old
 
     def test_a_protected_job_without_a_recorded_script_takes_it_from_the_commit_once(self):
         """The owner's verdict on the security critic's third run, 2026-11-17, finding 2: a protected job an older vigil

@@ -635,8 +635,10 @@ def changed_programs(spec: dict) -> str | None:
             changed.append(f"{f} ({'gone' if now is None else f'sha {now[:12]}, not {sha[:12]}'})")
     if not changed:
         return None
+    from vigil.sync import how_to_record  # sync imports this module
+
     return (f"the program it runs changed since apply: {', '.join(changed)}; vigil does not run it until it is "
-            f"recorded: commit it and wait for the tick, or `vigil apply` in {spec['root']}")
+            f"recorded: {how_to_record(spec['root'])}")
 
 
 def folder_settings(folder: Path) -> dict | None:

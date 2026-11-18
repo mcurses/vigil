@@ -87,6 +87,21 @@ def _roots() -> list[Path]:
     return [Path(os.path.expanduser(r)).resolve() for r in (config.trusted())]
 
 
+def picks(root) -> bool:
+    """Whether the tick applies the job file of this folder: the test run_once makes, a folder of trusted_roots
+    itself (not one under or above it) that holds vigil/jobs.toml."""
+    folder = Path(os.path.expanduser(str(root))).resolve()
+    return folder in _roots() and (folder / FILE).is_file()
+
+
+def how_to_record(root) -> str:
+    """The command that records a changed job file or program for this folder: the tick only where it picks the
+    folder, else `vigil apply` there."""
+    if picks(root):
+        return f"commit it and wait for the tick, or `vigil apply` in {root}"
+    return f"run `vigil apply` in {root}"
+
+
 def _one_folder(root: Path, file: Path, entry: dict) -> None:
     """The tick's pass over one consented folder: load, gate, plan and apply; `entry` records what came of it."""
     from vigil import apply as applymod
@@ -317,7 +332,7 @@ def record_from_commit(spec: dict) -> tuple[bool, str]:
     here, only by apply or by the tick's commit gate. (True, the line to log) when recorded; (False, the refusal with
     its command) when not."""
     root = spec["root"]
-    fix = f"commit it and wait for the tick, or `vigil apply` in {root}"
+    fix = how_to_record(root)
     from vigil.jobfile import _sha
 
     files = [Path(f) for f in program_shas(spec.get("run"), spec.get("precheck"), spec.get("cwd") or root, root)]
@@ -403,10 +418,10 @@ def attention(report: dict | None) -> list[dict]:
     for f in (report or {}).get("folders") or []:
         if f["state"] in ("conflict", "held", "unloadable", "failed", "no longer consented"):
             items.append({"label": config.short(f["root"]), "state": "warn",
-                          "detail": config.short_paths(f"{f['state']}: {f['detail']}")[:160]})
+                          "detail": config.short_paths(f"{f['state']}: {f['detail']}")})
         elif f["state"] == "new":
             items.append({"label": config.short(f["root"]), "state": "info",
-                          "detail": config.short_paths(f"new: {f['detail']}")[:160]})
+                          "detail": config.short_paths(f"new: {f['detail']}")})
     return items
 
 

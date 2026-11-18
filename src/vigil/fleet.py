@@ -157,7 +157,7 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
     else:
         status, st = "all quiet", "ok"
         line = f"{len(rows)} session{'s' if len(rows) != 1 else ''} on {data['host']}: {working} working, {idle} idle."
-    summary = {"status": status[:32], "state": st, "line": line[:120], "figures": [  # vinea takes four figures
+    summary = {"status": status, "state": st, "line": line, "figures": [  # vinea takes four figures
         {"label": "sessions waiting", "value": waiting, "tone": "warn" if waiting else "muted"},
         {"label": "questions in AXOS", "value": n_asks if n_asks is not None else "-", "tone": "warn" if n_asks else "muted"},
         {"label": "jobs for you", "value": his, "tone": "warn" if his else "muted"},

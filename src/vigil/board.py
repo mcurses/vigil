@@ -207,7 +207,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         line = f"{len(jobs)} jobs on {data['host']}"
         if nxt:
             line += f"; next {nxt['project']}/{nxt['job']} {_in(nxt['next_run'], now)}"
-    summary = {"status": status[:32], "state": st, "line": line[:120], "figures": [  # vinea takes four figures
+    summary = {"status": status, "state": st, "line": line, "figures": [  # vinea takes four figures
         {"label": "jobs", "value": len(jobs)},
         {"label": "for you", "value": for_you, "tone": "warn" if for_you else "muted"},
         {"label": "others' failing", "value": others, "tone": "muted"},
@@ -550,10 +550,10 @@ def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
         trouble = _trouble(j)
         if trouble:
             items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0],
-                          "detail": trouble[:160]})
+                          "detail": trouble})
         if j.get("drift"):  # its folder drifted since apply: it waits for the person's `vigil apply`, whatever its state
             items.append({"label": f"{j['project']}/{j['job']}", "state": "warn",
-                          "detail": config.short_paths(f"drift: {j['drift']}")[:300]})
+                          "detail": config.short_paths(f"drift: {j['drift']}")})
     if sync and sync.get("on"):
         from vigil.sync import attention
 
@@ -573,16 +573,73 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
         runs = cost.read_runs(now - dt.timedelta(days=7))
         made = widgets(data, runs, now)
     every_s = (spec or {}).get("schedule", {}).get("every_s") or KINDS[kind]["every_s"]
-    out = []
+    out, failed, schemas = [], [], {}
     for key, (component, props, *rest) in made.items():
         args = ["push", board_id, key, "--type", component]
         if rest:  # a widget the definition does not list, or one whose place the feed sets: layout on the push
             args += _push_flags(rest[0], ttl_s=2 * every_s + 60)
-        _vinea(args, stdin=json.dumps(props), spec=spec)
+        if component not in schemas:
+            schemas[component] = _props_schema(component, spec)
+        try:  # one widget vinea refuses must not keep the others off the board
+            _vinea(args, stdin=json.dumps(fit(props, schemas[component])), spec=spec)
+        except RuntimeError as e:
+            failed.append(f"{key}: {e}")
+            continue
         out.append(key)
     if kind == "board":
         _retire_cards(board_id, [k for k in made if k.startswith("job-")], spec)
+    if failed:
+        raise RuntimeError(f"{len(failed)} of {len(made)} widgets not pushed: " + "; ".join(failed))
     return out
+
+
+def _props_schema(component: str, spec: dict | None = None) -> dict:
+    """The props schema vinea enforces for a component, from `vinea components <name>`; {} when it cannot be read
+    (the push then goes as made, and vinea's answer says what it refused)."""
+    try:
+        schema = json.loads(_vinea(["components", component], spec=spec)).get("props_schema")
+    except (RuntimeError, ValueError, AttributeError):
+        return {}
+    return schema if isinstance(schema, dict) else {}
+
+
+def _u16(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2  # vinea counts a string's length in UTF-16 units, as JavaScript does
+
+
+def _branch(schema: dict, value) -> dict:
+    """The branch of an anyOf/oneOf that fits the value's JSON type (a string or a number, say); the schema itself
+    without one."""
+    kind = ("string" if isinstance(value, str) else "array" if isinstance(value, list)
+            else "object" if isinstance(value, dict) else None)
+    for b in (schema.get("anyOf") or schema.get("oneOf") or []):
+        if isinstance(b, dict) and b.get("type") == kind:
+            return b
+    return schema
+
+
+def fit(value, schema):
+    """value cut to the limits of schema, a JSON schema as vinea gives it: a string longer than maxLength ends in an
+    ellipsis, a list keeps its first maxItems entries, objects and lists are walked. One field too long never fails a
+    push; the limits come from vinea itself, so a changed limit needs no change here."""
+    if not isinstance(schema, dict):
+        return value
+    schema = _branch(schema, value)
+    if isinstance(value, str):
+        n = schema.get("maxLength")
+        if not isinstance(n, int) or _u16(value) <= n:
+            return value
+        value = value[:n]
+        while value and _u16(value) > n - 1:
+            value = value[:-1]
+        return value.rstrip() + "…" if n > 0 else ""
+    if isinstance(value, list):
+        n = schema.get("maxItems")
+        return [fit(v, schema.get("items")) for v in (value[:n] if isinstance(n, int) else value)]
+    if isinstance(value, dict):
+        props, extra = schema.get("properties") or {}, schema.get("additionalProperties")
+        return {k: fit(v, props.get(k, extra)) for k, v in value.items()}
+    return value
 
 
 def _push_flags(opts: dict, ttl_s: int) -> list[str]:
