@@ -504,6 +504,11 @@ def _fake_launchctl(dirpath: Path) -> Path:
     return script
 
 
+# the third part of the sandbox: no test reaches the real launchctl unless it names one itself
+_SANDBOX_LAUNCHCTL = str(_fake_launchctl(Path(_SANDBOX)))
+os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
+
+
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
 class ApplyTests(unittest.TestCase):
     def setUp(self):
@@ -4790,6 +4795,30 @@ class NeedsTests(unittest.TestCase):
         board.widgets(d, [], state.now())
         fleet.widgets(d, ([], None), state.now())
 
+    def test_needs_counts_only_as_one_of_the_known_words(self):
+        """The security critic's second read, 2026-11-18, finding 3: a list or an unknown word in last_needs is no
+        count and never raises; a known word counts whoever owns the job."""
+        from vigil import board
+
+        state.write_spec(self.spec(["/bin/true"]))
+        for odd in (["apply"], {"a": 1}, 7, "reboot", "Apply"):
+            state.ensure_dir(state.job_dir("demo", "n"))
+            (state.job_dir("demo", "n") / "heartbeat.json").write_text(
+                json.dumps({"last_result": "failed", "last_needs": odd}))
+            row = dict(statusmod.collect()["jobs"][0], state="failing")
+            self.assertIsNone(row["needs"], odd)
+            self.assertEqual(board.failures([row])["clear"], [], odd)
+            forged = dict(row, needs=odd)  # a feed row that bypassed status
+            self.assertEqual(board.failures([forged], me="ann")["clear"], [], odd)
+            board.headline(board.failures([forged], me="ann"))
+        (state.job_dir("demo", "n") / "heartbeat.json").write_text(
+            json.dumps({"last_result": "failed", "last_needs": "trust"}))
+        row = dict(statusmod.collect()["jobs"][0], state="failing")
+        self.assertEqual(row["owner"], "role:dev")
+        self.assertEqual(board.failures([row], me="ann")["clear"], [row])
+        self.assertEqual(runner.known_needs(["apply"]), None)
+        self.assertEqual(runner.known_needs("grant"), "grant")
+
 
 class ProcessIdentityTests(unittest.TestCase):
     def test_a_process_start_reads_the_same_in_any_locale_and_time_zone(self):
@@ -5153,7 +5182,7 @@ class RunnerTests(unittest.TestCase):
         try:
             msg = runner.stop_job(state.read_spec("demo", "j"))
         finally:
-            os.environ.pop("VIGIL_LAUNCHCTL", None)
+            os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
         self.assertIn("taken out of launchd", msg)
         self.assertIn("bootout gui/", (self.tmp / "calls.log").read_text())
         self.assertEqual(json.loads((self.tmp / "loaded.json").read_text()), [])
@@ -5305,7 +5334,7 @@ class RunnerTests(unittest.TestCase):
         try:
             data = statusmod.collect()
         finally:
-            os.environ.pop("VIGIL_LAUNCHCTL", None)
+            os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
         by = {j["job"]: j for j in data["jobs"]}
         self.assertEqual(data["launchctl"], "ok")
         self.assertEqual(by["j"]["state"], "waiting")
@@ -5328,7 +5357,7 @@ class RunnerTests(unittest.TestCase):
             try:
                 data = statusmod.collect()
             finally:
-                os.environ.pop("VIGIL_LAUNCHCTL", None)
+                os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
             self.assertEqual((data["launchctl"], data["jobs"][0]["state"]), ("unavailable", "unknown"), fake)
         garbage = self.tmp / "garbage-launchctl"
         garbage.write_text("#!/bin/sh\necho 'PID Status Label'\necho '- 0 vigil.demo.j'\n")
@@ -5337,7 +5366,7 @@ class RunnerTests(unittest.TestCase):
         try:
             self.assertEqual(statusmod.collect()["jobs"][0]["state"], "unknown")  # spaces, not tabs: no listing
         finally:
-            os.environ.pop("VIGIL_LAUNCHCTL", None)
+            os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
 
 
 
@@ -5711,21 +5740,51 @@ class SetupTests(unittest.TestCase):
         self.cfg.write_text(f'trusted_roots = ["{self.tmp}"]\n')
         old = os.environ["VIGIL_CONFIG"]
         os.environ["VIGIL_CONFIG"] = str(self.cfg)
-        real_agents = os.path.join(os.path.expanduser("~"), "Library", "Launch" + "Agents")
         try:
-            self.assertTrue(config.consented(self.tmp))  # the suite is a sandbox
-            with mock.patch.dict(os.environ, {"VIGIL_LAUNCH_AGENTS_DIR": real_agents}):
-                self.assertFalse(config.consented(self.tmp))  # launch agents for real: the variable names no consent
-                with self.assertRaises(config.ConfigError):
-                    config.add_trusted(self.tmp / "other")
-            saved = os.environ.pop("VIGIL_STATE_DIR")
-            try:
-                self.assertFalse(config.consented(self.tmp))
-                self.assertEqual(config.trusted(), [])
-            finally:
-                os.environ["VIGIL_STATE_DIR"] = saved
+            self.assertTrue(config.sandboxed())
+            self.assertTrue(config.consented(self.tmp))  # the suite is a sandbox: $VIGIL_CONFIG names consent
         finally:
             os.environ["VIGIL_CONFIG"] = old
+
+    def test_consent_outside_a_sandbox_is_the_config_under_the_accounts_home(self):
+        """The security critic's second read, 2026-11-18, findings 1 and 2: a sandbox needs state, launch agents and
+        launchctl all named and none the real one; outside it only the config under the password database's home
+        counts for consent, and `vigil trust` writes there, whatever $VIGIL_CONFIG, $XDG_CONFIG_HOME or $HOME say."""
+        from vigil import config
+
+        home = self.tmp / "account"
+        (home / ".config" / "vigil").mkdir(parents=True)
+        mine = home / ".config" / "vigil" / "config.toml"
+        mine.write_text(f'trusted_roots = ["{self.tmp / "kept"}"]\n')
+        self.cfg.write_text(f'trusted_roots = ["{self.tmp / "named"}"]\n')
+        pw = mock.Mock(pw_dir=str(home))
+        sandbox = {k: os.environ[k] for k in ("VIGIL_STATE_DIR", "VIGIL_LAUNCH_AGENTS_DIR", "VIGIL_LAUNCHCTL")}
+        real = {"VIGIL_STATE_DIR": str(home / ".local" / "state" / "vigil"),
+                "VIGIL_LAUNCH_AGENTS_DIR": str(home / "Library" / ("Launch" + "Agents")),
+                "VIGIL_LAUNCHCTL": "/bin/launchctl"}
+        with mock.patch("pwd.getpwuid", return_value=pw), \
+                mock.patch.dict(os.environ, {"VIGIL_CONFIG": str(self.cfg), "HOME": str(self.tmp / "elsewhere"),
+                                             "XDG_CONFIG_HOME": str(self.tmp / "xdg")}):
+            self.assertTrue(config.sandboxed())
+            self.assertTrue(config.consented(self.tmp / "named"))
+            breaks = [(k, v) for k, v in real.items()] + [("VIGIL_LAUNCHCTL", "launchctl")]
+            for k, v in breaks + [(k, None) for k in sandbox]:
+                with mock.patch.dict(os.environ, {kk: vv for kk, vv in sandbox.items() if kk != k}, clear=False):
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                    self.assertFalse(config.sandboxed(), (k, v))
+                    self.assertEqual(config.consent_path(), mine)
+                    self.assertFalse(config.consented(self.tmp / "named"), (k, v))
+                    self.assertTrue(config.consented(self.tmp / "kept"), (k, v))
+            os.environ.pop("VIGIL_LAUNCHCTL")
+            msg = config.add_trusted(self.tmp / "new")
+            self.assertIn(str(mine), msg)
+            self.assertIn(str(self.tmp / "new"), mine.read_text())
+            self.assertNotIn("new", self.cfg.read_text())
+            self.assertTrue(config.consented(self.tmp / "new"))
+            os.environ.update(sandbox)
 
     def test_a_job_card_names_home_folders_as_tilde(self):
         """The security critic, 2026-11-17, eighth run, finding 2: the cards shorten paths as the attention list does."""

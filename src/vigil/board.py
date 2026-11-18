@@ -368,10 +368,10 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
     and the table keep every one."""
     out: dict[str, list[dict]] = {"clear": [], "yours": [], "others": []}
     for j in jobs:
-        needs = j.get("needs") if j["state"] == "failing" and j.get("last_result") == "failed" else None
+        needs = _needs(j) if j["state"] == "failing" else None
         if needs == "grant" and not mine(j, me):
             needs = None  # read from the job's own output: the grant counts for the person's own jobs only
-        if (needs in _NEEDS_WORDS or j.get("next_refused") or j["state"] == "unloaded"
+        if (needs or j.get("next_refused") or j["state"] == "unloaded"
                 or (j["state"] == "down" and mine(j, me))):
             out["clear"].append(j)
         elif j["state"] in ("failing", "down"):
@@ -383,13 +383,19 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
     return out
 
 
+def _needs(j: dict) -> str | None:
+    """The job's `needs` when its last run failed and it is one of the known kinds; anything else (a list, an unknown
+    word, from a heartbeat someone edited) counts as none and never raises."""
+    v = j.get("needs") if j.get("last_result") == "failed" else None
+    return v if isinstance(v, str) and v in _NEEDS_WORDS else None
+
+
 def _action(j: dict) -> str:
     """What the person does to clear a job or folder of failures()["clear"], in a few words; from the fields vigil sets,
     never from an error's or a job's text."""
     if j["state"] == "down":
         return "keepalive down"
-    needs = j.get("needs") if j.get("last_result") == "failed" else None
-    return _NEEDS_WORDS.get(needs, "your vigil apply")  # a drift that refuses, a job launchd lacks, a held folder
+    return _NEEDS_WORDS.get(_needs(j), "your vigil apply")  # a drift that refuses, a job launchd lacks, a held folder
 
 
 def headline(split: dict[str, list[dict]]) -> tuple[str, list[str]]:

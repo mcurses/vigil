@@ -84,7 +84,7 @@ def last_report() -> dict | None:
 
 
 def _roots() -> list[Path]:
-    return [Path(os.path.expanduser(r)).resolve() for r in (config.load().get("trusted_roots") or [])]
+    return [Path(os.path.expanduser(r)).resolve() for r in (config.trusted())]
 
 
 def _one_folder(root: Path, file: Path, entry: dict) -> None:

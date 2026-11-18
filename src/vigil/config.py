@@ -14,8 +14,10 @@ everywhere.
 from __future__ import annotations
 
 import os
+import pwd
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -41,7 +43,10 @@ def path() -> Path:
 def load() -> dict:
     """The config. A file others may read (one written by hand) is made the owner's alone as it is read: it names every
     consented folder (the security critic's third run, 2026-11-17, finding 6)."""
-    p = path()
+    return _load_file(path())
+
+
+def _load_file(p: Path) -> dict:
     try:
         with open(p, "rb") as f:
             if os.fstat(f.fileno()).st_mode & 0o077:
@@ -104,17 +109,31 @@ def sandboxed() -> bool:
     """Whether vigil writes its state and launch agents into folders the caller named (a test): only then may
     $VIGIL_CONFIG choose the trusted folders. Otherwise one variable would move consent for an apply that writes
     launchers into the person's launchd (the security critic, 2026-11-17, eighth run, finding 1)."""
-    agents = os.environ.get("VIGIL_LAUNCH_AGENTS_DIR")
-    return bool(os.environ.get("VIGIL_STATE_DIR") and agents
-                and _real(agents) != _real("~/Library/LaunchAgents"))
+    state, agents = os.environ.get("VIGIL_STATE_DIR"), os.environ.get("VIGIL_LAUNCH_AGENTS_DIR")
+    ctl = os.environ.get("VIGIL_LAUNCHCTL")
+    if not (state and agents and ctl):
+        return False
+    home = _account_home()
+    ctl_path = shutil.which(ctl) or ctl
+    return (_real(state) != _real(home / ".local/state/vigil")
+            and _real(agents) != _real(home / "Library" / ("Launch" + "Agents"))
+            and _real(ctl_path) != _real("/bin/launchctl"))
+
+
+def _account_home() -> Path:
+    """The home folder the password database names for this account: $HOME does not move it."""
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def consent_path() -> Path:
+    """The one config whose trusted_roots count outside a test sandbox, and the one `vigil trust` writes: the file
+    under the account's home, whatever $VIGIL_CONFIG, $XDG_CONFIG_HOME or $HOME say (the security critic's second
+    read, 2026-11-18, finding 1). In a sandbox it is the config path() names."""
+    return path() if sandboxed() else _account_home() / ".config" / "vigil" / "config.toml"
 
 
 def _trusted_roots() -> list:
-    """trusted_roots of the config; none when $VIGIL_CONFIG names the file outside a sandbox (so no folder is
-    consented: the unattended modes are refused, never let through)."""
-    if os.environ.get("VIGIL_CONFIG") and not sandboxed():
-        return []
-    return load().get("trusted_roots") or []
+    return _load_file(consent_path()).get("trusted_roots") or []
 
 
 def consented(folder) -> bool:
@@ -202,13 +221,10 @@ _CODE_ROOT_LINE = re.compile(r"^(code_root\s*=\s*).*$", re.M)
 def add_trusted(folder) -> str:
     """Put a folder into trusted_roots, editing that one line of the config (the person's other lines and comments
     stay). The list must be on one line; one that is not is left for the person's editor."""
-    load()  # a config that does not parse is not edited blind
-    if os.environ.get("VIGIL_CONFIG") and not sandboxed():
-        raise ConfigError(f"$VIGIL_CONFIG names {path()}: consent is read from it only in a test sandbox; unset it to "
-                          "trust a folder in this machine's config")
+    p = consent_path()
+    _load_file(p)  # a config that does not parse is not edited blind
     if consented(folder):
         return f"{short(folder)} is already in trusted_roots"
-    p = path()
     text = p.read_text() if p.exists() else ""
     entry = short(folder)
     roots = trusted() + [entry]

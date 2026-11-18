@@ -1163,7 +1163,7 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
                 raise JobFileError(
                     f'permission = "{raw["permission"]}" is refused: a job file is a repo commit, and it must not act '
                     f"as you without a person. To allow it, list {', '.join(repr(f) for f in unconsented)} in "
-                    f"trusted_roots in {config.path()} (the repo and, when it differs, the folder the session works in)"
+                    f"trusted_roots in {config.consent_path()} (the repo and, when it differs, the folder the session works in)"
                 )
         agent["permission"] = raw["permission"]
     else:

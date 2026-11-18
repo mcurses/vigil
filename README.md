@@ -235,7 +235,7 @@ or timed out; they retry on schedule); the line names each. Nothing waiting is s
 or another person owns (its maintainers hear of it) is only the muted figure "others' failing", and a late job, one
 held back by usage, a change a commit clears and an older vigil's note are no alarm. The attention list, the cards and
 the table keep showing every job. The fleet strip counts the same way. Which refusal waits for you comes from what
-vigil records where it refuses, never from a run's error text or a job's output; a macOS grant, read from the output,
+vigil records where it refuses, never from a run's error text or a job's output (one of five known kinds; any other value counts as none); a macOS grant, read from the output,
 counts for your own jobs only.
 
 ```sh
@@ -412,7 +412,7 @@ is the tick: whether it is on, and its last pass (`report`, one entry per consen
 
 ## Local config
 
-`~/.config/vigil/config.toml` (or `$VIGIL_CONFIG`; its `trusted_roots` count only when `VIGIL_STATE_DIR` and `VIGIL_LAUNCH_AGENTS_DIR` name a sandbox as well, so one variable cannot move consent for an apply that loads jobs into your launchd) holds what belongs to this machine rather than to a repo. vigil keeps
+`~/.config/vigil/config.toml` (or `$VIGIL_CONFIG`, except for `trusted_roots`: consent is read from, and `vigil trust` writes to, the file under your account's home folder as the system records it, whatever `$VIGIL_CONFIG`, `$XDG_CONFIG_HOME` or `$HOME` say; only a test sandbox, where `VIGIL_STATE_DIR`, `VIGIL_LAUNCH_AGENTS_DIR` and `VIGIL_LAUNCHCTL` all name stand-ins for the real ones, takes it from `$VIGIL_CONFIG`) holds what belongs to this machine rather than to a repo. vigil keeps
 it the owner's alone (0600, also a file written by hand, as vigil reads it): it names every consented folder. All of
 it is optional:
 

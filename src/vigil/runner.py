@@ -80,6 +80,12 @@ SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "wh
 NEEDS = ("apply", "trust", "python", "login", "grant")
 
 
+def known_needs(value) -> str | None:
+    """value when it is one of NEEDS, else None: read typed on write and on read, as a heartbeat is a file anyone
+    writing the state folder can change, and an odd value (a list, an unknown word) must not count or raise."""
+    return value if isinstance(value, str) and value in NEEDS else None
+
+
 def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
     missing = [k for k in SPEC_KEYS if k not in spec]
@@ -470,7 +476,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 folders = [f for f in dict.fromkeys((spec["root"], spec["cwd"])) if not config.consented(f)]
                 if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
                     raise agent.AgentError(f"no consent for {mode}: {', '.join(folders)} not in trusted_roots of "
-                                           f"{config.path()}; list it there, then `vigil apply` in {spec['root']}",
+                                           f"{config.consent_path()}; list it there, then `vigil apply` in {spec['root']}",
                                            needs="trust")
             info = agent.start(run_spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
@@ -588,7 +594,7 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         last_trigger=trigger,
         last_log=str(log_path),
         last_error=error,
-        last_needs=needs if needs in NEEDS and result == "failed" else None,
+        last_needs=known_needs(needs) if result == "failed" else None,
         runs=int(hb.get("runs", 0)) + 1,
         consecutive_failures=failures,
     )

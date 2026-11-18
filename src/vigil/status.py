@@ -8,7 +8,7 @@ from pathlib import Path
 
 from vigil import launchd, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, this_host
-from vigil.runner import _same_process, healthy_life_s
+from vigil.runner import _same_process, healthy_life_s, known_needs
 from vigil.schedule import Schedule
 
 SCHEMA = 1
@@ -155,7 +155,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "runs": hb.get("runs", 0),
         "consecutive_failures": failures,
         "last_error": hb.get("last_error"),  # why the last run failed or was skipped (precheck, usage gate)
-        "needs": hb.get("last_needs"),  # what only the person clears the last refusal with (runner.NEEDS), set by vigil
+        "needs": known_needs(hb.get("last_needs")),  # what only the person clears the last refusal with (runner.NEEDS), set by vigil
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),
         "session_id": hb.get("session_id"),
