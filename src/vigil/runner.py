@@ -75,17 +75,22 @@ SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "wh
              "timeout_s", "grace_s", "env", "overlap", "run_at_load", "restart_delay_s", "agent", "precheck")
 
 
+# what only the person clears a refused run with; recorded as the heartbeat's last_needs where vigil refuses, so the
+# board's headline never reads it from an error or a job's output
+NEEDS = ("apply", "trust", "python", "login", "grant")
+
+
 def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
     missing = [k for k in SPEC_KEYS if k not in spec]
     if missing:
         return _refuse(spec, trigger, f"spec from an older vigil (no {', '.join(missing)}); run `vigil apply` in "
-                                      f"{spec.get('root') or 'the project'}")
+                                      f"{spec.get('root') or 'the project'}", needs="apply")
     from vigil.jobfile import changed_programs, moved_folders, resolve_program
 
     moved = moved_folders(spec)
     if moved:
-        return _refuse(spec, trigger, moved)
+        return _refuse(spec, trigger, moved, needs="apply")
     # a spec from before 0.7.13 may still hold a bare name: looked up on the job PATH here, as before, so no job that
     # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
     spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
@@ -104,7 +109,7 @@ def run_job(spec: dict, trigger: str) -> int:
         return _refuse(spec, trigger, changed)
     bad = interp.tree_changed(sys.executable)
     if bad:
-        return _refuse(spec, trigger, bad)
+        return _refuse(spec, trigger, bad, needs="python")
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
@@ -141,7 +146,7 @@ def run_job(spec: dict, trigger: str) -> int:
     return code
 
 
-def _refuse(spec: dict, trigger: str, error: str) -> int:
+def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None) -> int:
     """A run that does not start: a log that says why, and a failed result with the reason.
 
     Not while a wrapper of this job is alive: the refusal comes before the job's lock, and its "failed" would
@@ -156,7 +161,7 @@ def _refuse(spec: dict, trigger: str, error: str) -> int:
     log_path = _new_log(jdir, start, trigger)
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n")
-    return _finish(project, job, start, log_path, "failed", 2, trigger, error=error)
+    return _finish(project, job, start, log_path, "failed", 2, trigger, error=error, needs=needs)
 
 
 def _complete_once(spec: dict) -> None:
@@ -379,6 +384,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 signal.signal(s, h)
         log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s\n")
     _prune_logs(logdir)
+    needs = None
     if result == "failed" and error is None:
         from vigil.interp import blocked_hint
 
@@ -386,8 +392,10 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
             error = blocked_hint(log_path.read_text(errors="replace")[-20000:], spec)
         except OSError:
             pass
+        # read from the job's own output, so the board counts it only for the person's own jobs (board.failures)
+        needs = "grant" if error else None
     return _finish(project, job, start, log_path, result, code, trigger, error=error, extra={"kind": "script"},
-                   healthy_after_s=healthy_life_s(spec))
+                   healthy_after_s=healthy_life_s(spec), needs=needs)
 
 
 def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
@@ -407,7 +415,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     old = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     info: dict = {}
     extra: dict = {"kind": "agent", "profile": account, "model": spec["agent"].get("model")}
-    result, code, error = "failed", 1, None
+    result, code, error, needs = "failed", 1, None, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
         verdict = (agent.drift_verdict(spec, typed=trigger == "manual")  # status shows a scheduled run's
@@ -430,7 +438,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         run_spec = spec
         try:
             if refused:
-                raise agent.AgentError("; ".join(drift + verdict.get("why", [])) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}")
+                raise agent.AgentError("; ".join(drift + verdict.get("why", [])) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}",
+                                       needs="apply")
             if tolerated:
                 # only a local settings file, or (in auto) skills or commands that pass the strict rule: nothing in
                 # them runs a command, so the run goes ahead, without the local file, and says so
@@ -461,7 +470,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 folders = [f for f in dict.fromkeys((spec["root"], spec["cwd"])) if not config.consented(f)]
                 if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
                     raise agent.AgentError(f"no consent for {mode}: {', '.join(folders)} not in trusted_roots of "
-                                           f"{config.path()}; list it there, then `vigil apply` in {spec['root']}")
+                                           f"{config.path()}; list it there, then `vigil apply` in {spec['root']}",
+                                           needs="trust")
             info = agent.start(run_spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
             log.flush()
@@ -501,6 +511,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                         note = (f"it may have needed the folder's unapproved local settings, which allow "
                                 f"{', '.join(rules[:5])}; `vigil apply` in {spec['root']} approves them")
                         error = f"{error}; {note}" if error else note
+                        needs = "apply"
                         log.write(f"# vigil: {note}\n")
                 reply = agent.last_reply(tpath)
                 if reply:
@@ -522,7 +533,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         except _Skip as e:
             error = str(e)
         except (agent.AgentError, config.ConfigError) as e:
-            error = str(e)
+            error, needs = str(e), getattr(e, "needs", None)
             log.write(f"# vigil: {error}\n")
             result, code = "failed", 1
         finally:
@@ -531,7 +542,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s"
                   + (f"; {extra['unapproved']}" if extra.get("unapproved") else "") + "\n")
     _prune_logs(log_path.parent)
-    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra)
+    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra, needs=needs)
 
 
 KEEPALIVE_HEALTHY_FLOOR_S = 60
@@ -546,7 +557,7 @@ def healthy_life_s(spec: dict) -> float | None:
 
 
 def _finish(project, job, start, log_path, result, code, trigger, error=None, extra=None,
-            healthy_after_s: float | None = None) -> int:
+            healthy_after_s: float | None = None, needs: str | None = None) -> int:
     end = state.now()
     hb = state.read_heartbeat(project, job)
     streak = int(hb.get("consecutive_failures", 0))
@@ -577,6 +588,7 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         last_trigger=trigger,
         last_log=str(log_path),
         last_error=error,
+        last_needs=needs if needs in NEEDS and result == "failed" else None,
         runs=int(hb.get("runs", 0)) + 1,
         consecutive_failures=failures,
     )

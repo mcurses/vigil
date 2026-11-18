@@ -196,8 +196,8 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     split = failures(jobs, data.get("sync"))
     for_you, others = len(split["clear"]) + len(split["yours"]), len(split["others"])
 
-    # one state for whatever waits for him, `waiting`, the only one vinea shows outside the board; nothing waiting is
-    # ok, a quiet card (the owner, 2026-11-18: "alert me only when there's something to do")
+    # one state for whatever waits for him, `waiting`; nothing waiting is ok, a quiet headline (the owner's rule,
+    # 2026-11-18: the headline speaks only when the person has something to do)
     status, what = headline(split)
     if for_you:
         st, line = "waiting", "; ".join(what)
@@ -322,7 +322,7 @@ def _card(j: dict, now: dt.datetime) -> dict:
     if trouble:
         card["reason"] = trouble[:160]
     elif word == "skipped" and j.get("last_error"):
-        card["reason"] = j["last_error"][:160]
+        card["reason"] = config.short_paths(j["last_error"])[:160]
     return card
 
 
@@ -344,9 +344,9 @@ def _took(j: dict) -> str | None:
     return format_duration(secs) if secs is not None else None
 
 
-# what a refused run's reason names when only the person clears it: a vigil command, a profile login, a macOS grant
-_FOR_THE_PERSON = ("`vigil apply`", "`vigil trust", "`vigil python install`", "was never logged in",
-                   "macOS blocked a protected folder")
+# what the person does for each kind vigil records at refusal time (runner.NEEDS, the job's `needs`)
+_NEEDS_WORDS = {"apply": "your vigil apply", "trust": "your vigil trust", "python": "vigil python install",
+                "login": "a profile login", "grant": "a macOS grant"}
 
 
 def mine(j: dict, me: str | None = None) -> bool:
@@ -356,10 +356,10 @@ def mine(j: dict, me: str | None = None) -> bool:
 
 
 def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) -> dict[str, list[dict]]:
-    """What the headline counts, split by who can act (the owner, 2026-11-18: "if i cant do anything i dont want red stuff
-    in my workspace card"; "i want my stuff to alert me only when there's something to do").
+    """What the headline counts, split by who can act: the headline speaks only when the person has something to do.
 
-    "clear": a run refused with a reason only the person clears (`vigil apply`, `vigil trust`, a profile login),
+    "clear": a run refused with a reason only the person clears (the `needs` field vigil records where it refuses:
+    apply, trust, python, login; a macOS grant only for his own jobs, since it is read from the job's output),
     whoever owns the job; a job whose next run is refused for a drift since apply, or that launchd does not have (both
     clear with his `vigil apply`); a keepalive of his that is down; a folder the tick holds for his terminal (held or
     a local conflict). "yours": his own jobs whose last run failed or timed out, which retry on schedule. "others":
@@ -368,11 +368,11 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
     and the table keep every one."""
     out: dict[str, list[dict]] = {"clear": [], "yours": [], "others": []}
     for j in jobs:
-        err = j.get("last_error") or ""
-        refused = (j["state"] == "failing" and j.get("last_result") == "failed" and any(m in err for m in _FOR_THE_PERSON)
-                   and "commit it and wait for the tick" not in err)  # a commit by the job's maintainers clears that
-        will_refuse = (j.get("drift") or "").startswith("the next run is refused")  # not an older vigil's note
-        if refused or will_refuse or j["state"] == "unloaded" or (j["state"] == "down" and mine(j, me)):
+        needs = j.get("needs") if j["state"] == "failing" and j.get("last_result") == "failed" else None
+        if needs == "grant" and not mine(j, me):
+            needs = None  # read from the job's own output: the grant counts for the person's own jobs only
+        if (needs in _NEEDS_WORDS or j.get("next_refused") or j["state"] == "unloaded"
+                or (j["state"] == "down" and mine(j, me))):
             out["clear"].append(j)
         elif j["state"] in ("failing", "down"):
             out["yours" if mine(j, me) else "others"].append(j)
@@ -384,15 +384,12 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
 
 
 def _action(j: dict) -> str:
-    """What the person does to clear a job or folder of failures()["clear"], in a few words."""
+    """What the person does to clear a job or folder of failures()["clear"], in a few words; from the fields vigil sets,
+    never from an error's or a job's text."""
     if j["state"] == "down":
         return "keepalive down"
-    text = (j.get("last_error") or "") + " " + (j.get("drift") or "")
-    for mark, words in (("`vigil trust", "your vigil trust"), ("never logged in", "a profile login"),
-                        ("`vigil python install`", "vigil python install"), ("macOS blocked", "a macOS grant")):
-        if mark in text:
-            return words
-    return "your vigil apply"  # a refusal or drift that names it, a job launchd lacks, a folder held for the terminal
+    needs = j.get("needs") if j.get("last_result") == "failed" else None
+    return _NEEDS_WORDS.get(needs, "your vigil apply")  # a drift that refuses, a job launchd lacks, a held folder
 
 
 def headline(split: dict[str, list[dict]]) -> tuple[str, list[str]]:
@@ -421,16 +418,16 @@ def headline(split: dict[str, list[dict]]) -> tuple[str, list[str]]:
 
 
 def _trouble(j: dict) -> str | None:
-    """Why a job needs a look, in one line; None when it does not."""
+    """Why a job needs a look, in one line, a path under the home folder as ~/…; None when it does not."""
     if j["state"] not in ("late", "held", "failing", "down", "unloaded", "unreadable"):
         return None
-    return {"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
+    return config.short_paths({"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
             "held": "due, but the profile's usage was over the job's limit: " + (j.get("last_error") or "")[:100],
             "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else "")
                        + (f": {j['last_error']}" if j.get("last_error") else ""),
             "down": "keepalive job is not running",
             "unloaded": "spec installed, launchd does not have it: run vigil apply",
-            "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]]
+            "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]])
 
 
 FREQUENT_S = 6 * 3600  # a job scheduled more often than this is one line on the week, not a block per run
@@ -547,7 +544,7 @@ def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
         trouble = _trouble(j)
         if trouble:
             items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0],
-                          "detail": config.short_paths(trouble)[:160]})
+                          "detail": trouble[:160]})
         if j.get("drift"):  # its folder drifted since apply: it waits for the person's `vigil apply`, whatever its state
             items.append({"label": f"{j['project']}/{j['job']}", "state": "warn",
                           "detail": config.short_paths(f"drift: {j['drift']}")[:300]})

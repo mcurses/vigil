@@ -163,7 +163,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     text = question(folder, jobs)
     if print_only:
         return text.splitlines()
-    tty = sys.stdin.isatty() if tty is None else tty
+    tty = config.person_at_terminal() if tty is None else tty
     if yes:
         held = held_jobs(folder)
         if held:
@@ -282,7 +282,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     another tool's installer)."""
     from vigil import interp, sync
 
-    tty = sys.stdin.isatty() if tty is None else tty
+    tty = config.person_at_terminal() if tty is None else tty
     trust_dirs = [d.expanduser().resolve() for d in (trust_dirs or [])]
     for d in trust_dirs:
         if not (d / JOB_FILE).is_file():

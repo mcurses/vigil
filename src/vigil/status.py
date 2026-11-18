@@ -143,7 +143,9 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         # person's `vigil status` has shown it once (the security critic's third run, 2026-11-17, finding 2)
         "recorded": (f"script recorded from the commit {rc['commit']} on {rc['at'][:10]}, without a person: the commit "
                      "was the gate" if (rc := spec.get("programs_from_commit")) and not rc.get("shown") else None),
-        "drift": _drift(spec),  # an unattended job's files drifted since apply: what its next run does, and the approve command
+        # an unattended job's files drifted since apply: what its next run does, and the approve command; next_refused
+        # says, as a field, that the next run is refused until the person's `vigil apply`
+        **dict(zip(("drift", "next_refused"), _drift_and_refused(spec))),
         **_launcher(spec),  # a launcher an older vigil wrote, and where it imports vigil from when not an installed one
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
@@ -153,6 +155,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "runs": hb.get("runs", 0),
         "consecutive_failures": failures,
         "last_error": hb.get("last_error"),  # why the last run failed or was skipped (precheck, usage gate)
+        "needs": hb.get("last_needs"),  # what only the person clears the last refusal with (runner.NEEDS), set by vigil
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),
         "session_id": hb.get("session_id"),
@@ -171,8 +174,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
-    "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "launcher", "launcher_source", "unhashed",
-    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "skips", "wrapper_crashed",
+    "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "launcher", "launcher_source", "unhashed",
+    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
 )
@@ -239,14 +242,26 @@ def _brief_changed(spec: dict) -> bool | None:
 
 
 def _drift(spec: dict) -> str | None:
+    return _drift_and_refused(spec)[0]
+
+
+def _drift_and_refused(spec: dict) -> tuple[str | None, bool]:
+    """(the drift sentence, whether the next run is refused until the person's `vigil apply`): a moved folder, or an
+    agent job's drift the apply gate refuses. A changed program is not counted: a commit clears it."""
     from vigil.agent import drift_note
     from vigil.jobfile import changed_programs, moved_folders, unresolved_programs
 
     from vigil.interp import unrecorded_granted
 
-    return (moved_folders(spec) or (unrecorded_granted() if spec.get("protected") else None)
-            or changed_programs(spec) or (drift_note(spec) if spec.get("kind") == "agent" else None)
-            or unresolved_programs(spec))
+    moved = moved_folders(spec)
+    if moved:
+        return moved, True
+    text = (unrecorded_granted() if spec.get("protected") else None) or changed_programs(spec)
+    if text:
+        return text, False
+    out: dict = {}
+    text = (drift_note(spec, out) if spec.get("kind") == "agent" else None) or unresolved_programs(spec)
+    return text, bool(out.get("refused"))
 
 
 def _session_words(agent_state: str | None) -> str | None:

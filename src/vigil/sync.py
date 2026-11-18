@@ -383,7 +383,7 @@ def lines(report: dict | None, spec: dict | None) -> list[str]:
         out.append("off: `vigil sync on` installs the tick that applies committed job files in trusted_roots by itself")
     else:
         every = format_duration(spec["schedule"]["every_s"])
-        hb = state.read_heartbeat(PROJECT, JOB) or {}
+        hb = state.read_heartbeat(PROJECT, JOB)
         last = hb.get("last_end")
         out.append(f"on: every {every}, last pass {_hhmm(last) if last else 'not yet'}"
                    + (f" ({hb['last_result']})" if last and hb.get("last_result") not in (None, "ok") else ""))

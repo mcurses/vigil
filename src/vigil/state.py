@@ -148,7 +148,10 @@ def remove_spec(project: str, job: str) -> None:
 
 
 def read_heartbeat(project: str, job: str) -> dict:
-    return read_json(job_dir(project, job) / "heartbeat.json") or {}
+    """The job's heartbeat; {} when missing, unreadable, or JSON that is not an object (a list or a number in the file
+    would stop status and both feeds; the security critic, 2026-11-17, eighth run, finding 3)."""
+    hb = read_json(job_dir(project, job) / "heartbeat.json")
+    return hb if isinstance(hb, dict) else {}
 
 
 def update_heartbeat(project: str, job: str, **fields) -> dict:

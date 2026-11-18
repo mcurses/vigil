@@ -29,7 +29,12 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 class AgentError(RuntimeError):
-    pass
+    """A run that cannot go on. `needs` names what only the person clears it with (runner.NEEDS), set here where vigil
+    raises it; the board's headline reads that field, never the text."""
+
+    def __init__(self, msg: str, needs: str | None = None):
+        super().__init__(msg)
+        self.needs = needs
 
 
 def claude_bin(spec: dict | None = None) -> str:
@@ -491,7 +496,7 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
             "record": record}
 
 
-def drift_note(spec: dict) -> str | None:
+def drift_note(spec: dict, out: dict | None = None) -> str | None:
     """One sentence for a person: a job whose folder drifted since apply and whose next run is refused, or an
     unattended one that goes ahead (saying what it leaves out and what runs unapproved), with the command that approves
     it. A job whose folders an older vigil recorded (before 0.7.9: not compared, so its runs go on) says so, since
@@ -505,6 +510,8 @@ def drift_note(spec: dict) -> str | None:
     if not (v and v["refused"]) and spec.get("kind") == "agent" and any(r is None for _w, _f, r in session_folders(spec)):
         return f"recorded by an older vigil: run `vigil apply` in {spec['root']}"
     if v and v["refused"]:
+        if out is not None:
+            out["refused"] = True  # the board's headline reads this, not the sentence
         return f"the next run is refused: {'; '.join(v['drift'] + v['why'])}; approve with `vigil apply` in {spec['root']}"
     if v and v["unattended"]:
         lead = claude_local_note(spec)
@@ -569,7 +576,7 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     account = spec["agent"].get("account", "default")
     problem = check_profile(account)
     if problem:
-        raise AgentError(problem)
+        raise AgentError(problem, needs="login" if "never logged in" in problem else None)
     axos = axos_installed(account)
     role = spec["agent"].get("role")
     if role and not axos:
@@ -846,19 +853,37 @@ def api_quiet_seconds() -> float:
     return float(os.environ.get("VIGIL_API_QUIET_S") or 60)
 
 
-# how Claude Code words a connection that never reached the API (seen 2026-11-18: "API Error: Can't reach the API
-# server — check your internet or DNS (ENOTFOUND)"); only a reply that starts with "API Error:" is read at all
-_NO_API = re.compile(r"ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN"
-                     r"|Can't reach the API|Connection error|Unable to connect", re.IGNORECASE)
+# the connection failures Claude Code names in the error reply it writes itself (marked isApiErrorMessage in the
+# transcript); the run's reason carries only the canonical word, never the reply's text
+_NO_API_WORDS = ("ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH",
+                 "ENETDOWN", "Can't reach the API", "Connection error", "Unable to connect")
 
 
 def api_unreachable(path: Path) -> str | None:
-    """The first line of the session's last reply when it says the API could not be reached; None otherwise."""
-    reply = last_reply(path, limit=1000)
-    if not reply or not reply.startswith("API Error:"):
+    """The connection failure the session's last assistant entry reports, when Claude Code itself wrote that entry as an
+    API error (isApiErrorMessage); None otherwise. A reply the model wrote never counts, whatever it says. Returns one
+    of _NO_API_WORDS, so no text of the session reaches the run's reason."""
+    last = None
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(e, dict) and e.get("type") == "assistant":
+                    last = e
+    except OSError:
         return None
-    first = reply.splitlines()[0].strip()
-    return first[:200] if _NO_API.search(first) else None
+    if not last or last.get("isApiErrorMessage") is not True:
+        return None
+    msg = last.get("message")
+    parts = msg.get("content") if isinstance(msg, dict) else None
+    if isinstance(parts, str):
+        parts = [{"type": "text", "text": parts}]
+    text = "\n".join(p.get("text", "") for p in parts or [] if isinstance(p, dict) and p.get("type") == "text")
+    first = text.split("\n", 1)[0].lower()
+    return next((w for w in _NO_API_WORDS if w.lower() in first), None)  # the error code first, when it names one
 
 
 def blocked_grace() -> float:

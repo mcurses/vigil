@@ -75,7 +75,7 @@ def cmd_apply(args) -> int:
     # only a person at a terminal, without --yes, is asked and loads what needs their word; an apply without a terminal
     # or with --yes holds it as the tick does, and asks for nothing it cannot ask (the security review of 2026-11-16,
     # second run, finding 1)
-    tty, yes = sys.stdin.isatty(), getattr(args, "yes", False)
+    tty, yes = config.person_at_terminal(), getattr(args, "yes", False)
     # a launcher imports the vigil that wrote it: one from a git working tree runs that tree's uncommitted code at every
     # fire, so it takes the person's --from-checkout (the security review of 2026-11-17, fourth run, finding 2)
     launchd.FROM_CHECKOUT = launchd.FROM_CHECKOUT or getattr(args, "from_checkout", False)

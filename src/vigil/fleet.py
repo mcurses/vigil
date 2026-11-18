@@ -145,7 +145,7 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
         jobs_status, _what = headline(split)
         # only jobs wait: the board's words for what to do; anything else besides: the count
         status = jobs_status if lit == his else f"{lit} need{'s' if lit == 1 else ''} you"
-        st = "waiting"  # the one state vinea shows outside the board (the owner, 2026-11-18)
+        st = "waiting"  # what waits for the person (the owner's rule, 2026-11-18)
         parts = []
         if waiting:
             parts.append(f"{waiting} session{'s' if waiting != 1 else ''} wait{'s' if waiting == 1 else ''} for you")

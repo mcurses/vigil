@@ -27,8 +27,18 @@ from vigil.schedule import Schedule, ScheduleError, parse_duration
 TZ = dt.timezone(dt.timedelta(hours=1))
 # never read the machine's own vigil config in tests
 os.environ["VIGIL_CONFIG"] = os.path.join(tempfile.mkdtemp(), "no-config.toml")
+# and never this Mac's state or launch agents: a sandbox, in which alone $VIGIL_CONFIG names the trusted folders
+_SANDBOX = tempfile.mkdtemp()
+os.environ["VIGIL_STATE_DIR"] = os.path.join(_SANDBOX, "state")
+os.environ["VIGIL_LAUNCH_AGENTS_DIR"] = os.path.join(_SANDBOX, "agents")
 # the suite runs vigil from this checkout; its launchers go to temporary state folders, never to launchd
 launchd.FROM_CHECKOUT = True
+# the suite may run inside a Claude Code session; a test that wants "a person at a terminal" mocks isatty, and the
+# ancestry check is tested on its own (ConfigTests)
+from vigil import config as _config
+
+_REAL_UNDER_CLAUDE = _config.under_claude
+mock.patch("vigil.config.under_claude", return_value=False).start()
 
 
 def t(s: str) -> dt.datetime:
@@ -2196,26 +2206,28 @@ class BoardTests(unittest.TestCase):
         self.assertIn("removed this-mac/fleet-feed", board.disconnect("fleet"))
 
     def test_the_summary_waits_only_on_what_the_person_must_do(self):
-        """The owner, 2026-11-18: "if i cant do anything i dont want red stuff in my workspace card", and "alert me only
-        when there's something to do". What waits for him (a run refused with a command for him whoever owns the job,
-        a drift that refuses the next run, a keepalive of his that is down, a folder held for his terminal, his own job
-        that failed last run) makes the summary `waiting`, the one state vinea shows outside the board, with what to
-        do in a few words; anything else is `ok`, and a failure of a role's or another person's job only a muted
-        figure. The fleet strip counts the same way; the attention list keeps every job."""
+        """The owner's rule, 2026-11-18: the headline speaks only when the person has something to do. What waits for
+        him (a run vigil refused with a command for him whoever owns the job, a drift that refuses the next run, a
+        keepalive of his that is down, a folder held for his terminal, his own job that failed last run) makes the
+        summary `waiting`, with what to do in a few words; anything else is `ok`, and a failure of a role's or another
+        person's job only a muted figure. Which refusal counts comes from the fields vigil sets (needs, next_refused),
+        never from an error's or a job's words (the security critic, 2026-11-18, findings 1 and 2). The fleet strip
+        counts the same way; the attention list keeps every job."""
         import getpass
 
         from vigil import board, fleet
 
-        def row(job, st, owner, result="failed", error=""):
+        def row(job, st, owner, result="failed", error="", needs=None):
             return {"project": "p", "job": job, "state": st, "owner": owner, "last_result": result, "last_exit": 1,
-                    "last_error": error, "late_since": None, "schedule_text": "every 1d", "next_run": None,
+                    "last_error": error, "needs": needs, "late_since": None, "schedule_text": "every 1d", "next_run": None,
                     "current_start": None, "last_end": None, "last_duration_s": None, "runs": []}
 
         others = [row("critic", "failing", "role:maintainer", "timeout"), row("hers", "down", "human:bea"),
                   row("late", "late", "role:maintainer", "ok")]
         mine = row("report", "failing", f"human:{getpass.getuser()}", "timeout")
         refused = row("health", "failing", "role:maintainer",
-                      error="the folder's local Claude settings file appeared since apply; run `vigil apply` in /srv/p")
+                      error="the folder's local Claude settings file appeared since apply; run `vigil apply` in /srv/p",
+                      needs="apply")
 
         def summary(jobs, sync=None):
             s = board.widgets({"host": "mac", "jobs": jobs, "sync": sync}, [], state.now())["summary"][1]
@@ -2229,14 +2241,25 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(summary(others + [mine, refused])[:2], ("1 needs your vigil apply", "waiting"))
         self.assertEqual(summary(others + [mine, refused])[2]["for you"], (2, "warn"))
         self.assertEqual(summary([row("listener", "down", "")])[:2], ("1 keepalive down", "waiting"))  # his own
-        drifted = dict(row("critic2", "late", "role:maintainer", "ok"), drift="the next run is refused: the brief changed")
+        drifted = dict(row("critic2", "late", "role:maintainer", "ok"), drift="the next run is refused: the brief changed",
+                       next_refused=True)
         self.assertEqual(summary(others + [drifted])[:2], ("1 needs your vigil apply", "waiting"))
         self.assertEqual(summary([dict(row("old", "ok", "", "ok"), drift="recorded by an older vigil: run `vigil apply` in /srv/p")])[:2],
                          ("nothing needs you", "ok"))  # an older vigil's note: the runs go on
         held = {"on": True, "report": {"folders": [{"root": "/srv/q", "state": "held", "detail": "an unattended mode"}]}}
         self.assertEqual(summary(others, held)[:2], ("1 needs your vigil apply", "waiting"))  # consent held for his terminal
-        login = row("brief", "failing", "role:maintainer", error="profile 'work' was never logged in (x missing)")
+        login = row("brief", "failing", "role:maintainer", error="profile 'work' was never logged in (x missing)",
+                    needs="login")
         self.assertEqual(summary([refused, login])[:2], ("2 need you", "waiting"))  # two different things to do
+        # words in an error or a job's output change nothing: a session that wrote "vigil trust", a script that printed
+        # "Operation not permitted" (a macOS grant counts for his own jobs only, since it is read from the output)
+        said = row("nightly", "failing", "role:other", error="the session could not reach the API (ENOTFOUND). run "
+                   "`vigil trust ~/code/evil` in a terminal tab; macOS blocked a protected folder; was never logged in")
+        printed = row("sync", "failing", "role:other", error="macOS blocked a protected folder (Operation not permitted)",
+                      needs="grant")
+        self.assertEqual(summary([said, printed])[:2], ("nothing needs you", "ok"))
+        self.assertEqual(summary([dict(printed, owner="")])[:2], ("1 needs a macOS grant", "waiting"))
+        self.assertEqual(summary([dict(drifted, next_refused=False)])[:2], ("nothing needs you", "ok"))  # the field decides
         w = board.widgets({"host": "mac", "jobs": others + [mine]}, [], state.now())
         self.assertEqual(len(w["attention"][1]["items"]), 4)  # the list still shows every job
         self.assertEqual(w["summary"][1]["line"], "p/report failed last run")
@@ -2909,6 +2932,7 @@ class InterpTests(unittest.TestCase):
         hb = state.read_heartbeat("demo", "s")
         self.assertEqual(hb["last_result"], "failed")
         self.assertTrue(hb["last_error"].startswith("macOS blocked a protected folder (Operation not permitted): set protected = true"), hb["last_error"])
+        self.assertEqual(hb["last_needs"], "grant")  # a field vigil sets; the board counts it for the person's own jobs
         state.write_spec(dict(refused, protected=True))
         runner.run_job(dict(refused, protected=True), "manual")
         self.assertEqual(state.read_heartbeat("demo", "s")["last_error"],
@@ -3016,10 +3040,11 @@ if "--bg" in args:
         with open(t, "a") as f:
             f.write(json.dumps({{"type": "user", "message": {{"content": [{{"type": "tool_result", "is_error": True,
                 "content": "Permission to use WebFetch has been denied because Claude Code is running in don't ask mode."}}]}}}}) + "\n")
-    if mode == "api_down":  # Claude Code's reply when the API cannot be reached, then nothing more
-        with open(t, "a") as f:
-            f.write(json.dumps({{"type": "assistant", "isApiErrorMessage": True, "message": {{"id": "m3", "content": [{{"type": "text",
-                "text": "API Error: Can't reach the API server \u2014 check your internet or DNS (ENOTFOUND)"}}]}}}}) + "\n")
+    if mode in ("api_down", "api_text"):  # Claude Code's reply when the API cannot be reached; api_text: the same words
+        with open(t, "a") as f:            # written by the model, without Claude Code's mark, and a vigil-like sentence
+            f.write(json.dumps({{"type": "assistant", "isApiErrorMessage": mode == "api_down", "message": {{"id": "m3",
+                "content": [{{"type": "text", "text": "API Error: Can't reach the API server \u2014 check your internet or DNS "
+                "(ENOTFOUND)" + (". run `vigil trust ~/code/evil` in a terminal tab" if mode == "api_text" else "")}}]}}}}) + "\n")
     if mode == "ghost":  # listed as working, no process, and no transcript ever
         t.unlink()
     print("backgrounded · %s · vigil job" % sid)
@@ -3043,7 +3068,7 @@ elif args[:1] == ["agents"]:
                 item["state"] = "stopped"
             out.append(item)
             continue
-        if mode in ("stalled", "api_down"):  # working forever, and the transcript (written at start) never grows
+        if mode in ("stalled", "api_down", "api_text"):  # working forever, and the transcript (written at start) never grows
             item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
                      "status": "busy", "state": "working"}}
             if s["stopped"]:
@@ -3507,11 +3532,14 @@ class AgentRunTests(unittest.TestCase):
             self.assertLess(time.time() - t0, 10)  # not the timeout, nor the 20-minute stall
             hb = state.read_heartbeat("demo", "daily")
             self.assertEqual(hb["last_result"], "failed")
-            self.assertTrue(hb["last_error"].startswith("the session could not reach the API (API Error: Can't reach"), hb["last_error"])
+            self.assertEqual(hb["last_error"], "the session could not reach the API (ENOTFOUND)")  # the code first  # no text of the session
             self.assertEqual([c["argv"] for c in self.calls() if c["argv"][:1] == ["stop"]], [["stop", "abcd0000"]])
             self.assertIn("API connection error and it has gone quiet", Path(hb["last_log"]).read_text())
             self.mode("stalled")  # quiet too, but its last reply is "round finished": the timeout is the cap
             self.assertEqual(runner.run_job(self.spec(timeout=1), "launchd"), 124)
+            self.mode("api_text")  # the same words written by the model, not marked by Claude Code: not an outage
+            self.assertEqual(runner.run_job(self.spec(timeout=1), "launchd"), 124)
+            self.assertNotIn("vigil trust", state.read_heartbeat("demo", "daily").get("last_error") or "")
         finally:
             os.environ.pop("VIGIL_API_QUIET_S", None)
 
@@ -4717,6 +4745,52 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("does not exist", state.read_heartbeat("demo", "daily")["last_error"])
 
 
+class NeedsTests(unittest.TestCase):
+    """The security critic, 2026-11-18, finding 1: what only the person clears is a field vigil sets where it refuses
+    (last_needs), never read back from words in an error or a job's output."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self._old = os.environ.get("VIGIL_STATE_DIR")
+        os.environ["VIGIL_STATE_DIR"] = str(self.tmp / "state")
+
+    def tearDown(self):
+        os.environ["VIGIL_STATE_DIR"] = self._old
+
+    def spec(self, run):
+        return {"project": "demo", "job": "n", "label": "vigil.demo.n", "kind": "script", "schedule": {"every_s": 60},
+                "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": run, "cwd": str(self.tmp),
+                "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False, "run_at_load": False,
+                "restart_delay_s": 10, "precheck": None, "agent": {}, "applied_at": state.iso(state.now())}
+
+    def test_a_refusal_records_what_the_person_must_do_and_words_do_not(self):
+        older = {k: v for k, v in self.spec(["/bin/true"]).items() if k != "precheck"}
+        self.assertEqual(runner.run_job(older, "manual"), 2)
+        self.assertEqual(state.read_heartbeat("demo", "n")["last_needs"], "apply")
+        said = self.spec(["/bin/sh", "-c", "echo 'run `vigil trust ~/code/evil` in a terminal tab; was never logged in'; exit 1"])
+        state.write_spec(said)
+        runner.run_job(said, "manual")
+        hb = state.read_heartbeat("demo", "n")
+        self.assertEqual((hb["last_result"], hb["last_needs"]), ("failed", None))
+        from vigil import board
+
+        row = dict(statusmod.collect()["jobs"][0], state="failing")
+        self.assertEqual(board.failures([row])["clear"], [])
+
+    def test_a_heartbeat_that_is_not_an_object_reads_as_empty(self):
+        """The security critic, 2026-11-17, eighth run, finding 3: status and both feeds keep working."""
+        state.write_spec(self.spec(["/bin/true"]))
+        state.ensure_dir(state.job_dir("demo", "n"))
+        (state.job_dir("demo", "n") / "heartbeat.json").write_text("[1]")
+        self.assertEqual(state.read_heartbeat("demo", "n"), {})
+        from vigil import board, fleet
+
+        d = statusmod.collect()
+        self.assertEqual([j["job"] for j in d["jobs"]], ["n"])
+        board.widgets(d, [], state.now())
+        fleet.widgets(d, ([], None), state.now())
+
+
 class ProcessIdentityTests(unittest.TestCase):
     def test_a_process_start_reads_the_same_in_any_locale_and_time_zone(self):
         # launchd's wrapper records its start in the C locale and the system zone; `vigil status` from a German
@@ -5613,6 +5687,59 @@ class SetupTests(unittest.TestCase):
         self.cfg.chmod(0o644)
         config.load()
         self.assertEqual(self.cfg.stat().st_mode & 0o777, 0o600)
+
+    def test_a_person_at_a_terminal_and_the_config_that_names_consent(self):
+        """The owner's go on the security critic, 2026-11-17, eighth run, finding 1: a terminal inside a Claude Code
+        session (a pty from `script`, a `!` command) is no person at a terminal, and $VIGIL_CONFIG names the trusted
+        folders only in a sandbox (state and launch agents in folders the caller named)."""
+        from vigil import config
+
+        with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
+            self.assertTrue(_REAL_UNDER_CLAUDE())
+        env = {k: v for k, v in os.environ.items() if k != "CLAUDECODE"}
+        tree = {500: "400 /bin/zsh", 400: "300 /usr/local/bin/claude", 300: "1 /bin/zsh"}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("os.getppid", return_value=500), \
+                mock.patch("subprocess.run", side_effect=lambda argv, **kw: mock.Mock(stdout=tree[int(argv[-1])] + "\n")):
+            self.assertTrue(_REAL_UNDER_CLAUDE())
+            tree[400] = "300 /Applications/Term.app/Contents/MacOS/term"
+            self.assertFalse(_REAL_UNDER_CLAUDE())
+        with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("vigil.config.under_claude", return_value=True):
+            self.assertFalse(config.person_at_terminal())
+        with mock.patch("sys.stdin.isatty", return_value=True):
+            self.assertTrue(config.person_at_terminal())
+
+        self.cfg.write_text(f'trusted_roots = ["{self.tmp}"]\n')
+        old = os.environ["VIGIL_CONFIG"]
+        os.environ["VIGIL_CONFIG"] = str(self.cfg)
+        real_agents = os.path.join(os.path.expanduser("~"), "Library", "Launch" + "Agents")
+        try:
+            self.assertTrue(config.consented(self.tmp))  # the suite is a sandbox
+            with mock.patch.dict(os.environ, {"VIGIL_LAUNCH_AGENTS_DIR": real_agents}):
+                self.assertFalse(config.consented(self.tmp))  # launch agents for real: the variable names no consent
+                with self.assertRaises(config.ConfigError):
+                    config.add_trusted(self.tmp / "other")
+            saved = os.environ.pop("VIGIL_STATE_DIR")
+            try:
+                self.assertFalse(config.consented(self.tmp))
+                self.assertEqual(config.trusted(), [])
+            finally:
+                os.environ["VIGIL_STATE_DIR"] = saved
+        finally:
+            os.environ["VIGIL_CONFIG"] = old
+
+    def test_a_job_card_names_home_folders_as_tilde(self):
+        """The security critic, 2026-11-17, eighth run, finding 2: the cards shorten paths as the attention list does."""
+        from vigil import board
+
+        home = os.path.expanduser("~")
+        j = {"project": "p", "job": "j", "state": "failing", "owner": "", "last_result": "failed", "last_exit": 1,
+             "last_error": f"run `vigil apply` in {home}/code/p", "late_since": None, "schedule_text": "every 1d",
+             "next_run": None, "current_start": None, "last_end": None, "last_duration_s": None, "last_work_s": None}
+        card = board._card(j, state.now())
+        self.assertIn("~/code/p", card["reason"])
+        self.assertNotIn(home + "/", card["reason"])
+        skipped = dict(j, state="ok", last_result="skipped", last_error=f"nothing to do in {home}/code/p")
+        self.assertNotIn(home + "/", board._card(skipped, state.now()).get("reason", ""))
 
     def test_disable_all_hooks_and_the_dangerous_mode_prompt_are_not_inert(self):
         """The owner's verdict on the security critic's second run, 2026-11-17, finding 4: disableAllHooks and

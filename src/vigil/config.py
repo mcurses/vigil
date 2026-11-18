@@ -16,6 +16,8 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -98,13 +100,60 @@ NOT_A_TERMINAL = "a `!` command in Claude Code is not a terminal: run it in a te
 _provisional: list[str] = []  # folders consented in this process only, while `vigil trust` applies before it writes
 
 
+def sandboxed() -> bool:
+    """Whether vigil writes its state and launch agents into folders the caller named (a test): only then may
+    $VIGIL_CONFIG choose the trusted folders. Otherwise one variable would move consent for an apply that writes
+    launchers into the person's launchd (the security critic, 2026-11-17, eighth run, finding 1)."""
+    agents = os.environ.get("VIGIL_LAUNCH_AGENTS_DIR")
+    return bool(os.environ.get("VIGIL_STATE_DIR") and agents
+                and _real(agents) != _real("~/Library/LaunchAgents"))
+
+
+def _trusted_roots() -> list:
+    """trusted_roots of the config; none when $VIGIL_CONFIG names the file outside a sandbox (so no folder is
+    consented: the unattended modes are refused, never let through)."""
+    if os.environ.get("VIGIL_CONFIG") and not sandboxed():
+        return []
+    return load().get("trusted_roots") or []
+
+
 def consented(folder) -> bool:
     """Whether this machine lets agent jobs of the repo at folder, or working in folder, run unattended (auto or
     bypassPermissions): a job file is a repo commit, and a commit must not become actions as the user without a
     person unless the user said so here. Consent goes by the folder, which the machine knows, not by the name a repo
     gives itself."""
     want = _real(folder)
-    return want in _provisional or any(_real(p) == want for p in load().get("trusted_roots") or [])
+    return want in _provisional or any(_real(p) == want for p in _trusted_roots())
+
+
+def under_claude() -> bool:
+    """Whether this process runs inside a Claude Code session: CLAUDECODE in the environment, or a process named
+    claude among its ancestors (a `!` command and the Bash tool are its children). A process that leaves both behind
+    still passes: a reminder, not a wall."""
+    if os.environ.get("CLAUDECODE"):
+        return True
+    pid, seen = os.getppid(), set()
+    while pid > 1 and pid not in seen:
+        seen.add(pid)
+        try:
+            out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True,
+                                 timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            return False
+        ppid, _, comm = out.partition(" ")
+        if not out or not ppid.strip().isdigit():
+            return False
+        if os.path.basename(comm.strip()).lower().startswith("claude"):
+            return True
+        pid = int(ppid)
+    return False
+
+
+def person_at_terminal() -> bool:
+    """The one test for "a person typed this on a terminal": a terminal on stdin, and not inside a Claude Code session
+    (a pseudo-terminal from `script` gives the first; the second is what a session cannot shed by asking for a pty;
+    the security critic, 2026-11-17, eighth run, finding 1)."""
+    return sys.stdin.isatty() and not under_claude()
 
 
 class provisional:
@@ -129,7 +178,7 @@ def code_root() -> Path | None:
 
 
 def trusted() -> list[str]:
-    return [str(p) for p in load().get("trusted_roots") or []]
+    return [str(p) for p in _trusted_roots()]
 
 
 def short(folder) -> str:
@@ -154,6 +203,9 @@ def add_trusted(folder) -> str:
     """Put a folder into trusted_roots, editing that one line of the config (the person's other lines and comments
     stay). The list must be on one line; one that is not is left for the person's editor."""
     load()  # a config that does not parse is not edited blind
+    if os.environ.get("VIGIL_CONFIG") and not sandboxed():
+        raise ConfigError(f"$VIGIL_CONFIG names {path()}: consent is read from it only in a test sandbox; unset it to "
+                          "trust a folder in this machine's config")
     if consented(folder):
         return f"{short(folder)} is already in trusted_roots"
     p = path()
