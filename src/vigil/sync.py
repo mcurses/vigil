@@ -137,15 +137,70 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
         entry.update(state="held" if waits else "conflict",
                       detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
         return
+    plan, upgraded = _upgrades(plan, entry)
     done = applymod.execute(plan)
     for c in plan.changes:
+        if (c.project, c.job) in upgraded:
+            continue  # re-recorded after an upgrade: who applied it does not change
         if c.action in ("add", "update", "settings"):
             spec = state.read_spec(c.project, c.job)
             if spec and not spec.get("builtin"):  # vigil's own jobs come with every plan, from no folder
                 state.write_spec(dict(spec, applied_by="sync"))
-    entry["done"] = [line.strip() for line in done]
-    entry["state"] = "applied" if done else "unchanged"
+    entry["done"] = [line.strip() for line in done if not _upgrade_line(line, upgraded)] + entry.pop("_upgraded", [])
+    entry["state"] = "applied" if entry["done"] else "unchanged"
+    done = entry["done"]
     entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
+
+
+def _pinned(bare: str, path: str | None) -> bool:
+    """A program or tool path the tick may record without a person: the one regular file the bare name resolves to
+    with exactly the PATH the job's runs use (launchd.job_path(); PATH is a key a job cannot set), never the tick's
+    own PATH or an override in its environment."""
+    import shutil
+
+    found = shutil.which(bare, path=launchd.job_path())
+    return bool(path and found and found == path and os.path.isfile(os.path.realpath(path)))
+
+
+_TOOL_NAMES = {"claude": "claude", "vinea": "vinea", "axos": "axos"}
+
+
+def _upgrades(plan, entry: dict):
+    """The changes in a consented folder's plan that only re-record what an older vigil wrote (`upgrade_only`): kept
+    when the record is older than this vigil and every path it pins resolves with the run's own PATH, and reported one
+    line each ("re-recorded after the upgrade to X: launcher, spec, program path /usr/bin/x"); dropped otherwise, so a
+    newer vigil's record is never rewritten and a path the run's PATH cannot reproduce waits for `vigil apply`. They
+    write the launcher atomically and the spec, and load nothing (the owner's go with conditions, 2026-11-20)."""
+    from vigil import __version__, apply as applymod
+
+    keep, upgraded, lines = [], set(), []
+    for c in plan.changes:
+        old = state.read_spec(c.project, c.job) if c.action in ("settings", "unchanged") else None
+        what = applymod.upgrade_only(old, c) if old else None
+        if what is None:
+            keep.append(c)  # an ordinary change of a committed job file, or nothing an upgrade explains
+            continue
+        if applymod.version_newer(old.get("vigil_version")):
+            continue  # a newer vigil wrote it: left as it is
+        if not what:
+            keep.append(c)
+            continue
+        if not all(_pinned(_TOOL_NAMES.get(a, a) if kind == "tool" else a, b)
+                   for kind, a, b in what if kind in ("program", "tool")):
+            continue  # the run's PATH does not give this path: `vigil apply` records it
+        keep.append(c)
+        upgraded.add((c.project, c.job))
+        words = [w for w in ("launcher", "spec") if any(k == w for k, _a, _b in what)]
+        words += [f"program path {b}" for kind, _a, b in what if kind in ("program", "tool")]
+        lines.append(f"{c.project}/{c.job}: re-recorded after the upgrade to {__version__}: {', '.join(words)}")
+    entry["_upgraded"] = lines
+    return applymod.Plan(keep), upgraded
+
+
+def _upgrade_line(line: str, upgraded: set) -> bool:
+    """execute's own line for a change the upgrade pass reports in its words."""
+    parts = line.split()
+    return len(parts) > 1 and tuple(parts[1].split("/", 1)) in upgraded
 
 
 def run_once() -> dict:

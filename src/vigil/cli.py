@@ -71,6 +71,8 @@ def cmd_init(args) -> int:
 
 def cmd_apply(args) -> int:
     _retired_settings()
+    if getattr(args, "all", False):
+        return cmd_apply_all(args)
     project = _project(args)
     # only a person at a terminal, without --yes, is asked and loads what needs their word; an apply without a terminal
     # or with --yes holds it as the tick does, and asks for nothing it cannot ask (the security review of 2026-11-16,
@@ -130,17 +132,134 @@ def cmd_apply(args) -> int:
     return 0
 
 
-def _print_plan(plan, verbose: bool) -> None:
+def cmd_apply_all(args) -> int:
+    """`vigil apply --all`: every folder with a job installed on this Mac, each planned as `vigil apply` there would
+    plan it, one combined plan grouped by folder and one question. A folder that refuses (a conflict, a held job, a job
+    file that is gone or does not load, new code off a terminal without --yes) is named and skipped; the others apply,
+    and the exit code is 1 when any refused. vigil's own jobs come with every folder's plan: they show and apply once."""
+    if args.file or args.force:
+        print("vigil: --all takes neither --file nor --force: apply such a folder on its own", file=sys.stderr)
+        return 2
+    from vigil.jobfile import JOB_FILE
+
+    tty, yes = config.person_at_terminal(), getattr(args, "yes", False)
+    launchd.FROM_CHECKOUT = launchd.FROM_CHECKOUT or getattr(args, "from_checkout", False)
+    tree = launchd.checkout_of(launchd.package_root())
+    if tree and not launchd.FROM_CHECKOUT:
+        print(f"vigil: nothing applied; this vigil runs from the git working tree {tree}, and every launcher it writes "
+              "would import that code at each fire: apply with the installed vigil, or pass --from-checkout to mean it",
+              file=sys.stderr)
+        return 1
+    roots = sorted({s["root"] for s in state.installed_specs() if s.get("root") and not s.get("builtin")})
+    if not roots:
+        print("no folder has a job installed on this Mac")
+        return 0
+    if note := launchd.source_note(launchd.package_root()):
+        print(f"launchers: each {note}")
+
+    def own(c) -> bool:
+        return c.detail.startswith("builtin")
+
+    refused: list[tuple[str, str]] = []
+    todo: list[tuple[str, applymod.Plan]] = []
+    own_changes: dict[tuple[str, str], object] = {}
+    asked = 0
+    for root in roots:
+        where = config.short(root)
+        try:
+            project = load(Path(root) / JOB_FILE)
+        except (JobFileError, ConfigError, OSError) as e:
+            print(f"\n{where}: refused: {str(e)[:300]}")
+            refused.append((where, "its job file is gone or does not load"))
+            continue
+        plan = applymod.plan(project, by_hand=tty and not yes)
+        for c in plan.changes:
+            if own(c):
+                own_changes.setdefault((c.project, c.job), c)
+        mine = applymod.Plan([c for c in plan.changes if not own(c)])
+        if mine.conflicts:
+            print(f"\n{where}: refused")
+            _print_plan(mine, verbose=True, grouped=True)
+            refused.append((where, "held for the person's `vigil apply` on a terminal, without --yes"
+                            if any(c.held for c in mine.conflicts) else "a conflict: resolve it there, or pass --force there"))
+            continue
+        if all(c.action == "unchanged" for c in mine.changes):
+            print(f"\n{where}: unchanged")
+            todo.append((where, mine))  # an unchanged job still gets its launcher and full shas recorded, as apply does
+            continue
+        new_code = [c for c in mine.changes if c.runs_new_code]
+        if new_code and not yes and not tty:
+            print(f"\n{where}: refused")
+            _print_plan(mine, verbose=False, grouped=True)
+            n = len(new_code)
+            refused.append((where, f"{n} job{'s' if n != 1 else ''} would run new code and no terminal is here to ask: "
+                                   "on the person's yes, `vigil apply --all --yes`"))
+            continue
+        asked += len(new_code)
+        print(f"\n{where}:")
+        _print_plan(mine, verbose=False, grouped=True)
+        todo.append((where, mine))
+    ours = applymod.Plan(list(own_changes.values()))
+    if ours.conflicts:
+        print(f"\n{OWN_JOBS_WORDS}: refused")
+        _print_plan(ours, verbose=True, grouped=True)
+        refused.append((OWN_JOBS_WORDS, "a builtin job's spec is unreadable: `vigil board connect`, `vigil fleet "
+                                        "connect` or `vigil sync on` rewrites it"))
+    elif any(c.action != "unchanged" for c in ours.changes):
+        print(f"\n{OWN_JOBS_WORDS}:")
+        _print_plan(ours, verbose=False, grouped=True)
+        todo.append((OWN_JOBS_WORDS, ours))
+    else:
+        todo.append((OWN_JOBS_WORDS, ours))  # unchanged, not shown: apply rewrites a launcher an older vigil wrote
+    sys.stdout.flush()
+    changing = [w for w, p in todo if any(c.action != "unchanged" for c in p.changes)]
+    if changing and tty and not yes:
+        n = len(changing)
+        also = f" ({asked} job{'s' if asked != 1 else ''} would run new code)" if asked else ""
+        try:
+            answer = input(f"\napply all {n} folder{'s' if n != 1 else ''}{also}? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("vigil: nothing applied", file=sys.stderr)
+            return 1
+    loaded = 0
+    for _where, plan in todo:
+        for line in applymod.execute(plan):
+            if line.startswith("launcher"):
+                print(line)
+            else:
+                loaded += 1
+    if loaded:
+        n = len(changing)
+        print(f"applied: {loaded} change{'s' if loaded != 1 else ''} loaded in {n} folder{'s' if n != 1 else ''}")
+    else:
+        print("nothing to load" + ("; the folders named below were not applied" if refused else ""))
+    tightened = applymod.tighten_plists()
+    if tightened:
+        print(f"made {tightened} installed plist(s) private (0600); vigil before 0.4.0 wrote them readable by everyone")
+    for where, why in refused:
+        print(f"vigil: {where} not applied: {why}", file=sys.stderr)
+    return 1 if refused else 0
+
+
+OWN_JOBS_WORDS = "vigil's own jobs"
+
+
+def _print_plan(plan, verbose: bool, grouped: bool = False) -> None:
     if not plan.changes:
-        print("no jobs")
+        if not grouped:
+            print("no jobs")
+    elif grouped:
+        pass
     elif note := launchd.source_note(launchd.package_root()):
         print(f"launchers: each {note}")
     for c in plan.changes:
         if c.action == "unchanged" and c.detail == "builtin":
             continue  # vigil's own feeds are checked on every apply; they get a row only when something is to do
-        print(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
+        print(("  " if grouped else "") + f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
         if verbose and c.plist_diff:
-            print("  " + c.plist_diff.replace("\n", "\n  ").rstrip())
+            print(("  " if grouped else "") + "  " + c.plist_diff.replace("\n", "\n  ").rstrip())
 
 
 STATE_LEGEND = {
@@ -222,6 +341,12 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
             print(f"launcher: {j['project']}/{j['job']}: {j['launcher']}")
+    from vigil import board
+
+    split = board.failures(data["jobs"], data.get("sync"))
+    folders = board.apply_folders(split)
+    if len(folders) > 1:  # one command for them all, not a path each (the drift lines above name the folders)
+        print(f"approval: {board.all_folders_words(len(folders))}")
     sync = data.get("sync") or {}
     if sync.get("on") and not args.project and not args.owner:
         from vigil.sync import attention
@@ -230,6 +355,8 @@ def cmd_status(args) -> int:
         print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
                               else "every consented folder's job file is applied as committed (vigil sync lists them)"))
     if args.verbose:
+        for line in statusmod.quiet_lines(data["jobs"]):  # an older vigil's records: the jobs run as they are
+            print(line)
         for j in data["jobs"]:
             print(f"\n{j['project']}/{j['job']}: {j['why'] or '-'}")
             if j.get("file"):
@@ -683,6 +810,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--from-checkout", action="store_true",
                    help="this vigil runs from a git working tree: write launchers that import it anyway (a developer's try)")
     p.add_argument("--yes", action="store_true", help="the person said yes (on a terminal, or to the session in its own words): load jobs that would run new code without asking; never protected data, an unattended mode or Claude files that run commands")
+    p.add_argument("--all", action="store_true", help="every folder with a job installed on this Mac, from any folder: one combined plan, one question; a folder that refuses is named and skipped")
     p.set_defaults(fn=cmd_apply)
     p = with_file(sub.add_parser("diff", help="show what apply would change"))
     p.add_argument("--force", action="store_true", help=argparse.SUPPRESS)

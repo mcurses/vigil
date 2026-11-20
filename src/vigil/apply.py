@@ -8,7 +8,7 @@ import stat
 import sys
 from dataclasses import dataclass, field
 
-from vigil import config, launchd, state
+from vigil import __version__, config, launchd, state
 from vigil.jobfile import Project, host_matches, this_host
 
 
@@ -43,7 +43,8 @@ def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
     out = {k: v for k, v in spec.items()
-           if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by", "programs_from_commit")}
+           if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by", "programs_from_commit",
+                         "vigil_version")}
     out["protected"] = bool(out.get("protected"))  # a spec from before 0.6.6 has no key: not a change
     if not out.get("shell"):
         out.pop("shell", None)  # retired in 0.7.4; an installed spec still says false, which is no change
@@ -86,8 +87,11 @@ def changed_fields(old_spec: dict | None, spec: dict) -> str:
     field by field, so no change hides behind a cut or an identical summary."""
     old = _comparable(old_spec) or {}
     spec = _as_recorded(old, spec)
-    parts = []
+    parts, programs = [], []
     for k in changed_keys(old_spec, spec):
+        if k == "programs":
+            programs = program_changes(old.get("programs"), spec.get("programs"), spec.get("root"))
+            continue
         if k != "agent":
             parts.append(f"{k}: {describe(old, k)} -> {describe(spec, k)}")
             continue
@@ -98,7 +102,30 @@ def changed_fields(old_spec: dict | None, spec: dict) -> str:
             parts.append(f"agent {sub}: {_agent_field(oa, sub)} -> {_agent_field(na, sub)}")
         if (oa.get("brief") == na.get("brief") and oa.get("brief") and oa.get("brief_sha") != na.get("brief_sha")):
             parts.append(f"agent brief: {_agent_field(oa, 'brief')} -> {_agent_field(na, 'brief')}")
-    return "; ".join(parts)
+    return "; ".join(([f"changed {'; '.join(parts)}"] if parts else []) + programs)
+
+
+def program_changes(old: dict | None, new: dict | None, root: str | None) -> list[str]:
+    """The recorded programs a change touches, one part each, a path inside the folder relative to it and each sha cut
+    to 8: "program changed: bin/feed.py (sha e3fa9c5a → cd35bdc6)"."""
+    old, new = old or {}, new or {}
+    top = os.path.realpath(root) if root else None
+
+    def name(f: str) -> str:
+        return os.path.relpath(f, top) if top and (f + os.sep).startswith(top.rstrip(os.sep) + os.sep) else f
+
+    out = []
+    for f in sorted(set(old) | set(new)):
+        a, b = old.get(f), new.get(f)
+        if a == b:
+            continue
+        if a is None:
+            out.append(f"program recorded: {name(f)} (sha {(b or '-')[:8]})")
+        elif b is None:
+            out.append(f"program no longer recorded: {name(f)}")
+        else:
+            out.append(f"program changed: {name(f)} (sha {a[:8]} → {b[:8]})")
+    return out
 
 
 def _agent_field(a: dict, sub: str) -> str:
@@ -291,7 +318,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         return Change("conflict", job.project, job.name, job.label,
                       f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it")
     changed = changed_fields(old_spec, spec) if old_spec else ""
-    also = f"; changed {changed}" if changed else ""
+    also = f"; {changed}" if changed else ""
     runs_new = old_spec is None or bool(_WHAT_RUNS & set(changed_keys(_resolved(old_spec), spec)))
     if existing is None:
         c = Change("add", job.project, job.name, job.label, spec_summary(spec))
@@ -305,7 +332,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     elif job.label not in loaded:
         c = Change("update", job.project, job.name, job.label, "installed but not loaded; will load" + also)
     elif changed:
-        c = Change("settings", job.project, job.name, job.label, "changed " + changed)
+        c = Change("settings", job.project, job.name, job.label, changed)
     else:
         c = Change("unchanged", job.project, job.name, job.label)
     c.spec, c.new_plist = spec, new
@@ -391,7 +418,7 @@ def install(spec: dict, plist: bytes | None = None) -> None:
         f.write(plist.decode())
     os.replace(tmp, path)
     state.write_spec(dict(spec, installed_sha=launchd.sha(plist), launcher_sha=_launcher_sha(spec),
-                          applied_at=state.iso(state.now())))
+                          applied_at=state.iso(state.now()), vigil_version=__version__))
     launchd.load(spec["label"], path)
 
 
@@ -423,7 +450,7 @@ def execute(p: Plan) -> list[str]:
             launchd.write_launcher(c.spec)
             old = state.read_spec(c.project, c.job) or {}
             spec = dict(c.spec, installed_sha=old.get("installed_sha"), launcher_sha=_launcher_sha(c.spec),
-                        applied_at=old.get("applied_at") or state.iso(state.now()))
+                        applied_at=old.get("applied_at") or state.iso(state.now()), vigil_version=__version__)
             state.write_spec(spec)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
         elif c.action == "unchanged":
@@ -435,12 +462,16 @@ def execute(p: Plan) -> list[str]:
             differed = launcher.exists() and launcher.read_text() != text
             # unchanged but for a sha an older vigil cut to 12 characters: the full one is stored now (finding 5)
             full = {k: c.spec[k] for k in ("agent", "programs") if k in c.spec and old.get(k) != c.spec[k]}
+            # and a key the wrapper reads that an older vigil's spec lacks (its runs are refused without it)
+            from vigil.runner import SPEC_KEYS
+
+            full.update({k: c.spec[k] for k in SPEC_KEYS if k not in old and k in c.spec})
             if full:
-                old = dict(old, **full)
+                old = dict(old, **full, vigil_version=__version__)
                 state.write_spec(old)
             if differed or not launcher.exists() or old.get("launcher_sha") != _launcher_sha(c.spec):
                 launchd.write_launcher(c.spec)
-                state.write_spec(dict(old, launcher_sha=_launcher_sha(c.spec)))
+                state.write_spec(dict(old, launcher_sha=_launcher_sha(c.spec), vigil_version=__version__))
                 if differed:
                     done.append(f"{'launcher':9} {c.project}/{c.job}  rewritten: it differed from what vigil writes")
         elif c.action == "remove":
@@ -451,6 +482,63 @@ def execute(p: Plan) -> list[str]:
             state.remove_spec(c.project, c.job)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
     return done
+
+
+def version_newer(recorded, running: str = __version__) -> bool:
+    """Whether a record names a vigil newer than the running one; a record without one is older, and one that does
+    not read as a version counts as newer (it is never rewritten without a person)."""
+    if not recorded:
+        return False
+    try:
+        return tuple(int(x) for x in str(recorded).split(".")) > tuple(int(x) for x in running.split("."))
+    except ValueError:
+        return True
+
+
+def upgrade_only(old: dict, c: Change) -> list[tuple[str, str, str | None]] | None:
+    """What a `settings` or `unchanged` change re-records when only an older vigil's record differs from what today's
+    vigil writes, and nothing about what runs: [("launcher", ...), ("spec", ...), ("program", bare name, path),
+    ("tool", name, path)]; [] when it writes nothing; None when something a run uses changes (the command, schedule,
+    profile, permission mode, brief, env, a program's sha): that is the tick's ordinary apply, or drift.
+
+    Allowed to differ: a bare program name an older vigil recorded against the path it resolves to, a tool path it did
+    not record, a sha cut to 12 characters, a key it did not write, and the launcher."""
+    if c.action not in ("settings", "unchanged") or not c.spec:
+        return None
+    new = c.spec
+    what: list[tuple[str, str, str | None]] = []
+    if c.action == "settings":
+        if set(changed_keys(_resolved(old), new)) - {"tools"}:
+            return None
+        if set(changed_keys(old, new)) - {"run", "precheck", "tools"}:
+            return None
+        for k in ("run", "precheck"):
+            o, n = old.get(k) or [], new.get(k) or []
+            if o[1:] != n[1:]:
+                return None
+            if o and n and o[0] != n[0]:
+                if "/" in o[0]:
+                    return None  # a path that moved is not a bare name being recorded
+                what.append(("program", o[0], n[0]))
+        olds, news = old.get("tools") or {}, new.get("tools") or {}
+        for name in sorted(set(olds) | set(news)):
+            if olds.get(name) == news.get(name):
+                continue
+            if olds.get(name) is not None:
+                return None  # a recorded tool that now resolves elsewhere: not an upgrade
+            what.append(("tool", name, news.get(name)))
+        what.append(("spec", "", None))
+    from vigil.runner import SPEC_KEYS
+
+    if c.action == "unchanged":
+        if any(k in new and old.get(k) != new[k] for k in ("agent", "programs")) or any(
+                k not in old and k in new for k in SPEC_KEYS):
+            what.append(("spec", "", None))
+    launcher = launchd.launcher_path(c.project, c.job)
+    if (not launcher.exists() or launcher.read_text() != launchd.launcher_script(new)
+            or old.get("launcher_sha") != _launcher_sha(new)):
+        what.append(("launcher", "", None))
+    return what
 
 
 def spec_summary(spec: dict) -> str:

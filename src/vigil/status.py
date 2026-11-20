@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import re
 from pathlib import Path
 
 from vigil import launchd, state
@@ -145,8 +146,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
                      "was the gate" if (rc := spec.get("programs_from_commit")) and not rc.get("shown") else None),
         # an unattended job's files drifted since apply: what its next run does, and the approve command; next_refused
         # says, as a field, that the next run is refused until the person's `vigil apply`
-        **dict(zip(("drift", "next_refused"), _drift_and_refused(spec))),
-        **_launcher(spec),  # a launcher an older vigil wrote, and where it imports vigil from when not an installed one
+        **_notes(spec),  # drift and launcher notes: shown when a run stops or changes, quiet when only an upgrade records
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
@@ -174,7 +174,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
-    "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "launcher", "launcher_source", "unhashed",
+    "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "quiet", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
@@ -227,10 +227,25 @@ def _launcher(spec: dict) -> dict:
     if text != today:
         where = "any folder" if spec.get("builtin") else spec.get("root") or "its folder"
         recorded = spec.get("launcher_sha")
-        out["launcher"] = (f"launcher edited by hand since vigil wrote it: `vigil apply --force` in {where} rewrites it"
-                           if recorded and launchd.sha(text.encode()) != recorded
-                           else f"launcher from an older vigil: run `vigil apply` in {where}")
+        if recorded and launchd.sha(text.encode()) != recorded:
+            # not an upgrade: something other than vigil wrote what every fire runs; shown
+            out["launcher"] = f"launcher edited by hand since vigil wrote it: `vigil apply --force` in {where} rewrites it"
+        else:
+            out["older_launcher"] = f"launcher from an older vigil: run `vigil apply` in {where}"
     return out
+
+
+def _notes(spec: dict) -> dict:
+    """The row's drift, next_refused, launcher and quiet fields (`_drift_and_refused`, `_launcher`): a launcher an
+    older vigil wrote runs as before (it is quiet unless it names a date)."""
+    drift, refused, quiet = _drift_and_refused(spec)
+    lau = _launcher(spec)
+    older = lau.pop("older_launcher", None)
+    if older and dated(older):
+        lau["launcher"] = older
+    elif older:
+        quiet.append({"what": "launcher from an older vigil", "text": older, "fix": "apply"})
+    return {"drift": drift, "next_refused": refused, "quiet": quiet or None, **lau}
 
 
 def _brief_changed(spec: dict) -> bool | None:
@@ -245,23 +260,67 @@ def _drift(spec: dict) -> str | None:
     return _drift_and_refused(spec)[0]
 
 
-def _drift_and_refused(spec: dict) -> tuple[str | None, bool]:
-    """(the drift sentence, whether the next run is refused until the person's `vigil apply`): a moved folder, or an
-    agent job's drift the apply gate refuses. A changed program is not counted: a commit clears it."""
+# a note that names a date ("before 1 Dec", "from 2026-12-01") is a deadline: something stops on that day, so it is
+# never quiet, whatever its kind
+_DATED = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*)\b")
+
+
+def dated(text: str | None) -> bool:
+    return bool(text and _DATED.search(text))
+
+
+def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
+    """(the drift sentence that stops or changes a run, whether the next run is refused until the person's `vigil
+    apply`, the quiet notes). Every note vigil makes about a job's record falls in one of two kinds:
+
+    shown: what stops or refuses a run, or changes what it does, and every note that names a date. A spec without a
+    key the wrapper reads (an older vigil's: the run refuses), a moved folder (refused), a changed program (refused
+    until it is recorded; counted for the person only where the tick does not pick the folder, since a commit clears
+    it there), an agent job's drift (refused, or going ahead without what changed).
+
+    quiet (`vigil status -v`, one line per folder): an older vigil's record that changes nothing a run does. A bare
+    program name looked up at each run, a command whose path apply did not record, an agent folder an older vigil
+    recorded (not compared, its runs go on), the granted interpreter without a recorded hash (checked by name). Each
+    as {"what", "text", "fix"}: fix is "apply" (in the folder), or "python" (`vigil python install`, once)."""
     from vigil.agent import drift_note
-    from vigil.jobfile import changed_programs, moved_folders, unresolved_programs
-
     from vigil.interp import unrecorded_granted
+    from vigil.jobfile import changed_programs, moved_folders, unresolved_programs
+    from vigil.runner import SPEC_KEYS
 
+    quiet: list[dict] = []
+    shown: list[tuple[str, bool]] = []
+    missing = [k for k in SPEC_KEYS if k not in spec]
+    if missing:
+        where = "any folder" if spec.get("builtin") else spec.get("root") or "its folder"
+        shown.append((f"spec from an older vigil (no {', '.join(missing)}): runs are refused; `vigil apply` in {where} "
+                      "records it", True))
     moved = moved_folders(spec)
     if moved:
-        return moved, True
-    text = (unrecorded_granted() if spec.get("protected") else None) or changed_programs(spec)
-    if text:
-        return text, False
+        shown.append((moved, True))
+    changed = changed_programs(spec)
+    if changed:
+        from vigil.sync import picks
+
+        shown.append((changed, not (spec.get("root") and picks(spec["root"]))))
+    if spec.get("protected"):
+        text = unrecorded_granted()
+        if text:
+            quiet.append({"what": "vigil's granted interpreter without a recorded hash", "text": text, "fix": "python"})
     out: dict = {}
-    text = (drift_note(spec, out) if spec.get("kind") == "agent" else None) or unresolved_programs(spec)
-    return text, bool(out.get("refused"))
+    text = drift_note(spec, out) if spec.get("kind") == "agent" else None
+    if text and out.get("older"):
+        quiet.append({"what": "Claude files recorded by an older vigil", "text": text, "fix": "apply"})
+    elif text:
+        shown.append((text, bool(out.get("refused"))))
+    text = unresolved_programs(spec)
+    if text:
+        quiet.append({"what": "bare program name looked up at each run", "text": text, "fix": "apply"})
+    for q in [q for q in quiet if dated(q["text"])]:
+        quiet.remove(q)
+        shown.append((q["text"], False))
+    if not shown:
+        return None, False, quiet
+    return "; ".join(t for t, _ in shown), any(r for _, r in shown), quiet
 
 
 def _session_words(agent_state: str | None) -> str | None:
@@ -278,3 +337,30 @@ def _session_words(agent_state: str | None) -> str | None:
     if st == "stopped":
         return "stopped"
     return agent_state
+
+
+def quiet_lines(jobs: list[dict]) -> list[str]:
+    """`vigil status -v`: the quiet notes, one line per folder ("~/x: launcher from an older vigil (2 jobs), bare
+    program name looked up at each run (1 job): `vigil apply --all` records them"), and the machine-wide one once."""
+    from vigil import config
+    from vigil.sync import picks
+
+    folders: dict[str, dict[str, int]] = {}
+    machine: list[str] = []
+    for j in jobs:
+        for q in j.get("quiet") or []:
+            if q["fix"] == "python":
+                if q["what"] not in machine:
+                    machine.append(q["what"])
+                continue
+            where = "vigil's own jobs" if j.get("root") and not j.get("file") else j.get("root") or "?"
+            kinds = folders.setdefault(where, {})
+            kinds[q["what"]] = kinds.get(q["what"], 0) + 1
+    out = []
+    for where in sorted(folders):
+        kinds = ", ".join(f"{w} ({n} job{'s' if n != 1 else ''})" for w, n in folders[where].items())
+        fix = ("the tick records them" if where != "vigil's own jobs" and picks(where)
+               else "`vigil apply --all` records them")
+        out.append(f"quiet: {config.short(where)}: {kinds}; the jobs run as they are; {fix}")
+    out += [f"quiet: this Mac: {w}; the runs go on; `vigil python install` records it" for w in machine]
+    return out

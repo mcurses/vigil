@@ -380,6 +380,7 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
         for f in (sync.get("report") or {}).get("folders") or []:
             if f.get("state") in ("held", "conflict"):
                 out["clear"].append({"project": "sync", "job": f.get("root"), "state": f["state"]})
+    out["roots"] = sorted({j["root"] for j in jobs if j.get("root")})  # the folders `vigil apply --all` reaches
     return out
 
 
@@ -407,6 +408,13 @@ def headline(split: dict[str, list[dict]]) -> tuple[str, list[str]]:
         act = _action(j)
         return f"{name}: {act}" if act == "keepalive down" else f"{name} needs {act}"
 
+    folders = apply_folders(split)
+    if len(folders) > 1:  # one command clears them all: the words name it, not each folder (the per-job detail does)
+        many = all_folders_words(len(folders))
+        rest = [j for j in clear if _apply_key(j) not in folders]
+        what = [many] + [part(j) for j in rest] + [f"{j['project']}/{j['job']} failed last run" for j in yours]
+        status = many if not rest else f"{len(clear)} need{'s' if len(clear) == 1 else ''} you"
+        return status, what
     what = [part(j) for j in clear]
     what += [f"{j['project']}/{j['job']} failed last run" for j in yours]
     if clear:
@@ -421,6 +429,32 @@ def headline(split: dict[str, list[dict]]) -> tuple[str, list[str]]:
     else:
         status = ""
     return status, what
+
+
+def all_folders_words(n: int) -> str:
+    return f"{n} folders need your approval: run `vigil apply --all`"
+
+
+OWN_JOBS = "vigil's own jobs"  # the builtin jobs (the feeds, the tick): an apply in any folder records them
+
+
+def _apply_key(j: dict) -> str | None:
+    """The folder whose `vigil apply` clears an item of failures()["clear"]; None when something else clears it."""
+    if _action(j) != "your vigil apply":
+        return None
+    if j["project"] == "sync":
+        return j["job"]  # a folder the tick holds
+    if j.get("root") and not j.get("file"):
+        return OWN_JOBS
+    return j.get("root")
+
+
+def apply_folders(split: dict[str, list[dict]]) -> list[str]:
+    """The distinct folders whose `vigil apply` the person's cleared items wait for: those `vigil apply --all` reaches
+    (a folder with an installed job, from the jobs' own roots; a folder the tick holds without one stays named)."""
+    roots = set(split.get("roots") or ()) | {j.get("root") for j in split["clear"] if j["project"] != "sync"}
+    keys = {_apply_key(j) for j in split["clear"]}
+    return sorted(k for k in keys if k and (k == OWN_JOBS or k in roots))
 
 
 def _trouble(j: dict) -> str | None:

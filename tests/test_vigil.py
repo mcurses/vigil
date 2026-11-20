@@ -619,6 +619,167 @@ class ApplyTests(unittest.TestCase):
         self.assertIn("schedule: every 1m -> every 2m", d)
         self.assertIn("<integer>120</integer>", plan.changes[0].plist_diff)
 
+    def test_a_changed_program_reads_as_its_path_and_short_shas(self):
+        """The plan names a changed program by its path in the folder and 8 characters of each sha, never a dict."""
+        (self.proj / "bin").mkdir()
+        script = self.proj / "bin" / "feed.sh"
+        script.write_text("echo one\n")
+        body = self.JOB.format(every="1h").replace('run = ["/bin/echo", "tick"]', 'run = ["/bin/sh", "bin/feed.sh"]')
+        applymod.execute(applymod.plan(self.jobs(body)))
+        before = hashlib.sha256(b"echo one\n").hexdigest()
+        script.write_text("echo two\n")
+        after = hashlib.sha256(b"echo two\n").hexdigest()
+        (change,) = applymod.plan(load(self.proj / "vigil" / "jobs.toml")).changes
+        self.assertIn(f"program changed: bin/feed.sh (sha {before[:8]} → {after[:8]})", change.detail)
+        self.assertNotIn("{", change.detail)
+        self.assertNotIn("changed program", change.detail)
+
+    def _other_folder(self, name: str, project: str, every: str = "1h") -> Path:
+        folder = self.tmp / name
+        (folder / "vigil").mkdir(parents=True)
+        (folder / "vigil" / "jobs.toml").write_text(textwrap.dedent(self.JOB.format(every=every)).replace(
+            'project = "demo"', f'project = "{project}"'))
+        return folder
+
+    def _apply_all(self, *flags, tty=False, answer="y"):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        out, err, asked = io.StringIO(), io.StringIO(), []
+
+        def ask(prompt=""):
+            asked.append(prompt)
+            return answer
+
+        here = os.getcwd()
+        os.chdir(self.tmp)  # from any folder: no job file here
+        try:
+            with mock.patch("sys.stdin.isatty", return_value=tty), mock.patch("builtins.input", ask), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["apply", "--all", *flags])
+        finally:
+            os.chdir(here)
+        return code, out.getvalue(), err.getvalue(), asked
+
+    def test_apply_all_plans_every_folder_and_asks_once(self):
+        """`vigil apply --all`, from any folder: every folder with an installed job, one combined plan grouped by
+        folder, one question; a folder with nothing to do is one line."""
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        ann = self._other_folder("ann", "ann")
+        bob = self._other_folder("bob", "bob")
+        applymod.execute(applymod.plan(load(ann / "vigil" / "jobs.toml")))
+        applymod.execute(applymod.plan(load(bob / "vigil" / "jobs.toml")))
+        self.jobs(self.JOB.format(every="2h"))  # two folders change, one does not
+        (ann / "vigil" / "jobs.toml").write_text((ann / "vigil" / "jobs.toml").read_text().replace("1h", "3h"))
+        code, out, err, asked = self._apply_all(tty=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(asked, ["\napply all 2 folders (2 jobs would run new code)? [y/N] "])  # one question
+        self.assertIn(f"{_config.short(str(bob.resolve()))}: unchanged", out)
+        self.assertIn(f"{_config.short(str(ann.resolve()))}:\n  update", out)
+        self.assertIn(f"{_config.short(str(self.proj.resolve()))}:\n  update", out)
+        self.assertEqual(state.read_spec("demo", "tick")["schedule"]["every_s"], 7200)
+        self.assertEqual(state.read_spec("ann", "tick")["schedule"]["every_s"], 10800)
+        # a no on the one question applies nothing
+        self.jobs(self.JOB.format(every="4h"))
+        code, _out, _err, asked = self._apply_all(tty=True, answer="n")
+        self.assertEqual((code, len(asked)), (1, 1))
+        self.assertEqual(state.read_spec("demo", "tick")["schedule"]["every_s"], 7200)
+
+    def test_apply_all_skips_a_folder_that_refuses_and_exits_1(self):
+        """A folder that refuses (here a gone job file, and new code with no terminal to ask) is named and skipped;
+        the others apply; the exit code says one refused."""
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        ann = self._other_folder("ann", "ann")
+        bob = self._other_folder("bob", "bob")
+        applymod.execute(applymod.plan(load(ann / "vigil" / "jobs.toml")))
+        applymod.execute(applymod.plan(load(bob / "vigil" / "jobs.toml")))
+        launcher = launchd.launcher_path("demo", "tick")  # unchanged, its launcher an older vigil's: rewritten
+        older = launcher.read_text().replace(" -I -S\n", " -I\n", 1)
+        launcher.write_text(older)
+        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=launchd.sha(older.encode())))
+        (bob / "vigil" / "jobs.toml").unlink()  # gone: refused
+        (ann / "vigil" / "jobs.toml").write_text((ann / "vigil" / "jobs.toml").read_text().replace(
+            '"/bin/echo", "tick"', '"/bin/echo", "other"'))  # new code, no terminal, no --yes: refused
+        code, out, err, asked = self._apply_all(tty=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(asked, [])
+        self.assertIn(f"{_config.short(str(bob.resolve()))} not applied: its job file is gone", err)
+        self.assertIn(f"{_config.short(str(ann.resolve()))} not applied: 1 job would run new code", err)
+        self.assertNotEqual(launcher.read_text(), older)  # the others applied
+        self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/echo", "tick"])
+        self.assertIsNotNone(state.read_spec("bob", "tick"))  # skipped, never removed
+        # with the person's yes the new code loads
+        code, _out, err, _asked = self._apply_all("--yes", tty=False)
+        self.assertEqual(code, 1)  # bob's file is still gone
+        self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/echo", "other"])
+
+    def test_apply_all_refuses_file_and_force(self):
+        code, _out, err, _asked = self._apply_all("--force")
+        self.assertEqual(code, 2)
+        self.assertIn("--all takes neither", err)
+
+    def test_an_older_vigils_launcher_is_quiet_and_a_refusing_spec_is_shown(self):
+        """Item 1 of 2026-11-20: a note that changes nothing a run does is shown only by `vigil status -v`, one line
+        per folder; a note whose run is refused is shown by default and counted on the board."""
+        import contextlib
+        import io
+
+        from vigil import board
+        from vigil.cli import main
+
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        launcher = launchd.launcher_path("demo", "tick")
+        older = launcher.read_text().replace(" -I -S\n", " -I\n", 1)
+        launcher.write_text(older)
+        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=launchd.sha(older.encode())))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertNotIn("older vigil", out.getvalue())
+        row = statusmod.collect()["jobs"][0]
+        self.assertEqual(board.failures([row])["clear"], [])
+        self.assertFalse([i for i in board.attention_items([row]) if "older" in i["detail"]])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertIn(f"quiet: {_config.short(str(self.proj.resolve()))}: launcher from an older vigil (1 job); "
+                      "the jobs run as they are; `vigil apply --all` records them", out.getvalue())
+        # a spec without a key the wrapper reads: its runs are refused, so it is shown and counted
+        spec = state.read_spec("demo", "tick")
+        del spec["precheck"]
+        state.write_spec(spec)
+        self.assertNotEqual(runner.run_job(spec, "manual"), 0)
+        row = statusmod.collect()["jobs"][0]
+        self.assertTrue(row["next_refused"])
+        self.assertIn("spec from an older vigil (no precheck): runs are refused", row["drift"])
+        self.assertEqual(board.failures([row])["clear"], [row])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertIn("drift: demo/tick: spec from an older vigil", out.getvalue())
+
+    def test_a_dated_note_is_never_quiet(self):
+        self.assertTrue(statusmod.dated("the old launcher stops working before 1 Dec"))
+        self.assertTrue(statusmod.dated("from 2026-12-01 the run is refused"))
+        self.assertFalse(statusmod.dated("launcher from an older vigil: run `vigil apply` in /x"))
+
+    def test_several_folders_waiting_for_apply_read_as_one_command(self):
+        """Where more than one folder waits for the person's `vigil apply`, the headline and status name the one
+        command, not each folder; the per-job detail still names the folder."""
+        from vigil import board
+
+        rows = [{"project": p, "job": "tick", "state": "ok", "root": f"/f/{p}", "file": f"/f/{p}/vigil/jobs.toml",
+                 "next_refused": True, "drift": f"spec from an older vigil (no precheck): runs are refused; `vigil apply`"
+                 f" in /f/{p} records it", "owner": None} for p in ("ann", "bob", "cid")]
+        status, what = board.headline(board.failures(rows))
+        self.assertEqual(status, "3 folders need your approval: run `vigil apply --all`")
+        self.assertEqual(what, [status])
+        self.assertIn("/f/ann", " ".join(i["detail"] for i in board.attention_items(rows)))
+        status, what = board.headline(board.failures(rows[:1]))
+        self.assertEqual(status, "1 needs your vigil apply")
+
     def test_settings_only_change_rewrites_spec(self):
         applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1m"))))
         p = self.jobs(self.JOB.format(every="1m").replace('why = "test"', 'why = "better reason"'))
@@ -793,8 +954,13 @@ class ApplyTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["status"])
-        self.assertIn(f"launcher: demo/tick: launcher from an older vigil: run `vigil apply` in {self.proj.resolve()}",
-                      out.getvalue())
+        self.assertNotIn("older vigil", out.getvalue())  # the job runs as it is: quiet by default
+        self.assertIsNone(statusmod.collect()["jobs"][0]["launcher"])
+        self.assertEqual(statusmod.collect()["jobs"][0]["quiet"][0]["what"], "launcher from an older vigil")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertIn("launcher from an older vigil (1 job)", out.getvalue())
         applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml")))
         self.assertIsNone(statusmod.collect()["jobs"][0]["launcher"])
         launcher.write_text(older)  # a hand edit: apply would refuse it without --force, and the note says so
@@ -1083,8 +1249,10 @@ class ApplyTests(unittest.TestCase):
         old = dict(spec, run=["sh", "-c", "echo"])  # what an older vigil recorded: it still runs, as before
         self.assertEqual(runner.run_job(old, "manual"), 0)
         self.assertEqual(state.read_heartbeat("demo", "tick")["last_result"], "ok")
-        from vigil.status import _drift
-        self.assertIn("bare program name sh, looked up at each run: re-record with `vigil apply` in", _drift(old))
+        from vigil.status import _drift, _drift_and_refused
+        self.assertIsNone(_drift(old))  # nothing about the run changes: a quiet note (`vigil status -v`), not drift
+        self.assertIn("bare program name sh, looked up at each run: re-record with `vigil apply` in",
+                      _drift_and_refused(old)[2][0]["text"])
         state.write_spec(old)
         (change,) = applymod.plan(project, by_hand=False).changes  # the tick records the path quietly
         self.assertEqual((change.action, change.runs_new_code), ("settings", False))
@@ -2129,8 +2297,9 @@ class BoardTests(unittest.TestCase):
             state.write_spec(spec)
             board.feed("ann/mac/vigil")
             self.assertTrue((other / "vinea.log").exists())
-            self.assertEqual(statusmod._drift(spec), "bare program name vinea, looked up at each run: re-record with "
-                                                     "`vigil apply` in any folder")
+            self.assertIsNone(statusmod._drift(spec))  # quiet: the run is the same
+            self.assertEqual(statusmod._drift_and_refused(spec)[2][0]["text"],
+                             "bare program name vinea, looked up at each run: re-record with `vigil apply` in any folder")
         finally:
             os.environ["VIGIL_VINEA"] = first
         # an agent job's claude: recorded, and preferred over any lookup
@@ -2142,8 +2311,9 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(agent.claude_bin({}), "/opt/y/claude")
             self.assertEqual(agent.start_argv({"agent": {"account": "default"}, "tools": {"claude": "/opt/x/claude"},
                                                "project": "demo", "job": "j"}, "p")[0], "/opt/x/claude")
-            self.assertEqual(statusmod._drift({"kind": "agent", "root": "/r", "agent": {}, "tools": {"claude": None}})
-                             .split(":")[0], "bare program name claude, looked up at each run")
+            partial = {"kind": "agent", "root": "/r", "agent": {}, "tools": {"claude": None}}
+            self.assertEqual(statusmod._drift_and_refused(partial)[2][0]["text"].split(":")[0],
+                             "bare program name claude, looked up at each run")
         finally:
             os.environ.pop("VIGIL_CLAUDE", None)
 
@@ -2396,7 +2566,7 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
             self.assertEqual(fleet.open_asks(older), (2, None))
         finally:
             os.environ["VIGIL_AXOS"] = self.env["VIGIL_AXOS"]
-        self.assertIn("axos", statusmod._drift(older) or "")
+        self.assertIn("axos", " ".join(q["text"] for q in statusmod._drift_and_refused(older)[2]))
 
     def test_board_items_name_folders_under_home_as_tilde(self):
         """The owner's verdict on the security critic's third run, 2026-11-17, finding 5: the folder paths in board
@@ -2618,6 +2788,122 @@ class SyncTests(unittest.TestCase):
         for changes, want in (([yes], "held"), ([yes, edited], "conflict")):
             with mock.patch.object(applymod, "plan", return_value=applymod.Plan(changes=changes)):
                 self.assertEqual(want, sync.run_once()["folders"][0]["state"])
+
+    def _older_launcher(self, **spec_fields):
+        """The job applied, then its launcher and spec made as an older vigil wrote them."""
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        launcher = launchd.launcher_path("demo", "tick")
+        older = launcher.read_text().replace(" -I -S\n", " -I\n", 1)
+        self.assertNotEqual(older, launcher.read_text())
+        launcher.write_text(older)
+        spec = {k: v for k, v in state.read_spec("demo", "tick").items() if k != "vigil_version"}
+        state.write_spec(dict(spec, launcher_sha=launchd.sha(older.encode()), applied_by="ann", **spec_fields))
+        (self.tmp / "calls.log").write_text("")
+        return launcher, older
+
+    def test_the_tick_re_records_an_older_vigils_launcher_and_says_so(self):
+        """Item 2 of 2026-11-20, conditions 5 and 6: in a consented folder, as committed, the tick rewrites a launcher
+        an older vigil wrote, loads nothing, keeps who applied it, and reports one line."""
+        from vigil import __version__, sync
+
+        launcher, older = self._older_launcher()
+        report = sync.run_once()
+        self.assertNotEqual(launcher.read_text(), older)
+        (entry,) = report["folders"]
+        self.assertEqual(entry["done"], [f"demo/tick: re-recorded after the upgrade to {__version__}: launcher"])
+        spec = state.read_spec("demo", "tick")
+        self.assertEqual((spec["vigil_version"], spec["applied_by"]), (__version__, "ann"))
+        calls = (self.tmp / "calls.log").read_text()
+        self.assertNotIn("bootstrap", calls)
+        self.assertNotIn("bootout", calls)
+        self.assertEqual(sync.run_once()["folders"][0]["done"], [])  # once: then nothing differs
+
+    def test_the_tick_records_a_bare_program_name_with_the_runs_path(self):
+        """Condition 3: a bare name an older vigil recorded is pinned to what the run's own PATH gives, and named."""
+        from vigil import __version__, sync
+
+        self._older_launcher(run=["echo", "tick"])
+        (entry,) = sync.run_once()["folders"]
+        path = shutil.which("echo", path=launchd.job_path())
+        self.assertEqual(state.read_spec("demo", "tick")["run"], [path, "tick"])
+        self.assertEqual(entry["done"], [f"demo/tick: re-recorded after the upgrade to {__version__}: launcher, spec, "
+                                         f"program path {path}"])
+
+    def test_the_tick_leaves_a_path_only_its_own_path_gives_to_apply(self):
+        """Condition 3: a tool the tick found on its own PATH (or an override), not on the run's, is not recorded."""
+        from vigil import apply as applymod, sync
+
+        self._older_launcher()
+        bindir = self.tmp / "bin"
+        bindir.mkdir()
+        tool = bindir / "anntool"
+        tool.write_text("#!/bin/sh\n")
+        tool.chmod(0o755)
+        old = state.read_spec("demo", "tick")
+        with mock.patch.dict(os.environ, {"PATH": f"{bindir}:{os.environ.get('PATH', '')}"}):
+            elsewhere = applymod.Change("settings", "demo", "tick", old["label"], "",
+                                        spec=dict(old, tools={"anntool": str(tool)}))
+            entry: dict = {}
+            plan, upgraded = sync._upgrades(applymod.Plan([elsewhere]), entry)
+        self.assertEqual((plan.changes, upgraded, entry["_upgraded"]), ([], set(), []))
+        on_its_path = applymod.Change("settings", "demo", "tick", old["label"], "",
+                                      spec=dict(old, tools={"sh": shutil.which("sh", path=launchd.job_path())}))
+        plan, upgraded = sync._upgrades(applymod.Plan([on_its_path]), entry)
+        self.assertEqual(upgraded, {("demo", "tick")})
+
+    def test_the_tick_never_rewrites_a_newer_vigils_record(self):
+        """Condition 4."""
+        from vigil import sync
+
+        launcher, older = self._older_launcher(vigil_version="99.0.0")
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(launcher.read_text(), older)
+        self.assertEqual(entry["done"], [])
+        self.assertEqual(state.read_spec("demo", "tick")["vigil_version"], "99.0.0")
+
+    def test_the_tick_does_not_re_record_in_a_folder_it_does_not_apply(self):
+        """Condition 1: a folder that is no trusted root, or not as committed, keeps the older launcher."""
+        from vigil import sync
+
+        launcher, older = self._older_launcher()
+        (self.proj / "vigil" / "jobs.toml").write_text(self.JOB + "# an edit\n")
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "uncommitted")
+        self.assertEqual(launcher.read_text(), older)
+        self.git("checkout", "--", "vigil/jobs.toml")
+        self.cfg.write_text("trusted_roots = []\n")
+        sync.run_once()
+        self.assertEqual(launcher.read_text(), older)
+
+    def test_a_changed_program_is_no_upgrade(self):
+        """Condition 2: a recorded program whose file changed is drift, never reported as an upgrade."""
+        from vigil import apply as applymod, sync
+
+        (self.proj / "feed.sh").write_text("echo one\n")
+        self.commit(self.JOB.replace('["/bin/echo", "tick"]', '["/bin/sh", "feed.sh"]'))
+        sync.run_once()
+        old = state.read_spec("demo", "tick")
+        (self.proj / "feed.sh").write_text("echo two\n")
+        new = dict(old, programs={k: hashlib.sha256(b"echo two\n").hexdigest() for k in old["programs"]})
+        self.assertIsNone(applymod.upgrade_only(old, applymod.Change("settings", "demo", "tick", old["label"], "",
+                                                                     spec=new)))
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "feed")
+        report = sync.run_once()
+        self.assertFalse([line for f in report["folders"] for line in f["done"] if "upgrade" in line])
+
+    def test_a_failed_launcher_write_leaves_the_old_launcher(self):
+        """Condition 5: the write is atomic; a failure leaves the older launcher whole and the folder reported."""
+        from vigil import sync
+
+        launcher, older = self._older_launcher()
+        with mock.patch.object(launchd.os, "replace", side_effect=OSError("disk full")):
+            (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "failed")
+        self.assertEqual(launcher.read_text(), older)
 
     def test_a_skip_worktree_edit_reads_as_uncommitted(self):
         """(F) Finding 5: committed means the bytes HEAD holds; an index flag cannot hide an edit."""
@@ -4190,10 +4476,10 @@ class AgentRunTests(unittest.TestCase):
         (self.repo / ".claude" / "settings.json").write_text('{"hooks": {}}')
         self.assertIsNone(agent.drift_verdict(spec))  # not compared: nothing refuses
         row = statusmod.job_status(spec, {}, state.now())
-        self.assertEqual(row["drift"], f"recorded by an older vigil: run `vigil apply` in {self.repo}")
+        self.assertIsNone(row["drift"])  # the runs go on as they are: quiet, `vigil status -v` names it
+        self.assertEqual(row["quiet"][0]["text"], f"recorded by an older vigil: run `vigil apply` in {self.repo}")
         w = fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())
-        item = next(i for i in w["jobs"][1]["items"] if "older vigil" in i["detail"])
-        self.assertEqual((item["label"], item["state"]), ("demo/daily", "warn"))
+        self.assertFalse([i for i in w["jobs"][1]["items"] if "older vigil" in i.get("detail", "")])
         self.assertEqual(runner.run_job(spec, "manual"), 0)
         self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
 

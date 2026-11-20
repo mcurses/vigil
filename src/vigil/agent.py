@@ -508,6 +508,8 @@ def drift_note(spec: dict, out: dict | None = None) -> str | None:
     if v and not v["drift"] and not v["refused"]:
         v = None  # nothing left once the fire records what the commit holds
     if not (v and v["refused"]) and spec.get("kind") == "agent" and any(r is None for _w, _f, r in session_folders(spec)):
+        if out is not None:
+            out["older"] = True  # an older vigil's recording, not compared: the runs go on as they are (status: quiet)
         return f"recorded by an older vigil: run `vigil apply` in {spec['root']}"
     if v and v["refused"]:
         if out is not None:

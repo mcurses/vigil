@@ -33,7 +33,8 @@ checkout, so a `git pull` changes no job until you reinstall; `vigil --version` 
 is not what runs. Install jobs with the installed `vigil` only: a launcher imports the vigil that wrote it, so
 `vigil apply` from a checkout refuses (a launcher from there would run the working tree's uncommitted code at every
 fire) unless you pass `--from-checkout`; the plan and `vigil status -v` name a launcher that imports anything but an
-installed vigil, and `vigil status` marks one an older vigil wrote ("run `vigil apply` in <folder>"). Reading
+installed vigil, and `vigil status -v` lists, one line per folder, launchers an older vigil wrote (see "Notes that
+stop a run, and notes that do not" below). Reading
 commands (`status`, `diff`, `--version`) are fine from the checkout, and the tests use a state folder of their own.
 
 The repo is also a Claude Code plugin: one line at session start saying that this Mac's background jobs go through
@@ -228,7 +229,8 @@ same as one table, folded, as the fallback view); and what the runs cost over se
 to any repo, so its id names the machine: `<owner>/<machine>/vigil`.
 
 The headline (the board's Summary) speaks only when something waits for you, in state `waiting` and with what to do in
-a few words: "1 needs your vigil apply" (a run refused with a command for you, a job whose next run is refused for a
+a few words: "1 needs your vigil apply" ("3 folders need your approval: run `vigil apply --all`" when more than
+one folder waits for your apply; the attention list still names each folder) (a run refused with a command for you, a job whose next run is refused for a
 change since apply or that launchd does not have, a folder the tick holds for your terminal), "1 keepalive down"
 (yours), "2 of yours failed last run" (your own jobs, owner `human:<your login name>` or none, whose last run failed
 or timed out; they retry on schedule); the line names each. Nothing waiting is state `ok`: a failure of a job a role
@@ -301,7 +303,7 @@ The tick gates all recorded files by the commit like the job file. A job recorde
 gets the others at the next apply. Any job's run refuses when one of them changed since apply: the run fails with the reason, shown in `vigil status`, on the jobs board and the fleet
 strip, together with what clears it (commit the change and wait for the tick, or `vigil apply` in the folder). The claude,
 vinea and axos commands vigil starts for a job are recorded at apply too, by their path, and not looked up at each run; a
-job recorded by an older vigil still looks them up and `vigil status` says to re-record it. A protected job runs one recorded file, so its `run` and `precheck` take one form: a file in the job's
+job recorded by an older vigil still looks them up and `vigil status -v` says to re-record it. A protected job runs one recorded file, so its `run` and `precheck` take one form: a file in the job's
 folder, or an interpreter (known by its real path's file name, in any case: `python3`, `Python`, `pypy3`, `sh`, …)
 followed by plain single-letter flags only (`-I`, `-u`) and then a file in the job's folder. Anything else would decide
 what runs where no sha is recorded (a flag with a value, `-c`, `-m`, `env`, `uv`, `nice`, `caffeinate`, `sh -c`) and is
@@ -311,6 +313,24 @@ byte for byte the one at HEAD; `vigil status` then says once "script recorded fr
 differs, or no repository, refuses the run (failed, with the command that records it); a recorded sha is never taken
 again this way, only by `vigil apply` or the tick's commit gate. Files the script imports, sources or reads are not covered: a protected job's script should be
 self-contained, or its helpers live where only you write.
+
+## Notes that stop a run, and notes that do not
+
+Every note vigil makes about an installed job falls in one of two kinds. Only the first is shown by `vigil status`,
+counted on the jobs board's headline and attention list and on the fleet strip; the second is listed by `vigil status -v`,
+one line per folder, and the job keeps running as it is.
+
+| Shown (a run stops, is refused, or changes) | Quiet (`-v` only: the job runs as it is) |
+|---|---|
+| a spec missing a key the wrapper reads (an older vigil's): runs are refused | a launcher an older vigil wrote |
+| a folder the job uses moved: runs are refused | a bare program name an older vigil recorded, looked up at each run |
+| a recorded program changed since apply: runs are refused until it is recorded (counted for you only where the tick does not apply the folder; there a commit clears it) | a tool path (claude, vinea, axos) an older vigil did not record |
+| an agent job's drift: the next run refused, or going ahead without what changed (local settings left out, `CLAUDE.local.md` changed) | an agent job's folder files recorded by an older vigil, not compared: its runs go on |
+| a launcher edited by hand (something other than vigil wrote what every fire runs) | vigil's granted interpreter without a recorded hash (`vigil python install`; checked by name meanwhile) |
+| any note that names a date ("before 1 Dec"): something stops that day | |
+
+`vigil apply --all` records the quiet kinds in every folder at once; in a folder the tick applies, the tick records them
+itself (see below).
 
 ## Applying by itself: the tick
 
@@ -352,6 +372,16 @@ conflict on first appearance for script jobs as for agent jobs, lifted once by a
 tick is the unattended path. A folder taken out of `trusted_roots` keeps the jobs the tick applied; the pass reports them as
 no longer consented until someone applies or removes them by hand.
 
+After an upgrade of vigil, the tick also re-records, without a person, what an older vigil wrote: a launcher, a spec
+(a sha cut to 12 characters, a key it did not write) and a bare program name or a tool path it did not record. Only in
+a folder that is itself in `trusted_roots` and passes the same gates as above, only when the command, schedule,
+profile, permission mode, brief and every recorded program's sha are as recorded (a changed file is drift and holds as
+before), only for a record an older vigil wrote (each spec now names the vigil that wrote it; a newer vigil's record
+is never rewritten), and a path only when the bare name resolves to one regular file with the PATH the job's run uses,
+never the tick's own (otherwise `vigil apply` records it). The launcher is written atomically, nothing is reloaded, a
+running job is not touched, and who applied the job stays as it was. The pass reports one line per job: "re-recorded
+after the upgrade to <version>: launcher, spec, program path /bin/bash".
+
 What moves: a commit or a pull into a consented folder is at most five minutes from running on this Mac, where it
 used to be one `vigil apply` away, and the plan is read in the tick's run log and on the board instead of on a
 terminal. Consent stays by folder, exactly as for unattended agent sessions.
@@ -371,6 +401,7 @@ it is never loaded on its own: a new folder is the person's word.
 | `vigil trust <folder> [--yes] [--print]` | the one consent command: reads the folder's job file, asks once with the jobs named, the modes in words ("may act as you without a prompt"), "reads your protected data (Full Disk Access)" for a job with `protected = true`, and the folder's Claude files that run commands ("runs 1 hook from the folder's Claude settings without a prompt", "starts 2 MCP servers"), and what the yes covers: any later commit to the folder can add or change a job that runs code as you within five minutes, without a question, and, while vigil's granted interpreter exists, such a job can read your protected data; applies the file now and then writes the folder into `trusted_roots` (an apply that fails outright consents nothing; a conflict is consented and reported until a person resolves it); the tick keeps it current. Also how a tool registers a job it ships: its own folder (no repository needed), the yes collected in the tool's own words (`--print` gives them), then `--yes`, which covers script jobs and attended modes only; an unattended agent mode, a job marked protected and Claude files that run commands are the person's yes on a terminal. `--yes` is trust in the caller, not consent: vigil cannot tell that the person said yes, only that the program calling it says so, so it covers only what a caller may be trusted with |
 | `vigil init [--print]` | writes an annotated `vigil/jobs.toml` to start from, or prints it |
 | `vigil diff` | what `apply` would change, with the plist diff. A line gets a WARNING when a relative `run` names a file that doesn't exist, or when an agent job's profile hasn't trusted the folder (run `claude` there once under it). |
+| `vigil apply --all [--yes]` | from any folder: every folder with a job installed on this Mac (the folders the installed specs name), each planned as `vigil apply` there would, printed as one plan grouped by folder (a folder with nothing to change is one line, "unchanged"; vigil's own jobs once, in a group of their own), and one question on a terminal, "apply all N folders?". The terminal rule and the held kinds hold per folder, as for `vigil apply`, and `--yes` behaves the same. A folder that refuses (a conflict, a held job, a job file that is gone or does not load, new code without a terminal or `--yes`) is named and skipped; the others apply, and the exit code is 1. |
 | `vigil apply [--force] [--yes]` | installs, updates and loads this project's agents, and removes agents whose job left the file. The plan is printed before anything is written or loaded, because a job with `run_at_load`, keepalive or a near one-off time fires as soon as launchd has it (its line says RUNS AT LOAD); on a terminal, an add or an update that changes what runs asks once (`--yes` skips the question; `vigil once` passes it, the entry was typed there). Without a terminal (a session's apply) nothing is asked and such a change is refused unless `--yes` says the person agreed elsewhere, and `vigil once` needs `--yes` too. A job turning protected, an agent turning unattended and Claude files that run commands load only on a terminal without `--yes` (see the tick); a `!` command in Claude Code is not a terminal, and the refusal says to run it in a terminal tab. "On a terminal" means a terminal on stdin and no Claude Code session among the process's ancestors (nor `CLAUDECODE` in its environment), so a session that asks `script` for a pseudo-terminal is still held; a process that leaves both behind passes: a reminder, not a wall. Each line says what will run: the command, and for agent jobs the profile, permission mode (tagged when it bypasses permissions or auto-approves them), and the `why` (it goes into the prompt). The brief is shown with the sha and length recorded at apply; an update shows a changed brief by its sha, and a run or `status -v` says "brief changed since apply" when the file differs from the recorded one (the session reads the file as it is; apply records the change). An update lists every field that changes, so a new command cannot ride unseen on a schedule change, and a schedule, `run_at_load` or `timeout` change asks like a new command, so a weekly job cannot become one every minute unseen. It refuses, unless you pass `--force`: a plist or a launcher that was edited by hand, or a plist that vigil didn't install; a job of the same project name installed from another folder (a second clone, or a borrowed name); a one-off whose time has passed, which would run right away. |
 | `vigil once "YYYY-MM-DD HH:MM" …` | adds a one-off job to the job file and applies it (see One-off jobs) |
 | `vigil status [--json] [--project P] [--owner O] [-v]` | every job installed on this machine, with a legend of the states shown (`held` is a job that was due but stayed back because the profile's usage was over its limit; it turns `late` when the interval passes, so a job held day after day shows up, while a precheck skip is `skipped`, nothing to do); `--owner` keeps the jobs whose owner contains the text (`human:ann`, `maintainer`), so "which jobs are mine, and where are they defined" is one command; `-v` adds why, the job file it comes from, why the last run failed or was skipped, session, profile, attach command and last log. TOOK is the work: for an agent job the time to its first done (the linger after it is waiting, not work), for a script the run. |
