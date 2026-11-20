@@ -63,9 +63,6 @@ class Job:
     run: list[str] | None = None
     cwd: str | None = None
     timeout: int | None = None
-    grace: int | None = None
-    env: dict[str, str] = field(default_factory=dict)
-    overlap: bool = False
     run_at_load: bool = False
     restart_delay: int = 10
     agent: dict = field(default_factory=dict)
@@ -84,9 +81,6 @@ class Job:
     @property
     def key(self) -> str:
         return f"{self.project}/{self.name}"
-
-    def effective_grace(self) -> int:
-        return self.grace if self.grace is not None else self.schedule.default_grace(self.timeout)
 
     def _agent_spec(self) -> dict:
         """The agent table as the spec stores it. A session whose cwd is another folder gets the job's own root as an
@@ -118,9 +112,6 @@ class Job:
             # each folder the run works in, by its real path at apply: a run refuses when a link has moved one since
             "real_dirs": {d: os.path.realpath(d) for d in [cwd, *(agent or {}).get("add_dirs", [])]},
             "timeout_s": self.timeout,
-            "grace_s": self.effective_grace(),
-            "env": self.env,
-            "overlap": self.overlap,
             "run_at_load": self.run_at_load,
             "restart_delay_s": self.restart_delay,
             "agent": agent,
@@ -316,8 +307,6 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if cwd is not None:
         cwd = str((root / os.path.expanduser(cwd)).resolve())
 
-    env: dict[str, str] = {}  # the field is retired; the spec keeps the key for installed jobs
-
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
         raise JobFileError("a keepalive job runs until stopped; it takes no timeout")
@@ -361,9 +350,6 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         run=run,
         cwd=cwd,
         timeout=timeout,
-        grace=None,
-        env=dict(env),
-        overlap=False,
         run_at_load=_flag(raw, "run_at_load"),
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,

@@ -39,12 +39,16 @@ class Plan:
 _GONE_AGENT_KEYS = ("channel", "when_done")  # retired in 0.6.0; never a settings change
 
 
+# retired in 0.6.0 and no longer written; an installed spec still carries them, which is no change
+_RETIRED_KEYS = ("grace_s", "env", "overlap")
+
+
 def _comparable(spec: dict | None) -> dict | None:
     if spec is None:
         return None
     out = {k: v for k, v in spec.items()
            if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by", "programs_from_commit",
-                         "vigil_version")}
+                         "vigil_version", *_RETIRED_KEYS)}
     out["protected"] = bool(out.get("protected"))  # a spec from before 0.6.6 has no key: not a change
     if not out.get("shell"):
         out.pop("shell", None)  # retired in 0.7.4; an installed spec still says false, which is no change
@@ -395,7 +399,7 @@ def _within(path: str, root: str) -> bool:
 
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
 # firing at load, is asked about like a new command (the security critic's third run, 2026-11-08)
-_WHAT_RUNS = {"run", "env", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
+_WHAT_RUNS = {"run", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
 
 
 def _launcher_sha(spec: dict) -> str:
@@ -451,6 +455,8 @@ def execute(p: Plan) -> list[str]:
             old = state.read_spec(c.project, c.job) or {}
             spec = dict(c.spec, installed_sha=old.get("installed_sha"), launcher_sha=_launcher_sha(c.spec),
                         applied_at=old.get("applied_at") or state.iso(state.now()), vigil_version=__version__)
+            if old.get("applied_by"):
+                spec["applied_by"] = old["applied_by"]  # a settings change keeps who applied the job
             state.write_spec(spec)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
         elif c.action == "unchanged":
@@ -557,8 +563,6 @@ def spec_summary(spec: dict) -> str:
         parts.append(f"in {spec['cwd']}")
     if spec.get("precheck"):
         parts.append("precheck " + describe(spec, "precheck"))
-    if spec.get("env"):
-        parts.append("env " + describe(spec, "env"))
     return ", ".join(parts)
 
 
@@ -578,8 +582,6 @@ def describe(spec: dict, key: str) -> str:
         if not v:
             return "-"
         return shlex.join(v)
-    if key == "env":
-        return "{" + ", ".join(sorted(v)) + "}" if v else "-"
     if key == "agent":
         if not v:
             return "-"

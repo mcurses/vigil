@@ -39,7 +39,7 @@ short form.
    brief = "docs/critic.md"            # a file in the repo: the session's instructions
    calendar = { weekday = 1, hour = 9, minute = 0 }   # Mondays 09:00
    model = "opus"
-   permission = "acceptEdits"          # auto or bypassPermissions need the folder in trusted_roots
+   permission = "acceptEdits"          # auto, bypassPermissions or dontAsk need the folder in trusted_roots
    max_usage = 90                      # skip when the profile's 7-day window is above this
    host = "mac"
    owner = "role:maintainer"

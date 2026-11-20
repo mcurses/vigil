@@ -82,7 +82,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         running, crashed = True, False  # launchd runs the very wrapper the heartbeat recorded: running, whatever it says
     # late counts from the last fire's end, a skip too: a job held by its usage gate fires on time and reads "held"
     # (the owner's verdict on the leanness critic, 2026-11-16); late means launchd stopped firing it
-    late = None if running else sched.late_since(now, last_end, applied_at, int(spec["grace_s"]))
+    late = None if running else sched.late_since(now, last_end, applied_at, sched.default_grace(spec.get("timeout_s")))
     failures = hb.get("consecutive_failures", 0)
     healthy = healthy_life_s(spec)
     current = state.parse_iso(hb.get("current_start")) if running else None
@@ -276,11 +276,11 @@ def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
     shown: what stops or refuses a run, or changes what it does, and every note that names a date. A spec without a
     key the wrapper reads (an older vigil's: the run refuses), a moved folder (refused), a changed program (refused
     until it is recorded; counted for the person only where the tick does not pick the folder, since a commit clears
-    it there), an agent job's drift (refused, or going ahead without what changed).
+    it there), an agent job's drift (refused, or going ahead without what changed), and an agent job whose folders an
+    older vigil recorded (not compared: a check that is off, shown though its runs go on).
 
     quiet (`vigil status -v`, one line per folder): an older vigil's record that changes nothing a run does. A bare
-    program name looked up at each run, a command whose path apply did not record, an agent folder an older vigil
-    recorded (not compared, its runs go on), the granted interpreter without a recorded hash (checked by name). Each
+    program name looked up at each run, a command whose path apply did not record, the granted interpreter without a recorded hash (checked by name). Each
     as {"what", "text", "fix"}: fix is "apply" (in the folder), or "python" (`vigil python install`, once)."""
     from vigil.agent import drift_note
     from vigil.interp import unrecorded_granted
@@ -308,9 +308,7 @@ def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
             quiet.append({"what": "vigil's granted interpreter without a recorded hash", "text": text, "fix": "python"})
     out: dict = {}
     text = drift_note(spec, out) if spec.get("kind") == "agent" else None
-    if text and out.get("older"):
-        quiet.append({"what": "Claude files recorded by an older vigil", "text": text, "fix": "apply"})
-    elif text:
+    if text:  # an agent folder an older vigil recorded too: a check switched off is shown, never quiet
         shown.append((text, bool(out.get("refused"))))
     text = unresolved_programs(spec)
     if text:

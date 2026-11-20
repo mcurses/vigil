@@ -1,6 +1,6 @@
 """The run wrapper: every run of every job goes through run_job.
 
-It takes the job's lock (unless overlap is allowed), writes a log per run, enforces the timeout,
+It takes the job's lock, writes a log per run, enforces the timeout,
 and keeps the heartbeat file current: running while it runs, then the result.
 """
 
@@ -70,9 +70,9 @@ ONCE_EARLY_S = 60
 
 
 # every key the wrapper reads from a spec; an older vigil's spec that lacks one fails the run loudly instead of
-# running without a timeout or a grace (spec.json carries no version: the keys are the contract)
+# running without a timeout (spec.json carries no version: the keys are the contract)
 SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "why", "root", "run", "cwd",
-             "timeout_s", "grace_s", "env", "overlap", "run_at_load", "restart_delay_s", "agent", "precheck")
+             "timeout_s", "run_at_load", "restart_delay_s", "agent", "precheck")
 
 
 # what only the person clears a refused run with; recorded as the heartbeat's last_needs where vigil refuses, so the
@@ -132,15 +132,12 @@ def run_job(spec: dict, trigger: str) -> int:
     state.ensure_dir(jdir)
 
     with private_open(jdir / "lock", "a+") as lock_f:
-        if not spec.get("overlap"):
-            try:
-                fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                hb = state.read_heartbeat(project, job)
-                state.update_heartbeat(
-                    project, job, last_skip=state.iso(state.now()), skips=int(hb.get("skips", 0)) + 1
-                )
-                return 0
+        try:  # a run that finds the previous one still going is skipped, always
+            fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            hb = state.read_heartbeat(project, job)
+            state.update_heartbeat(project, job, last_skip=state.iso(state.now()), skips=int(hb.get("skips", 0)) + 1)
+            return 0
         _reap_orphan(spec)
         code = None
         if spec.get("precheck") and trigger != "manual":
@@ -316,7 +313,6 @@ def _new_log(jdir: Path, start, trigger: str) -> Path:
 
 def _run_env(spec: dict, trigger: str) -> dict:
     env = dict(os.environ)
-    env.update(spec.get("env") or {})
     env["VIGIL_PROJECT"], env["VIGIL_JOB"], env["VIGIL_TRIGGER"] = spec["project"], spec["job"], trigger
     return env
 

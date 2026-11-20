@@ -299,7 +299,7 @@ class JobFileTests(unittest.TestCase):
         j = proj.jobs[0]
         self.assertEqual(j.label, "vigil.demo-app.feed")
         self.assertEqual(j.run, [str(self.tmp.resolve() / "bin/feed.py"), "--once"])
-        self.assertEqual(j.to_spec()["grace_s"], 180)
+        self.assertNotIn("grace_s", j.to_spec())  # retired: late is the timeout plus the interval
 
     def test_why_is_at_most_300_characters(self):
         """Critic 2026-11-09, finding 3: the prompt carries why whole, the trust question cuts its line at 300."""
@@ -706,13 +706,20 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(asked, [])
         self.assertIn(f"{_config.short(str(bob.resolve()))} not applied: its job file is gone", err)
-        self.assertIn(f"{_config.short(str(ann.resolve()))} not applied: 1 job would run new code", err)
+        self.assertIn(f"{_config.short(str(ann.resolve()))} not applied: 1 job would run new code: run `vigil apply "
+                      "--all` in a terminal tab", err)
+        self.assertNotIn("--yes", out + err)  # no advice to vouch for every folder at once
         self.assertNotEqual(launcher.read_text(), older)  # the others applied
         self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/echo", "tick"])
         self.assertIsNotNone(state.read_spec("bob", "tick"))  # skipped, never removed
-        # with the person's yes the new code loads
+        # --yes off a terminal does not load it either: a session's yes vouches for one folder (2026-11-20, finding 1)
         code, _out, err, _asked = self._apply_all("--yes", tty=False)
-        self.assertEqual(code, 1)  # bob's file is still gone
+        self.assertEqual(code, 1)
+        self.assertIn(f"{_config.short(str(ann.resolve()))} not applied: 1 job would run new code", err)
+        self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/echo", "tick"])
+        # on a terminal, the one question loads it
+        code, _out, err, asked = self._apply_all(tty=True)
+        self.assertEqual((code, len(asked)), (1, 1))  # bob's file is still gone
         self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/echo", "other"])
 
     def test_apply_all_refuses_file_and_force(self):
@@ -2111,7 +2118,7 @@ class BoardTests(unittest.TestCase):
         spec = {
             "project": "demo", "job": "j", "label": "vigil.demo.j", "kind": "script", "schedule": {"every_s": 60},
             "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/sh", "-c", "exit 1"],
-            "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+            "cwd": str(self.tmp), "timeout_s": None,
             "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "applied_at": state.iso(state.now()),
         }
         state.write_spec(spec)
@@ -2187,7 +2194,7 @@ class BoardTests(unittest.TestCase):
         self.assertTrue(card["sub"].startswith("last ") and "next " in card["sub"] and card["sub"].endswith("every 1m"), card["sub"])
         self.assertEqual(flags[demo_key][2:8], ["--section", "jobs", "--size", "s", "--order", "10"])
         self.assertEqual(flags[demo_key][-2:], ["--ttl", "300"])
-        self.assertTrue(all(len(f[f.index("--why") + 1]) <= 200 for f in flags.values() if "--why" in f))  # vinea's limit
+        self.assertTrue(all(len(f[f.index("--why") + 1]) <= 200 for f in flags.values() if "--why" in f))
         self.assertEqual(flags[feed_key][6:8], ["--order", "20"])
         # a job that is gone loses its card on the next feed; the others are pushed again
         state.remove_spec("demo", "j")
@@ -2317,23 +2324,23 @@ class BoardTests(unittest.TestCase):
         finally:
             os.environ.pop("VIGIL_CLAUDE", None)
 
-    def test_the_feed_cuts_every_string_to_vineas_limits_and_one_refusal_spares_the_rest(self):
-        """A reason of 400 characters made both feeds fail every run (a Status detail takes 160): every string is cut
-        to the limit vinea's own schema gives, with an ellipsis, and a widget vinea still refuses leaves the others
-        pushed."""
+    def test_the_feed_cuts_every_string_to_the_schemas_limits_and_one_refusal_spares_the_rest(self):
+        """A reason longer than a field takes made both feeds fail every run: every string is cut to the limit the
+        component's own schema gives, with an ellipsis, and a widget the board still refuses leaves the others
+        pushed. The limits here are made up: the real ones are read at the push."""
         from vigil import board
 
-        status_schema = {"type": "object", "properties": {"items": {"type": "array", "maxItems": 200, "items": {
-            "type": "object", "properties": {"label": {"type": "string", "maxLength": 80},
-                                             "detail": {"type": "string", "maxLength": 160}}}}}}
+        status_schema = {"type": "object", "properties": {"items": {"type": "array", "maxItems": 50, "items": {
+            "type": "object", "properties": {"label": {"type": "string", "maxLength": 40},
+                                             "detail": {"type": "string", "maxLength": 100}}}}}}
         summary_schema = {"type": "object", "properties": {
-            "status": {"type": "string", "maxLength": 32}, "line": {"type": "string", "maxLength": 120},
-            "figures": {"type": "array", "maxItems": 4, "items": {"type": "object", "properties": {
-                "value": {"anyOf": [{"type": "string", "maxLength": 16}, {"type": "number"}]}}}}}}
+            "status": {"type": "string", "maxLength": 20}, "line": {"type": "string", "maxLength": 60},
+            "figures": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
+                "value": {"anyOf": [{"type": "string", "maxLength": 10}, {"type": "number"}]}}}}}}
         (self.tmp / "schemas.json").write_text(json.dumps({"Status": status_schema, "Summary": summary_schema}))
         spec = {"project": "demo", "job": "long", "label": "vigil.demo.long", "kind": "script", "schedule": {"every_s": 60},
                 "host": ["any"], "owner": "", "why": "w", "root": str(self.tmp), "run": ["/bin/true"],
-                "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+                "cwd": str(self.tmp), "timeout_s": None,
                 "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
                 "applied_at": state.iso(state.now())}
         state.write_spec(spec)
@@ -2348,13 +2355,14 @@ class BoardTests(unittest.TestCase):
         pushed = {c["argv"][2]: json.loads(c["stdin"]) for c in self.calls() if c["argv"][0] == "push"}
         self.assertTrue({"summary", "attention", "jobs", "runs"} <= set(pushed), set(pushed))
         details = [i.get("detail", "") for i in pushed["attention"]["items"]]
-        self.assertTrue(all(len(d) <= 160 for d in details), details)
-        self.assertTrue(any(d.endswith("…") and len(d) == 160 for d in details), details)
-        # the cut itself: UTF-16 length as vinea counts it, the branch of an anyOf that fits, lists to maxItems
+        self.assertTrue(all(len(d) <= 100 for d in details), details)
+        self.assertTrue(any(d.endswith("…") and len(d) == 100 for d in details), details)
+        # the cut itself: length in UTF-16 units as a JavaScript validator counts it, the branch of an anyOf that
+        # fits, lists to maxItems
         self.assertEqual(board.fit("\U0001F600" * 10, {"type": "string", "maxLength": 5}), "\U0001F600\U0001F600…")
         cut = board.fit({"figures": [{"value": "z" * 30}] * 6, "status": "s" * 40}, summary_schema)
         self.assertEqual((len(cut["figures"]), cut["figures"][0]["value"], len(cut["status"])),
-                         (4, "z" * 15 + "…", 32))
+                         (3, "z" * 9 + "…", 20))
         self.assertEqual(board.fit({"figures": [{"value": 12345678901234567890}]}, summary_schema)["figures"][0]["value"],
                          12345678901234567890)
         self.assertEqual(board.fit("abc", {}), "abc")
@@ -2461,7 +2469,7 @@ class BoardTests(unittest.TestCase):
 
         def summary(jobs, sync=None):
             s = board.widgets({"host": "mac", "jobs": jobs, "sync": sync}, [], state.now())["summary"][1]
-            self.assertLessEqual(len(s["figures"]), 4)  # vinea's limit
+            self.assertLessEqual(len(s["figures"]), 4)
             return s["status"], s["state"], {f["label"]: (f["value"], f.get("tone")) for f in s["figures"]}
 
         status, st, figs = summary(others)
@@ -2515,7 +2523,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(main(["fleet", "connect", "--board", "ann/mac/fleet"]), 0)
         fs = state.read_spec("this-mac", "fleet-feed")
         self.assertTrue(fs["default_every"])
-        state.write_spec(dict(fs, schedule={"every_s": 60}, grace_s=180))  # what the default installed before 0.7.8
+        state.write_spec(dict(fs, schedule={"every_s": 60}))  # what the default installed before 0.7.8
         plan = applymod.plan(vp)
         self.assertEqual([c.action for c in plan.changes], ["settings"], plan.changes[0].detail)
         self.assertIn("schedule: every 1m -> every 5m", plan.changes[0].detail)
@@ -2715,12 +2723,12 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         # 300 ok runs of sixty other jobs on Monday: the lines, the plan and the failures stay, the oldest ok runs fall off
         many = runs + [{"project": "q", "job": f"j{k % 60}", "start": f"2026-11-02T{k * 4 // 60:02d}:{k * 4 % 60:02d}:00+01:00",
                         "result": "ok"} for k in range(300)]
-        _, props2, _ = board.week_card(jobs, many, now)
-        self.assertEqual(len(props2["entries"]), 200)
+        _, props2, _ = board.week_card(jobs, many, now, limit=190)  # the most entries the board's schema allows
+        self.assertEqual(len(props2["entries"]), 190)
         self.assertEqual(sum(1 for e in props2["entries"] if "T" not in e["start"]), 4)
         self.assertEqual(sum(1 for e in props2["entries"] if e["title"] == "p/daily" and "tone" not in e), 4)
         self.assertEqual(sorted(e["tag"] for e in props2["entries"] if e.get("tone") == "bad" and "T" in e["start"]), ["failed (1)", "failed (2)", "timeout"])
-        self.assertEqual(min(e["start"] for e in props2["entries"] if e.get("tone") == "ok")[:16], "2026-11-02T07:28")  # 301 ok runs, 189 kept
+        self.assertEqual(min(e["start"] for e in props2["entries"] if e.get("tone") == "ok")[:16], "2026-11-02T08:08")  # 301 ok runs, 179 kept
         self.assertIn("2026-11-02T09:00:00+01:00", [e["start"] for e in props2["entries"] if e["title"] == "p/daily"])
         # the feed carries it with its place
         w = board.widgets({"host": "mac", "jobs": []}, [], now)
@@ -2805,7 +2813,7 @@ class SyncTests(unittest.TestCase):
         return launcher, older
 
     def test_the_tick_re_records_an_older_vigils_launcher_and_says_so(self):
-        """Item 2 of 2026-11-20, conditions 5 and 6: in a consented folder, as committed, the tick rewrites a launcher
+        """In a consented folder, as committed, the tick rewrites a launcher
         an older vigil wrote, loads nothing, keeps who applied it, and reports one line."""
         from vigil import __version__, sync
 
@@ -2829,6 +2837,7 @@ class SyncTests(unittest.TestCase):
         (entry,) = sync.run_once()["folders"]
         path = shutil.which("echo", path=launchd.job_path())
         self.assertEqual(state.read_spec("demo", "tick")["run"], [path, "tick"])
+        self.assertEqual(state.read_spec("demo", "tick")["applied_by"], "ann")  # a settings change keeps who applied it
         self.assertEqual(entry["done"], [f"demo/tick: re-recorded after the upgrade to {__version__}: launcher, spec, "
                                          f"program path {path}"])
 
@@ -2894,6 +2903,26 @@ class SyncTests(unittest.TestCase):
         self.git("commit", "-q", "-m", "feed")
         report = sync.run_once()
         self.assertFalse([line for f in report["folders"] for line in f["done"] if "upgrade" in line])
+
+    def test_an_unparseable_config_never_stops_a_refusal_from_being_written(self):
+        """The security critic, 2026-11-19, finding 2: a changed program with a config that does not parse is refused
+        with its reason recorded, and status shows the refusal, not an unreadable spec."""
+        from vigil import sync
+
+        (self.proj / "feed.sh").write_text("echo one\n")
+        self.commit(self.JOB.replace('["/bin/echo", "tick"]', '["/bin/sh", "feed.sh"]'))
+        sync.run_once()
+        (self.proj / "feed.sh").write_text("echo two\n")
+        self.cfg.write_text("trusted_roots = [\n")
+        spec = state.read_spec("demo", "tick")
+        self.assertNotEqual(runner.run_job(spec, "manual"), 0)
+        hb = state.read_heartbeat("demo", "tick")
+        self.assertEqual(hb["last_result"], "failed")
+        self.assertIn("the program it runs changed since apply", hb["last_error"])
+        self.assertIn(f"run `vigil apply` in {self.proj}", hb["last_error"])
+        row = statusmod.collect()["jobs"][0]
+        self.assertNotEqual(row["state"], "unreadable")
+        self.assertIn("feed.sh", row["drift"])
 
     def test_a_failed_launcher_write_leaves_the_old_launcher(self):
         """Condition 5: the write is atomic; a failure leaves the older launcher whole and the folder reported."""
@@ -3231,7 +3260,7 @@ class InterpTests(unittest.TestCase):
 
         script = {"project": "demo", "job": "s", "label": "vigil.demo.s", "kind": "script", "schedule": {"every_s": 60},
                   "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/echo", "x"],
-                  "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+                  "cwd": str(self.tmp), "timeout_s": None,
                   "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": False,
                   "programs": {}}
         self.assertEqual(interp.interpreter_for(script), sys.executable)  # nothing installed: as before
@@ -3298,7 +3327,7 @@ class InterpTests(unittest.TestCase):
         self.assertEqual((interp.home() / "granted.tree-sha").read_text().strip(), interp.tree_sha(interp.home() / "granted"))
         script = {"project": "demo", "job": "s", "label": "vigil.demo.s", "kind": "script", "schedule": {"every_s": 60},
                   "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/echo", "x"],
-                  "cwd": str(self.tmp), "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False,
+                  "cwd": str(self.tmp), "timeout_s": None,
                   "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": True,
                   "programs": {}}
         self.assertTrue(launchd.launcher_script(script).startswith(f"#!{interp.binary('granted')} -I -S\n"))
@@ -3509,7 +3538,7 @@ class AgentRunTests(unittest.TestCase):
             "project": "demo", "job": "daily", "label": "vigil.demo.daily", "kind": "agent",
             "schedule": {"calendar": [{"Hour": 7, "Minute": 30}]}, "host": ["any"], "owner": "role:maintainer",
             "why": "daily round", "root": str(self.repo), "run": None, "cwd": str(self.repo),
-            "timeout_s": timeout, "grace_s": 300, "env": {}, "overlap": False, "run_at_load": False,
+            "timeout_s": timeout, "run_at_load": False,
             "restart_delay_s": 10, "precheck": None, "agent": a, "applied_at": state.iso(state.now()),
             "tools": {"claude": os.environ["VIGIL_CLAUDE"]},
         }
@@ -4476,10 +4505,12 @@ class AgentRunTests(unittest.TestCase):
         (self.repo / ".claude" / "settings.json").write_text('{"hooks": {}}')
         self.assertIsNone(agent.drift_verdict(spec))  # not compared: nothing refuses
         row = statusmod.job_status(spec, {}, state.now())
-        self.assertIsNone(row["drift"])  # the runs go on as they are: quiet, `vigil status -v` names it
-        self.assertEqual(row["quiet"][0]["text"], f"recorded by an older vigil: run `vigil apply` in {self.repo}")
+        # a check that is off is shown, never quiet (the security critic, 2026-11-20, finding 2); not counted
+        self.assertEqual(row["drift"], f"recorded by an older vigil: run `vigil apply` in {self.repo}")
+        self.assertEqual((row["next_refused"], row["quiet"]), (False, None))
         w = fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())
-        self.assertFalse([i for i in w["jobs"][1]["items"] if "older vigil" in i.get("detail", "")])
+        item = next(i for i in w["jobs"][1]["items"] if "older vigil" in i["detail"])
+        self.assertEqual((item["label"], item["state"]), ("demo/daily", "warn"))
         self.assertEqual(runner.run_job(spec, "manual"), 0)
         self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
 
@@ -5106,7 +5137,7 @@ class NeedsTests(unittest.TestCase):
     def spec(self, run):
         return {"project": "demo", "job": "n", "label": "vigil.demo.n", "kind": "script", "schedule": {"every_s": 60},
                 "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": run, "cwd": str(self.tmp),
-                "timeout_s": None, "grace_s": 60, "env": {}, "overlap": False, "run_at_load": False,
+                "timeout_s": None, "run_at_load": False,
                 "restart_delay_s": 10, "precheck": None, "agent": {}, "applied_at": state.iso(state.now())}
 
     def test_a_refusal_records_what_the_person_must_do_and_words_do_not(self):
@@ -5193,12 +5224,12 @@ class RunnerTests(unittest.TestCase):
         else:
             os.environ["VIGIL_STATE_DIR"] = self._old
 
-    def spec(self, run, timeout=None, overlap=False, every=60):
+    def spec(self, run, timeout=None, every=60):
         return {
             "project": "demo", "job": "j", "label": "vigil.demo.j", "kind": "script",
             "schedule": {"every_s": every}, "host": ["any"], "owner": "me", "why": "w",
             "root": str(self.tmp), "run": run, "cwd": str(self.tmp),
-            "timeout_s": timeout, "grace_s": 60, "env": {"GREETING": "hello"}, "overlap": overlap,
+            "timeout_s": timeout,
             "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
             "applied_at": state.iso(state.now()),
         }
@@ -5248,13 +5279,15 @@ class RunnerTests(unittest.TestCase):
         self.assertTrue((self.tmp / "ran").exists())
 
     def test_ok_run_writes_log_and_heartbeat(self):
-        code = runner.run_job(self.spec(["/bin/sh", "-c", 'echo "$GREETING $VIGIL_JOB"']), "manual")
+        # an env an older vigil recorded is retired: the run does not carry it
+        spec = dict(self.spec(["/bin/sh", "-c", 'echo "x$GREETING $VIGIL_JOB"']), env={"GREETING": "hello"})
+        code = runner.run_job(spec, "manual")
         self.assertEqual(code, 0)
         hb = state.read_heartbeat("demo", "j")
         self.assertEqual(hb["last_result"], "ok")
         self.assertEqual(hb["runs"], 1)
         self.assertIsNone(hb["pid"])
-        self.assertIn("hello j", Path(hb["last_log"]).read_text())
+        self.assertIn("x j", Path(hb["last_log"]).read_text())
 
     def test_a_spec_from_an_older_vigil_fails_the_run_loudly(self):
         s = self.spec(["/usr/bin/true"])
@@ -5665,7 +5698,7 @@ class RunnerTests(unittest.TestCase):
         good = self.spec(["/usr/bin/true"])
         state.write_spec(good)
         bad = dict(self.spec(["/usr/bin/true"]), job="odd", label="vigil.demo.odd")
-        del bad["grace_s"]  # a shape this version does not know
+        del bad["schedule"]  # a shape this version does not know
         state.write_spec(bad)
         (state.job_dir("demo", "junk")).mkdir(parents=True)
         (state.job_dir("demo", "junk") / "spec.json").write_text("{not json")
@@ -5680,7 +5713,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(data["launchctl"], "ok")
         self.assertEqual(by["j"]["state"], "waiting")
         self.assertEqual(by["odd"]["state"], "unreadable")
-        self.assertIn("grace_s", by["odd"]["error"])
+        self.assertIn("schedule", by["odd"]["error"])
         self.assertEqual(by["junk"]["state"], "unreadable")
         self.assertEqual(set(by["junk"]), set(by["j"]))  # every row has every field
         json.dumps(data)
@@ -5689,7 +5722,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("demo/odd", out.stdout)
         self.assertIn("unreadable: its spec.json can't be read", out.stdout)
-        self.assertIn("spec.json: KeyError: 'grace_s'", out.stdout)
+        self.assertIn("spec.json: KeyError: 'schedule'", out.stdout)
 
     def test_no_launchctl_listing_is_unknown_not_unloaded(self):
         state.write_spec(self.spec(["/usr/bin/true"]))
@@ -6133,7 +6166,10 @@ class SetupTests(unittest.TestCase):
                                              "XDG_CONFIG_HOME": str(self.tmp / "xdg")}):
             self.assertTrue(config.sandboxed())
             self.assertTrue(config.consented(self.tmp / "named"))
-            breaks = [(k, v) for k, v in real.items()] + [("VIGIL_LAUNCHCTL", "launchctl")]
+            breaks = [(k, v) for k, v in real.items()] + [
+                ("VIGIL_LAUNCHCTL", "launchctl"),
+                ("VIGIL_LAUNCH_AGENTS_DIR", str(home / "Library" / "Other")),  # anywhere under ~/Library
+                ("VIGIL_STATE_DIR", str(home / ".local" / "state" / "other"))]
             for k, v in breaks + [(k, None) for k in sandbox]:
                 with mock.patch.dict(os.environ, {kk: vv for kk, vv in sandbox.items() if kk != k}, clear=False):
                     if v is None:
@@ -6151,6 +6187,15 @@ class SetupTests(unittest.TestCase):
             self.assertNotIn("new", self.cfg.read_text())
             self.assertTrue(config.consented(self.tmp / "new"))
             os.environ.update(sandbox)
+
+    def test_a_launch_agent_carries_no_sandbox_variable(self):
+        """What the run's own consent check rests on (the security critic, 2026-11-19, finding 1): a launch agent's
+        environment holds no VIGIL_ variable but VIGIL_STATE_DIR, so at a fire consent is read from the config under
+        the account's home, whatever the apply's sandbox variables said."""
+        spec = {"project": "demo", "job": "j", "label": "vigil.demo.j", "schedule": {"every_s": 60}, "cwd": str(self.tmp),
+                "run_at_load": False, "restart_delay_s": 10}
+        env = plistlib.loads(launchd.render(spec))["EnvironmentVariables"]
+        self.assertEqual(sorted(k for k in env if k.startswith("VIGIL_")), ["VIGIL_STATE_DIR"])
 
     def test_a_job_card_names_home_folders_as_tilde(self):
         """The security critic, 2026-11-17, eighth run, finding 2: the cards shorten paths as the attention list does."""

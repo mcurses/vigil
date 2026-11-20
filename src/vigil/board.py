@@ -114,7 +114,7 @@ def feed_job(board_id: str, every_s: int | None, kind: str = "board") -> Job:
         host=[this_host()], owner="vigil", why=f"feeds {KINDS[kind]['what']} {board_id} in vinea", root=root,
         # -P: the working directory (the state root) is not on the import path, so nothing planted there runs
         run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], cwd=root,
-        timeout=120, grace=120 + max(60, every_s // 10), run_at_load=True, restart_delay=10,
+        timeout=120, run_at_load=True, restart_delay=10,
         builtin=True, board=board_id, default_every=default,
         tools=("vinea", "claude", "axos") if kind == "fleet" else ("vinea",),
     )
@@ -184,8 +184,9 @@ def connected(kind: str = "board") -> dict | None:
 
 # ---- the feed --------------------------------------------------------------------------------------------------
 
-def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[str, dict]]:
-    """{key: (component, props)} from `vigil status --json` data and the run records of the last 7 days."""
+def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | None = None) -> dict[str, tuple[str, dict]]:
+    """{key: (component, props)} from `vigil status --json` data and the run records of the last 7 days; week_limit
+    is the most entries the week grid takes."""
     jobs = data["jobs"]
     by_state: dict[str, int] = {}
     for j in jobs:
@@ -207,7 +208,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
         line = f"{len(jobs)} jobs on {data['host']}"
         if nxt:
             line += f"; next {nxt['project']}/{nxt['job']} {_in(nxt['next_run'], now)}"
-    summary = {"status": status, "state": st, "line": line, "figures": [  # vinea takes four figures
+    summary = {"status": status, "state": st, "line": line, "figures": [
         {"label": "jobs", "value": len(jobs)},
         {"label": "for you", "value": for_you, "tone": "warn" if for_you else "muted"},
         {"label": "others' failing", "value": others, "tone": "muted"},
@@ -217,7 +218,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     items = attention_items(jobs, data.get("sync"))
     if not items:
         items.append({"label": "nothing needs a look", "state": "ok"})
-    attention = {"items": items[:200]}
+    attention = {"items": items}
 
     rows = []
     for j in jobs:
@@ -238,7 +239,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
             {"key": "result", "label": "Result"}, {"key": "took", "label": "Took"},
             {"key": "next", "label": "Next", "kind": "ago"}, {"key": "owner", "label": "Owner"},
         ],
-        "rows": rows[:500], "group": "project", "empty": "no jobs installed on this Mac: vigil apply in a project",
+        "rows": rows, "group": "project", "empty": "no jobs installed on this Mac: vigil apply in a project",
     }
 
     days = [(now - dt.timedelta(days=i)).date() for i in range(6, -1, -1)]
@@ -263,9 +264,9 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime) -> dict[str, tuple[s
     unknown = summ["total"].get("tokens_unknown", 0)
     tokens = {"label": "tokens, 7 days", "value": cost.fmt_tokens(total) + ("+?" if unknown else ""),
               "sub": (f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
-                      f"{summ['total']['runs']} runs" + (f", {unknown} uncounted" if unknown else ""))[:120]}
+                      f"{summ['total']['runs']} runs" + (f", {unknown} uncounted" if unknown else ""))}
     made: dict[str, tuple] = {"summary": ("Summary", summary), "attention": ("Status", attention)}
-    made["week"] = week_card(jobs, runs, now)  # the week grid above the cards (the reader's word, 2026-11-07)
+    made["week"] = week_card(jobs, runs, now, week_limit)  # the week grid above the cards (the reader's word, 2026-11-07)
     made.update(job_cards(jobs, now))
     # the table stays as the fallback view, folded at the bottom of the Jobs tab (the reader's word, 2026-11-07)
     made["jobs"] = ("Table", table, {"title": "All jobs as a table", "section": "jobs", "size": "full", "order": 1000,
@@ -285,7 +286,7 @@ def job_cards(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
     for i, j in enumerate(ordered):
         made[card_key(j)] = ("Metric", _card(j, now), {
             "section": "jobs", "size": "s", "order": 10 * (i + 1),
-            "why": (f"{j['project']}/{j['job']}: its state, last and next run" + (f"; {j['why']}" if j.get("why") else ""))[:200],
+            "why": (f"{j['project']}/{j['job']}: its state, last and next run" + (f"; {j['why']}" if j.get("why") else ""))[:200],  # a flag: no schema cuts it
         })
     return made
 
@@ -317,12 +318,12 @@ def _card(j: dict, now: dt.datetime) -> dict:
     if j["next_run"]:
         parts.append(f"next {_hhmm(j['next_run'])}")
     parts.append(j["schedule_text"])
-    card = {"label": f"{j['project']} / {j['job']}"[:80], "value": word[:40], "tone": tone, "sub": " · ".join(parts)[:120]}
+    card = {"label": f"{j['project']} / {j['job']}", "value": word, "tone": tone, "sub": " · ".join(parts)}
     trouble = _trouble(j)
     if trouble:
-        card["reason"] = trouble[:160]
+        card["reason"] = trouble
     elif word == "skipped" and j.get("last_error"):
-        card["reason"] = config.short_paths(j["last_error"])[:160]
+        card["reason"] = config.short_paths(j["last_error"])
     return card
 
 
@@ -475,15 +476,15 @@ FREQUENT_RUNS = 6      # as is a job that ran more often than this on one day, w
 BLOCK_MIN_S = 10 * 60  # the shortest block the week draws: a one-second run is still a thing that happened
 
 
-def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime) -> tuple:
+def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime, limit: int | None = None) -> tuple:
     """The Jobs tab's "This week": this Mac's runs as a calendar week, Monday to Sunday (the reader's word,
     2026-11-07). Blocks are only what a person would look at: runs still to come at their time with the job's last
     duration, the run in progress, runs that happened as long as they took (a run by hand says so), and every run
     that failed, timed out or was skipped. A frequent job (scheduled more often than every six hours, or more than
     six runs on one day by the records, which also catches a job under an old name) and an always-on job are one
-    line on top with the week's counts; their ok runs are not drawn, their exceptions are. vinea takes 200 entries:
-    the lines, the plan and the exceptions come first, then ok runs newest first, so a busy day never hides the
-    week ("the Friday column is not useful", 2026-11-07)."""
+    line on top with the week's counts; their ok runs are not drawn, their exceptions are. limit is the most entries the board
+    takes (read from the component's schema at the push): the lines, the plan and the exceptions come first, then ok
+    runs newest first, so a busy day never hides the week ("the Friday column is not useful", 2026-11-07)."""
     monday = now.date() - dt.timedelta(days=now.weekday())
     week_start = dt.datetime.combine(monday, dt.time(0, 0), tzinfo=now.tzinfo)
     week_end = week_start + dt.timedelta(days=7)
@@ -520,7 +521,7 @@ def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime) -> tuple:
             counted.add(key)
             lines.append(_line(monday, f"{name} · {_counts(key, this_week)}", sched.describe(), "bad" if bad else "muted"))
         if j["state"] == "running" and j.get("current_start"):
-            coming.append({"title": name[:120], "start": j["current_start"], "end": state.iso(now), "tone": "info", "tag": "running"})
+            coming.append({"title": name, "start": j["current_start"], "end": state.iso(now), "tone": "info", "tag": "running"})
         if not j.get("next_run") or key in frequent:
             continue  # unloaded, done, or never applied: nothing to come; a frequent job's plan is its line
         last_start, applied = state.parse_iso(j.get("last_start")), state.parse_iso(j.get("applied_at")) or now
@@ -530,8 +531,8 @@ def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime) -> tuple:
             t = sched.next_run(cursor, last_start, applied)
             if t is None or t >= week_end:
                 break
-            coming.append({"title": name[:120], "start": state.iso(t), "end": state.iso(t + dt.timedelta(seconds=expect)),
-                           "tag": (j.get("kind") or "")[:30]})
+            coming.append({"title": name, "start": state.iso(t), "end": state.iso(t + dt.timedelta(seconds=expect)),
+                           "tag": j.get("kind") or ""})
             cursor, fires = t, fires + 1
     for key in frequent - counted:  # runs under a name that is no job now (renamed, removed): still one line
         lines.append(_line(monday, f"{key[0]}/{key[1]} · {_counts(key, this_week)}", "no job now", "muted"))
@@ -545,10 +546,10 @@ def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime) -> tuple:
         end = max(end, start + dt.timedelta(seconds=BLOCK_MIN_S))
         tone = {"ok": "ok", "failed": "bad", "timeout": "bad", "skipped": "muted", "stopped": "warn"}.get(res, "warn")
         tag = res + (f" ({r['exit']})" if res == "failed" and r.get("exit") else "") + (", by hand" if r.get("trigger") == "manual" else "")
-        entry = {"title": f"{key[0]}/{key[1]}"[:120], "start": state.iso(start), "end": state.iso(end), "tone": tone, "tag": tag[:30]}
+        entry = {"title": f"{key[0]}/{key[1]}", "start": state.iso(start), "end": state.iso(end), "tone": tone, "tag": tag}
         (past if res == "ok" else exceptions).append(entry)
     past.sort(key=lambda e: e["start"], reverse=True)
-    entries = (lines + coming + exceptions + past)[:200]
+    entries = (lines + coming + exceptions + past)[:limit]
     entries.sort(key=lambda e: e["start"])
     props = {"start": monday.isoformat(), "entries": entries}
     opts = {"title": "This week", "section": "jobs", "size": "full", "order": 0,
@@ -558,8 +559,8 @@ def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime) -> tuple:
 
 
 def _line(monday: dt.date, title: str, tag: str, tone: str) -> dict:
-    return {"title": title[:120], "start": monday.isoformat(), "end": (monday + dt.timedelta(days=6)).isoformat(),
-            "tag": tag[:30], "tone": tone}
+    return {"title": title, "start": monday.isoformat(), "end": (monday + dt.timedelta(days=6)).isoformat(),
+            "tag": tag, "tone": tone}
 
 
 def _counts(key: tuple[str, str], this_week: list) -> str:
@@ -605,7 +606,7 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
         made = fleet.widgets(data, fleet.sessions(spec), now, fleet.open_asks(spec))
     else:
         runs = cost.read_runs(now - dt.timedelta(days=7))
-        made = widgets(data, runs, now)
+        made = widgets(data, runs, now, _max_items(_props_schema("Week", spec), "entries"))
     every_s = (spec or {}).get("schedule", {}).get("every_s") or KINDS[kind]["every_s"]
     out, failed, schemas = [], [], {}
     for key, (component, props, *rest) in made.items():
@@ -637,8 +638,14 @@ def _props_schema(component: str, spec: dict | None = None) -> dict:
     return schema if isinstance(schema, dict) else {}
 
 
+def _max_items(schema: dict, key: str) -> int | None:
+    """maxItems of the list property key in a props schema; None when it names none."""
+    n = ((schema.get("properties") or {}).get(key) or {}).get("maxItems")
+    return n if isinstance(n, int) and n >= 0 else None
+
+
 def _u16(text: str) -> int:
-    return len(text.encode("utf-16-le")) // 2  # vinea counts a string's length in UTF-16 units, as JavaScript does
+    return len(text.encode("utf-16-le")) // 2  # a JSON Schema maxLength checked in JavaScript counts UTF-16 units
 
 
 def _branch(schema: dict, value) -> dict:
@@ -653,9 +660,9 @@ def _branch(schema: dict, value) -> dict:
 
 
 def fit(value, schema):
-    """value cut to the limits of schema, a JSON schema as vinea gives it: a string longer than maxLength ends in an
+    """value cut to the limits of schema, a component's JSON schema read at the push: a string longer than maxLength ends in an
     ellipsis, a list keeps its first maxItems entries, objects and lists are walked. One field too long never fails a
-    push; the limits come from vinea itself, so a changed limit needs no change here."""
+    push; the limits come from the board itself, so a changed limit needs no change here."""
     if not isinstance(schema, dict):
         return value
     schema = _branch(schema, value)

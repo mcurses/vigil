@@ -39,7 +39,7 @@ def tick_job(every_s: int | None = None) -> Job:
         project=PROJECT, name=JOB, kind="script", schedule=Schedule.from_dict({"every_s": every_s}),
         host=[this_host()], owner="vigil", why="applies committed job files in trusted_roots by itself", root=root,
         run=[sys.executable, "-P", "-m", "vigil", "sync", "run"], cwd=root,
-        timeout=120, grace=60, run_at_load=True, restart_delay=10, builtin=True, default_every=default,
+        timeout=120, run_at_load=True, restart_delay=10, builtin=True, default_every=default,
     )
 
 
@@ -91,7 +91,11 @@ def picks(root) -> bool:
     """Whether the tick applies the job file of this folder: the test run_once makes, a folder of trusted_roots
     itself (not one under or above it) that holds vigil/jobs.toml."""
     folder = Path(os.path.expanduser(str(root))).resolve()
-    return folder in _roots() and (folder / FILE).is_file()
+    try:
+        roots = _roots()
+    except config.ConfigError:
+        return False  # a config that does not parse never stops a refusal from being written: the tick picks nothing
+    return folder in roots and (folder / FILE).is_file()
 
 
 def how_to_record(root) -> str:
@@ -141,7 +145,7 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     done = applymod.execute(plan)
     for c in plan.changes:
         if (c.project, c.job) in upgraded:
-            continue  # re-recorded after an upgrade: who applied it does not change
+            continue  # re-recorded after an upgrade: who applied it stays (execute keeps applied_by)
         if c.action in ("add", "update", "settings"):
             spec = state.read_spec(c.project, c.job)
             if spec and not spec.get("builtin"):  # vigil's own jobs come with every plan, from no folder
@@ -170,7 +174,7 @@ def _upgrades(plan, entry: dict):
     when the record is older than this vigil and every path it pins resolves with the run's own PATH, and reported one
     line each ("re-recorded after the upgrade to X: launcher, spec, program path /usr/bin/x"); dropped otherwise, so a
     newer vigil's record is never rewritten and a path the run's PATH cannot reproduce waits for `vigil apply`. They
-    write the launcher atomically and the spec, and load nothing (the owner's go with conditions, 2026-11-20)."""
+    write the launcher atomically and the spec, and load nothing."""
     from vigil import __version__, apply as applymod
 
     keep, upgraded, lines = [], set(), []

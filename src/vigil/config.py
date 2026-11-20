@@ -1,7 +1,7 @@
 """Machine-local settings, outside any repo: $VIGIL_CONFIG, else ~/.config/vigil/config.toml.
 
     usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile>/usage/last-usage.json
-    trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions)
+    trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk)
     code_root           = "~/code"                           # the person's code folder: the tick reports a new repository with a job file there
     board_ask_to        = "role:<owner>/vigil/maintainer"    # who answers questions typed on vigil's boards (connect's default)
 
@@ -115,9 +115,16 @@ def sandboxed() -> bool:
         return False
     home = _account_home()
     ctl_path = shutil.which(ctl) or ctl
-    return (_real(state) != _real(home / ".local/state/vigil")
-            and _real(agents) != _real(home / "Library" / ("Launch" + "Agents"))
+    return (not _within(state, home / ".local" / "state") and not _within(agents, home / "Library")
             and _real(ctl_path) != _real("/bin/launchctl"))
+
+
+def _within(path, folder) -> bool:
+    """Whether path is folder or lies under it, by real paths. The sandbox test cannot prove a launchctl stand-in does
+    not forward to the real one; the wall is the run's own consent check, read at every fire from the config under the
+    account's home (a launch agent's environment never carries the sandbox variables)."""
+    real, top = Path(_real(path)), Path(_real(folder))
+    return real == top or top in real.parents
 
 
 def _account_home() -> Path:

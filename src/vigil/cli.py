@@ -135,7 +135,7 @@ def cmd_apply(args) -> int:
 def cmd_apply_all(args) -> int:
     """`vigil apply --all`: every folder with a job installed on this Mac, each planned as `vigil apply` there would
     plan it, one combined plan grouped by folder and one question. A folder that refuses (a conflict, a held job, a job
-    file that is gone or does not load, new code off a terminal without --yes) is named and skipped; the others apply,
+    file that is gone or does not load, new code off a terminal, with --yes or without) is named and skipped; the others apply,
     and the exit code is 1 when any refused. vigil's own jobs come with every folder's plan: they show and apply once."""
     if args.file or args.force:
         print("vigil: --all takes neither --file nor --force: apply such a folder on its own", file=sys.stderr)
@@ -188,12 +188,14 @@ def cmd_apply_all(args) -> int:
             todo.append((where, mine))  # an unchanged job still gets its launcher and full shas recorded, as apply does
             continue
         new_code = [c for c in mine.changes if c.runs_new_code]
-        if new_code and not yes and not tty:
+        if new_code and not tty:
+            # off a terminal --all records only what runs no new code, --yes or not: a session's yes vouches for the
+            # folder it stands in, never for whatever waits in every other one
             print(f"\n{where}: refused")
             _print_plan(mine, verbose=False, grouped=True)
             n = len(new_code)
-            refused.append((where, f"{n} job{'s' if n != 1 else ''} would run new code and no terminal is here to ask: "
-                                   "on the person's yes, `vigil apply --all --yes`"))
+            refused.append((where, f"{n} job{'s' if n != 1 else ''} would run new code: run `vigil apply --all` in a "
+                                   "terminal tab"))
             continue
         asked += len(new_code)
         print(f"\n{where}:")

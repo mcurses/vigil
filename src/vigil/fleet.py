@@ -157,7 +157,7 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
     else:
         status, st = "all quiet", "ok"
         line = f"{len(rows)} session{'s' if len(rows) != 1 else ''} on {data['host']}: {working} working, {idle} idle."
-    summary = {"status": status, "state": st, "line": line, "figures": [  # vinea takes four figures
+    summary = {"status": status, "state": st, "line": line, "figures": [
         {"label": "sessions waiting", "value": waiting, "tone": "warn" if waiting else "muted"},
         {"label": "questions in AXOS", "value": n_asks if n_asks is not None else "-", "tone": "warn" if n_asks else "muted"},
         {"label": "jobs for you", "value": his, "tone": "warn" if his else "muted"},
@@ -169,8 +169,8 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
             {"key": "folder", "label": "Folder"}, {"key": "since", "label": "Since", "kind": "ago"},
             {"key": "question", "label": "Waiting for"}, {"key": "open", "label": "Open"},
         ],
-        "rows": rows[:500],
+        "rows": rows,
         "empty": "no live Claude session on this Mac" if not problem else f"no listing: {problem[:100]}",
     }
-    status_items = not_ok[:200] or [{"label": "every job is ok", "state": "muted"}]
+    status_items = not_ok or [{"label": "every job is ok", "state": "muted"}]
     return {"summary": ("Summary", summary), "sessions": ("Table", table), "jobs": ("Status", {"items": status_items})}
