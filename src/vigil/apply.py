@@ -323,7 +323,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
                       f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it")
     changed = changed_fields(old_spec, spec) if old_spec else ""
     also = f"; {changed}" if changed else ""
-    runs_new = old_spec is None or bool(_WHAT_RUNS & set(changed_keys(_resolved(old_spec), spec)))
+    runs_new = old_spec is None or changes_what_runs(old_spec, spec)
     if existing is None:
         c = Change("add", job.project, job.name, job.label, spec_summary(spec))
     elif existing != new:
@@ -400,6 +400,22 @@ def _within(path: str, root: str) -> bool:
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
 # firing at load, is asked about like a new command (the security critic's third run, 2026-11-08)
 _WHAT_RUNS = {"run", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
+
+
+def changes_what_runs(old_spec: dict, spec: dict) -> bool:
+    """Whether going from the recorded spec to this one changes what a fire executes or how it fires: a key in
+    _WHAT_RUNS, the sha of a script already recorded, or the path of a tool already recorded. A first recording of what
+    an older vigil left out (a script or tool it did not record) is not a change; the tick's own re-record of those
+    never reaches this test (it uses `upgrade_only`)."""
+    if _WHAT_RUNS & set(changed_keys(_resolved(old_spec), spec)):
+        return True
+    old = _comparable(old_spec) or {}
+    new = _as_recorded(old, _comparable(spec) or {})
+    for key in ("programs", "tools"):
+        olds, news = old.get(key) or {}, new.get(key) or {}
+        if any(v is not None and news.get(k) is not None and news[k] != v for k, v in olds.items()):
+            return True
+    return False
 
 
 def _launcher_sha(spec: dict) -> str:

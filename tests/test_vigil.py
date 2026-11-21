@@ -722,6 +722,111 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((code, len(asked)), (1, 1))  # bob's file is still gone
         self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/echo", "other"])
 
+    def _apply_here(self, *flags, tty=False):
+        """`vigil apply` typed in the project's folder; returns (exit code, stdout, stderr)."""
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        out, err = io.StringIO(), io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.proj)
+        try:
+            with mock.patch("sys.stdin.isatty", return_value=tty), mock.patch("builtins.input", lambda p="": "n"), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                code = main(["apply", "--from-checkout", *flags])
+        finally:
+            os.chdir(here)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_changed_script_or_tool_path_is_refused_off_a_terminal(self):
+        """The security critic, 2026-11-21, finding 1: the sha of a recorded script and the path of a recorded tool
+        decide what a fire runs; changing either is new code, for apply and for apply --all, with or without --yes.
+        The first recording of what an older vigil left out stays quiet."""
+        (self.proj / "feed.sh").write_text("echo one\n")
+        script = self.JOB.format(every="1h").replace('run = ["/bin/echo", "tick"]', 'run = ["/bin/sh", "feed.sh"]')
+        applymod.execute(applymod.plan(self.jobs(script)))
+        (self.proj / "feed.sh").write_text("echo two\n")
+        (change,) = applymod.plan(self.jobs(script)).changes
+        self.assertEqual((change.action, change.runs_new_code), ("settings", True))
+        recorded = state.read_spec("demo", "tick")
+        code, _out, err = self._apply_here()
+        self.assertEqual(code, 1, err)
+        self.assertIn("would run new code", err)
+        code, _out, err, _asked = self._apply_all(tty=False)
+        self.assertEqual(code, 1)
+        self.assertIn("1 job would run new code", err)
+        code, _out, err, _asked = self._apply_all("--yes", tty=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(state.read_spec("demo", "tick")["programs"], recorded["programs"])  # nothing recorded
+        # a person on a terminal is asked
+        code, _out, _err = self._apply_here(tty=True)
+        self.assertEqual(code, 1)  # the stand-in answer is no
+        # an older vigil's record without programs: recording them for the first time is quiet
+        state.write_spec(dict(recorded, programs=None))
+        (change,) = applymod.plan(self.jobs(script)).changes
+        self.assertFalse(change.runs_new_code)
+
+    def test_a_changed_tool_path_is_new_code(self):
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        (self.tmp / ".claude-p").mkdir()
+        (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        body = """
+            project = "demo"
+            [job.crit]
+            kind = "agent"
+            brief = "round.md"
+            profile = "p"
+            permission = "plan"
+            at = "03:00"
+            host = "any"
+            owner = "role:po"
+            why = "w"
+        """
+        first, second = self.tmp / "one" / "claude", self.tmp / "two" / "claude"
+        for tool in (first, second):
+            tool.parent.mkdir()
+            tool.write_text("#!/bin/sh\n")
+            tool.chmod(0o755)
+        old = {k: os.environ.get(k) for k in ("VIGIL_CLAUDE",)}
+        try:
+            os.environ["VIGIL_CLAUDE"] = str(first)
+            applymod.execute(applymod.plan(self.jobs(body), force=True))
+            self.assertEqual(state.read_spec("demo", "crit")["tools"]["claude"], str(first))
+            os.environ["VIGIL_CLAUDE"] = str(second)
+            (change,) = applymod.plan(self.jobs(body)).changes
+            self.assertEqual((change.action, change.runs_new_code), ("settings", True))
+            code, _out, err = self._apply_here()
+            self.assertEqual(code, 1, err)
+            self.assertIn("would run new code", err)
+            code, _out, err, _asked = self._apply_all(tty=False)
+            self.assertEqual(code, 1)
+            self.assertIn("1 job would run new code", err)
+            code, _out, err, _asked = self._apply_all("--yes", tty=False)
+            self.assertEqual(code, 1)
+            self.assertEqual(state.read_spec("demo", "crit")["tools"]["claude"], str(first))
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
+
+    def test_apply_all_off_a_terminal_does_not_reload_a_stopped_job(self):
+        """The security critic, 2026-11-21, finding 2: a job the person stopped in one folder stays stopped when a
+        session in another runs `vigil apply --all`; only records that run no new code are rewritten."""
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        ann = self._other_folder("ann", "ann")
+        applymod.execute(applymod.plan(load(ann / "vigil" / "jobs.toml")))
+        launchd.unload("vigil.demo.tick")
+        self.assertNotIn("vigil.demo.tick", launchd.loaded_labels())
+        code, out, err, _asked = self._apply_all(tty=False)
+        self.assertEqual(code, 1)
+        self.assertIn("not applied: a job would be loaded, reloaded or removed", err)
+        self.assertNotIn("vigil.demo.tick", launchd.loaded_labels())
+        self.assertIn("vigil.ann.tick", launchd.loaded_labels())  # the other folder, unchanged, is fine
+        self.assertEqual(self._apply_all("--yes", tty=False)[0], 1)
+        self.assertNotIn("vigil.demo.tick", launchd.loaded_labels())
+
     def test_apply_all_refuses_file_and_force(self):
         code, _out, err, _asked = self._apply_all("--force")
         self.assertEqual(code, 2)
@@ -2903,6 +3008,22 @@ class SyncTests(unittest.TestCase):
         self.git("commit", "-q", "-m", "feed")
         report = sync.run_once()
         self.assertFalse([line for f in report["folders"] for line in f["done"] if "upgrade" in line])
+
+    def test_the_tick_still_records_a_committed_script_change(self):
+        """The security critic, 2026-11-21, finding 1: counting a changed script as new code gates only the by-hand
+        apply; the tick records a committed change in a trusted folder as before."""
+        from vigil import sync
+
+        (self.proj / "feed.sh").write_text("echo one\n")
+        self.commit(self.JOB.replace('["/bin/echo", "tick"]', '["/bin/sh", "feed.sh"]'))
+        sync.run_once()
+        before = state.read_spec("demo", "tick")["programs"]
+        (self.proj / "feed.sh").write_text("echo two\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "feed")
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "applied", entry)
+        self.assertNotEqual(state.read_spec("demo", "tick")["programs"], before)
 
     def test_an_unparseable_config_never_stops_a_refusal_from_being_written(self):
         """The security critic, 2026-11-19, finding 2: a changed program with a config that does not parse is refused

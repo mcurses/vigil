@@ -121,8 +121,9 @@ def sandboxed() -> bool:
 
 def _within(path, folder) -> bool:
     """Whether path is folder or lies under it, by real paths. The sandbox test cannot prove a launchctl stand-in does
-    not forward to the real one; the wall is the run's own consent check, read at every fire from the config under the
-    account's home (a launch agent's environment never carries the sandbox variables)."""
+    not forward to the real one. The plist vigil writes carries VIGIL_STATE_DIR, so one sandbox variable is always set
+    at a fire; the others (and VIGIL_CONFIG) hold only while nothing sets them for the login session. With all of them
+    set, a fire counts as sandboxed and reads its consent from VIGIL_CONFIG instead of the account's home."""
     real, top = Path(_real(path)), Path(_real(folder))
     return real == top or top in real.parents
 

@@ -188,6 +188,13 @@ def cmd_apply_all(args) -> int:
             todo.append((where, mine))  # an unchanged job still gets its launcher and full shas recorded, as apply does
             continue
         new_code = [c for c in mine.changes if c.runs_new_code]
+        reloads = [c for c in mine.changes if c.action in ("add", "update", "remove")]
+        if reloads and not tty and not new_code:
+            # an add, update or remove loads, reloads or unloads a job: a stopped job in another folder stays stopped
+            print(f"\n{where}: refused")
+            _print_plan(mine, verbose=False, grouped=True)
+            refused.append((where, "a job would be loaded, reloaded or removed: run `vigil apply` in that folder"))
+            continue
         if new_code and not tty:
             # off a terminal --all records only what runs no new code, --yes or not: a session's yes vouches for the
             # folder it stands in, never for whatever waits in every other one
