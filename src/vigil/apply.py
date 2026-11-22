@@ -404,18 +404,14 @@ _WHAT_RUNS = {"run", "cwd", "precheck", "agent", "why", "owner", "protected", "s
 
 def changes_what_runs(old_spec: dict, spec: dict) -> bool:
     """Whether going from the recorded spec to this one changes what a fire executes or how it fires: a key in
-    _WHAT_RUNS, the sha of a script already recorded, or the path of a tool already recorded. A first recording of what
-    an older vigil left out (a script or tool it did not record) is not a change; the tick's own re-record of those
-    never reaches this test (it uses `upgrade_only`)."""
+    _WHAT_RUNS, or any difference in the recorded `programs` or `tools` (a script added, dropped, swapped or changed,
+    a tool moved or gone). Quiet only when the old record has no such key at all: an older vigil wrote it before they
+    existed. The tick's own re-record of those never reaches this test (it uses `upgrade_only`)."""
     if _WHAT_RUNS & set(changed_keys(_resolved(old_spec), spec)):
         return True
     old = _comparable(old_spec) or {}
     new = _as_recorded(old, _comparable(spec) or {})
-    for key in ("programs", "tools"):
-        olds, news = old.get(key) or {}, new.get(key) or {}
-        if any(v is not None and news.get(k) is not None and news[k] != v for k, v in olds.items()):
-            return True
-    return False
+    return any(old.get(key) is not None and old[key] != (new.get(key) or {}) for key in ("programs", "tools"))
 
 
 def _launcher_sha(spec: dict) -> str:

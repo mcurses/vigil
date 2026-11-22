@@ -214,6 +214,12 @@ def cmd_apply_all(args) -> int:
         _print_plan(ours, verbose=True, grouped=True)
         refused.append((OWN_JOBS_WORDS, "a builtin job's spec is unreadable: `vigil board connect`, `vigil fleet "
                                         "connect` or `vigil sync on` rewrites it"))
+    elif not tty and any(c.action in ("add", "update", "remove") or c.runs_new_code for c in ours.changes):
+        # vigil's own jobs (the tick, the feeds) are no exception: off a terminal --all loads, reloads and removes nothing
+        print(f"\n{OWN_JOBS_WORDS}: refused")
+        _print_plan(ours, verbose=False, grouped=True)
+        refused.append((OWN_JOBS_WORDS, "a job would be loaded, reloaded or removed: run `vigil apply` in a folder "
+                                        "or `vigil apply --all` in a terminal tab"))
     elif any(c.action != "unchanged" for c in ours.changes):
         print(f"\n{OWN_JOBS_WORDS}:")
         _print_plan(ours, verbose=False, grouped=True)

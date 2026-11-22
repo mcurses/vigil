@@ -827,6 +827,33 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(self._apply_all("--yes", tty=False)[0], 1)
         self.assertNotIn("vigil.demo.tick", launchd.loaded_labels())
 
+    def test_a_swapped_link_or_an_untracked_script_is_new_code(self):
+        """The security critic, 2026-11-22, finding 1: any difference in the recorded scripts or tools is new code,
+        not only a changed sha under the same key; only an old record with no such key at all is quiet."""
+        (self.proj / "one.sh").write_text("echo one\n")
+        (self.proj / "two.sh").write_text("echo two\n")
+        (self.proj / "job.sh").symlink_to("one.sh")
+        script = self.JOB.format(every="1h").replace('run = ["/bin/echo", "tick"]', 'run = ["/bin/sh", "job.sh"]')
+        applymod.execute(applymod.plan(self.jobs(script)))
+        (self.proj / "job.sh").unlink()
+        (self.proj / "job.sh").symlink_to("two.sh")  # the link points at another file: one key gone, one new
+        (change,) = applymod.plan(self.jobs(script)).changes
+        self.assertEqual((change.action, change.runs_new_code), ("settings", True))
+        code, _out, err = self._apply_here()
+        self.assertEqual(code, 1, err)
+        self.assertIn("would run new code", err)
+        code, _out, err, _asked = self._apply_all(tty=False)
+        self.assertEqual((code, "1 job would run new code" in err), (1, True))
+        self.assertEqual(list(state.read_spec("demo", "tick")["programs"]), [str((self.proj / "one.sh").resolve())])
+        # a recorded file that is no longer recorded (taken out of git's index), and a recorded tool that is gone
+        old = state.read_spec("demo", "tick")
+        new = dict(old, programs={})
+        self.assertTrue(applymod.changes_what_runs(old, new))
+        self.assertTrue(applymod.changes_what_runs(dict(old, tools={"claude": "/a/claude"}), dict(old, tools={})))
+        # an older vigil's record with no such key: recording them is quiet
+        older = {k: v for k, v in old.items() if k not in ("programs", "tools")}
+        self.assertFalse(applymod.changes_what_runs(older, dict(old, tools={"claude": "/a/claude"})))
+
     def test_apply_all_refuses_file_and_force(self):
         code, _out, err, _asked = self._apply_all("--force")
         self.assertEqual(code, 2)
@@ -2214,6 +2241,44 @@ class BoardTests(unittest.TestCase):
         self.assertIsNone(board.connected())
         self.assertEqual(board.disconnect(), "not connected")
         self.assertIsNotNone(state.read_spec("vigil", "board-feed"))
+
+    def test_apply_all_off_a_terminal_does_not_reload_vigils_own_stopped_job(self):
+        """The security critic, 2026-11-22, finding 2: the feed (like the tick) is no exception to "off a terminal,
+        apply --all loads, reloads and removes nothing"."""
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        folder = self.tmp / "ann"
+        (folder / "vigil").mkdir(parents=True)
+        (folder / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
+            project = "ann"
+            [job.tick]
+            kind = "script"
+            run = ["/bin/echo", "tick"]
+            every = "1h"
+            host = "any"
+            owner = "role:ann"
+            why = "w"
+        """))
+        applymod.execute(applymod.plan(load(folder / "vigil" / "jobs.toml")))
+        self.assertEqual(main(["board", "connect", "--board", "ann/mac/vigil", "--every", "2m"]), 0)
+        label = state.read_spec("this-mac", "board-feed")["label"]
+        loaded = json.loads((self.tmp / "loaded.json").read_text())
+        (self.tmp / "loaded.json").write_text(json.dumps([l for l in loaded if l != label] + ["vigil.ann.tick"]))
+        out, err = io.StringIO(), io.StringIO()
+        here = os.getcwd()
+        os.chdir(self.tmp)
+        try:
+            with mock.patch("sys.stdin.isatty", return_value=False), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(err):
+                code = main(["apply", "--all", "--yes"])
+        finally:
+            os.chdir(here)
+        self.assertEqual(code, 1, out.getvalue() + err.getvalue())
+        self.assertIn("not applied: a job would be loaded, reloaded or removed", err.getvalue())
+        self.assertNotIn(label, json.loads((self.tmp / "loaded.json").read_text()))
 
     def test_connect_feed_disconnect(self):
         from vigil import board
