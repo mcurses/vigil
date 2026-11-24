@@ -673,7 +673,9 @@ def cmd_internal_run(args) -> int:
         print(f"vigil: {args.project}/{args.job} is no installed job (no spec of {label} in vigil's state directory); "
               "was it removed?", file=sys.stderr)
         return 2
-    return runner.run_job(spec, "launchd")
+    # a press of Run now on vigil's board (press.py) runs as a fire does, not as a run typed at a terminal: committed
+    # instructions only, the precheck too
+    return runner.run_job(spec, args.trigger)
 
 
 def cmd_logs(args) -> int:
@@ -940,6 +942,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("project")
     p.add_argument("job")
+    p.add_argument("--trigger", choices=("launchd", "board"), default="launchd", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_internal_run)
 
     args = ap.parse_args(argv)

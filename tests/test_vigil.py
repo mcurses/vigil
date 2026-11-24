@@ -1355,7 +1355,7 @@ class ApplyTests(unittest.TestCase):
         row = statusmod.job_status(plain, {plain["label"]: None}, state.now())
         self.assertEqual(row["state"], "failing")
         for items in (board.attention_items([row]),
-                      fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())["jobs"][1]["items"]):
+                      fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())["fixes"][1]["items"]):
             self.assertTrue(any(i["state"] == "bad" and "the program it runs changed since apply" in i["detail"]
                                 for i in items), items)
         changes = [c for c in applymod.plan(load(self.proj / "vigil" / "jobs.toml")).changes if c.action != "unchanged"]
@@ -2200,7 +2200,21 @@ def _fake_vinea(dirpath: Path) -> Path:
         refused = (here / "refuse.txt").read_text().split() if (here / "refuse.txt").exists() else []
         if sys.argv[1] == "push" and sys.argv[3] in refused:
             sys.exit("vinea push failed: props: refused")
-        print("ok")
+        revs = json.loads((here / "revs.json").read_text()) if (here / "revs.json").exists() else {{}}
+        if sys.argv[1] == "push":  # as vinea says it: the widget's new revision
+            revs[sys.argv[3]] = revs.get(sys.argv[3], 0) + 1
+            (here / "revs.json").write_text(json.dumps(revs))
+            print(f"{{sys.argv[2]}} {{sys.argv[3]}} rev {{revs[sys.argv[3]]}}")
+        elif sys.argv[1] == "get":  # each widget's revision (or the one in get_rev.txt: written again since)
+            moved = (here / "get_rev.txt").read_text().strip() if (here / "get_rev.txt").exists() else None
+            print(json.dumps({{"widgets": [{{"key": k, "rev": int(moved or r), "owner": "mac-cli"}} for k, r in revs.items()]}}))
+        elif sys.argv[1] == "events":  # the events a test wrote, after --since
+            rows = json.loads((here / "events.json").read_text()) if (here / "events.json").exists() else []
+            since = int(sys.argv[sys.argv.index("--since") + 1]) if "--since" in sys.argv else 0
+            print(json.dumps({{"events": [e for e in rows if e["seq"] > since][:100],
+                              "last_seq": max([0, *(e["seq"] for e in rows)])}}))
+        else:
+            print("ok")
     """))
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     return script
@@ -2216,6 +2230,7 @@ class BoardTests(unittest.TestCase):
             "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp)),
             "VIGIL_VINEA": str(_fake_vinea(self.tmp)),
             "VIGIL_AXOS": str(self.tmp / "no-axos"),  # never the real axos
+            "VIGIL_MEUM": str(self.tmp / "no-meum"),  # nor the real meum
         }
         self._old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
@@ -2350,7 +2365,7 @@ class BoardTests(unittest.TestCase):
         by_key = {c["argv"][2]: json.loads(c["stdin"]) for c in pushes}
         flags = {c["argv"][2]: c["argv"][3:] for c in pushes}
         self.assertEqual((by_key["summary"]["status"], by_key["summary"]["state"]), ("nothing needs you", "ok"))  # role:dev's
-        self.assertEqual(by_key["attention"]["items"][0]["label"], "demo/j")
+        self.assertEqual(by_key["fixes"]["items"][0]["title"], "demo/j")
         rows = by_key["jobs"]["rows"]
         self.assertEqual([r["job"] for r in rows], ["j", "board-feed"])
         self.assertEqual(rows[0]["state"], {"state": "bad", "text": "failing"})
@@ -2369,10 +2384,11 @@ class BoardTests(unittest.TestCase):
         # a job that is gone loses its card on the next feed; the others are pushed again
         state.remove_spec("demo", "j")
         self.assertEqual(main(["board", "feed"]), 0)
-        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] == "rm"], [["rm", "ann/mac/vigil", demo_key]])
+        self.assertEqual([c["argv"] for c in self.calls() if c["argv"][0] == "rm"],
+                         [["rm", "ann/mac/vigil", "attention"], ["rm", "ann/mac/vigil", demo_key]])  # the old list once
         self.assertEqual([c["argv"][2] for c in self.calls() if c["argv"][0] == "push"].count(feed_key), 2)
         self.assertEqual(main(["board", "feed"]), 0)
-        self.assertEqual(len([c for c in self.calls() if c["argv"][0] == "rm"]), 1)  # removed once
+        self.assertEqual(len([c for c in self.calls() if c["argv"][0] == "rm"]), 2)  # removed once
         self.assertEqual(sum(by_key["runs"]["series"][1]["data"]), 1)  # one failed run today
         self.assertNotIn("usage", by_key)  # retired in 0.7.4 with the per-run usage delta: tokens are the cost
 
@@ -2458,8 +2474,8 @@ class BoardTests(unittest.TestCase):
         first = os.environ["VIGIL_VINEA"]
         board.connect("ann/mac/vigil")
         spec = state.read_spec("this-mac", "board-feed")
-        self.assertEqual(spec["tools"], {"vinea": first})
-        self.assertEqual(set(board.feed_spec("ann/mac/fleet", None, "fleet")["tools"]), {"vinea", "claude", "axos"})
+        self.assertEqual(spec["tools"], {"vinea": first, "axos": os.environ["VIGIL_AXOS"], "meum": os.environ["VIGIL_MEUM"]})
+        self.assertEqual(set(board.feed_spec("ann/mac/fleet", None, "fleet")["tools"]), {"vinea", "claude", "axos", "meum"})
         # another vinea on the PATH (or in the override) later changes nothing for the installed feed
         other = self.tmp / "other"
         other.mkdir()
@@ -2476,7 +2492,7 @@ class BoardTests(unittest.TestCase):
             self.assertTrue((other / "vinea.log").exists())
             self.assertIsNone(statusmod._drift(spec))  # quiet: the run is the same
             self.assertEqual(statusmod._drift_and_refused(spec)[2][0]["text"],
-                             "bare program name vinea, looked up at each run: re-record with `vigil apply` in any folder")
+                             "bare program name vinea, axos, meum, looked up at each run: re-record with `vigil apply` in any folder")
         finally:
             os.environ["VIGIL_VINEA"] = first
         # an agent job's claude: recorded, and preferred over any lookup
@@ -2501,13 +2517,13 @@ class BoardTests(unittest.TestCase):
         from vigil import board
 
         status_schema = {"type": "object", "properties": {"items": {"type": "array", "maxItems": 50, "items": {
-            "type": "object", "properties": {"label": {"type": "string", "maxLength": 40},
+            "type": "object", "properties": {"title": {"type": "string", "maxLength": 40},
                                              "detail": {"type": "string", "maxLength": 100}}}}}}
         summary_schema = {"type": "object", "properties": {
             "status": {"type": "string", "maxLength": 20}, "line": {"type": "string", "maxLength": 60},
             "figures": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {
                 "value": {"anyOf": [{"type": "string", "maxLength": 10}, {"type": "number"}]}}}}}}
-        (self.tmp / "schemas.json").write_text(json.dumps({"Status": status_schema, "Summary": summary_schema}))
+        (self.tmp / "schemas.json").write_text(json.dumps({"List": status_schema, "Summary": summary_schema}))
         spec = {"project": "demo", "job": "long", "label": "vigil.demo.long", "kind": "script", "schedule": {"every_s": 60},
                 "host": ["any"], "owner": "", "why": "w", "root": str(self.tmp), "run": ["/bin/true"],
                 "cwd": str(self.tmp), "timeout_s": None,
@@ -2523,8 +2539,8 @@ class BoardTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"1 of \d+ widgets not pushed: tokens: vinea push failed"):
             board.feed("ann/mac/vigil")
         pushed = {c["argv"][2]: json.loads(c["stdin"]) for c in self.calls() if c["argv"][0] == "push"}
-        self.assertTrue({"summary", "attention", "jobs", "runs"} <= set(pushed), set(pushed))
-        details = [i.get("detail", "") for i in pushed["attention"]["items"]]
+        self.assertTrue({"summary", "fixes", "jobs", "runs"} <= set(pushed), set(pushed))
+        details = [i.get("detail", "") for i in pushed["fixes"]["items"]]
         self.assertTrue(all(len(d) <= 100 for d in details), details)
         self.assertTrue(any(d.endswith("…") and len(d) == 100 for d in details), details)
         # the cut itself: length in UTF-16 units as a JavaScript validator counts it, the branch of an anyOf that
@@ -2596,7 +2612,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(rows[1]["folder"], "x")
         summary = w["summary"][1]
         self.assertEqual((summary["status"], summary["state"]), ("2 need you", "waiting"))  # a job of his own (no owner) failed
-        self.assertEqual(w["jobs"][1]["items"][0]["label"], "demo/j")  # the feed itself is not a job to look at
+        self.assertEqual(w["fixes"][1]["items"][0]["title"], "demo/j")  # the feed itself is not a job to look at
         quiet = fleet.widgets({"host": "mac", "jobs": []}, ([listing[0], listing[3]], None), state.now())["summary"][1]
         self.assertEqual((quiet["status"], quiet["state"]), ("all quiet", "ok"))
         self.assertTrue(all(f["tone"] == "muted" for f in quiet["figures"]))
@@ -2669,7 +2685,7 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(summary([dict(printed, owner="")])[:2], ("1 needs a macOS grant", "waiting"))
         self.assertEqual(summary([dict(drifted, next_refused=False)])[:2], ("nothing needs you", "ok"))  # the field decides
         w = board.widgets({"host": "mac", "jobs": others + [mine]}, [], state.now())
-        self.assertEqual(len(w["attention"][1]["items"]), 4)  # the list still shows every job
+        self.assertEqual(len(w["fixes"][1]["items"]), 4)  # the list still shows every job
         self.assertEqual(w["summary"][1]["line"], "p/report failed last run")
 
         quiet = fleet.widgets({"host": "mac", "jobs": others}, ([], None), state.now())["summary"][1]
@@ -2821,7 +2837,7 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         from vigil import board
         w = board.widgets({"host": "mac", "jobs": []}, [], state.now())
         self.assertEqual(w["summary"][1]["status"], "nothing installed")
-        self.assertEqual(w["attention"][1]["items"], [{"label": "nothing needs a look", "state": "ok"}])
+        self.assertEqual(w["fixes"][1]["items"], [{"title": "nothing needs a look", "state": "ok"}])
         self.assertEqual(w["jobs"][1]["rows"], [])
         self.assertEqual([k for k in w if k.startswith("job-")], [])  # no job, no card
 
@@ -2904,6 +2920,304 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         w = board.widgets({"host": "mac", "jobs": []}, [], now)
         self.assertEqual(w["week"][0], "Week")
         self.assertEqual(w["week"][1]["entries"], [])
+
+
+def _fake_tool(dirpath: Path, name: str, says: str = "") -> Path:
+    """A stand-in for axos or meum: records its argv as one JSON line in <name>.log and prints `says`."""
+    script = dirpath / name
+    script.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import sys, json
+        with open({str(dirpath / (name + '.log'))!r}, 'a') as f:
+            f.write(json.dumps(sys.argv[1:]) + '\\n')
+        print({says!r})
+    """))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+@unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+class PressTests(unittest.TestCase):
+    """The boards' "Needs a look" list with buttons (2026-11-24), and the owner's five conditions on a press: vigil's
+    writer, an operator and the revision vigil wrote; the item id only a key into vigil's records; each press once and
+    none older than ten minutes; Run now only for a job that waits for no yes; Open in terminal on this Mac only,
+    never typing the answer."""
+
+    tearDown, calls = BoardTests.tearDown, BoardTests.calls
+
+    def setUp(self):
+        BoardTests.setUp(self)
+        self.seq = 0
+
+    def _job(self, job: str, owner: str = "role:ann/demo/dev", result: str = "failed") -> dict:
+        (self.tmp / "proj").mkdir(exist_ok=True)
+        spec = {"project": "demo", "job": job, "label": f"vigil.demo.{job}", "kind": "script",
+                "schedule": {"every_s": 3600}, "host": ["any"], "owner": owner, "why": "w", "root": str(self.tmp / "proj"),
+                "run": ["/bin/true"], "cwd": str(self.tmp / "proj"), "timeout_s": None, "run_at_load": False,
+                "restart_delay_s": 10, "precheck": None, "agent": {}, "applied_at": state.iso(state.now())}
+        state.write_spec(spec)
+        state.ensure_dir(state.job_dir("demo", job))
+        (state.job_dir("demo", job) / "heartbeat.json").write_text(json.dumps(
+            {"last_result": result, "last_exit": 1, "last_error": "the server said no", "consecutive_failures": 1,
+             "last_start": state.iso(state.now() - dt.timedelta(minutes=30)),
+             "last_end": state.iso(state.now() - dt.timedelta(minutes=29))}))
+        return spec
+
+    def _connect(self, loaded=("j",)):
+        """A board fed by vigil with the recorded axos and meum stand-ins, demo/j failing (owned by a role) and demo/k
+        failing and not loaded (it waits for an apply); the first feed sets the cursor and writes the list."""
+        from vigil import board, press
+
+        self._job("j")
+        self._job("k")
+        board.connect("ann/mac/vigil")
+        db = self.tmp / "loaded.json"
+        db.write_text(json.dumps(json.loads(db.read_text()) + [f"vigil.demo.{j}" for j in loaded]))
+        feed = state.read_spec("this-mac", "board-feed")
+        feed["tools"].update(axos=str(_fake_tool(self.tmp, "axos", '{"id": 7, "result": "sent"}')),
+                             meum=str(_fake_tool(self.tmp, "meum", "opened")))
+        state.write_spec(feed)
+        self.spawned = []
+        self._old_spawn = press._spawn
+        press._spawn = lambda argv, cwd: self.spawned.append(argv)
+        self.addCleanup(setattr, press, "_spawn", self._old_spawn)
+        board.feed("ann/mac/vigil")
+        return {i["title"]: i for i in self.items()}
+
+    def items(self):
+        pushes = [c for c in self.calls() if c["argv"][:1] == ["push"] and c["argv"][2] == "fixes"]
+        return json.loads(pushes[-1]["stdin"])["items"]
+
+    def press(self, item: str, button: str, ago_s: int = 5, **payload):
+        """A press as vinea records it (POST /api/press): widget = the list's key, the payload carries the owner
+        and rev of the widget at the press, the actor is the device login."""
+        rows = json.loads((self.tmp / "events.json").read_text()) if (self.tmp / "events.json").exists() else []
+        self.seq += 1
+        rev = json.loads((self.tmp / "revs.json").read_text()).get("fixes") if (self.tmp / "revs.json").exists() else None
+        p = {"button": button, "label": "x", "item": item, "owner": "mac-cli", "rev": rev, "person": "ann", "operator": True}
+        p.update(payload)
+        rows.append({"seq": 100 + self.seq, "board": "ann/mac/vigil", "widget": "fixes", "kind": "press", "payload": p,
+                     "actor": "device:phone", "at": state.iso(state.now() - dt.timedelta(seconds=ago_s))})
+        (self.tmp / "events.json").write_text(json.dumps(rows))
+
+    def feed(self):
+        from vigil import board
+        board.feed("ann/mac/vigil")
+        return {i["title"]: i for i in self.items()}
+
+    def log(self, name):
+        f = self.tmp / f"{name}.log"
+        return [json.loads(l) for l in f.read_text().splitlines()] if f.exists() else []
+
+    def test_each_item_says_whose_fix_it_is_with_its_command_and_buttons(self):
+        items = self._connect()
+        j, k = items["demo/j"], items["demo/k"]
+        self.assertIn("Its owner role:ann/demo/dev fixes it", j["detail"])
+        self.assertEqual([a["id"] for a in j["actions"]], ["run", "tell"])
+        self.assertEqual(j["actions"][1]["label"], "Tell dev")
+        self.assertTrue(all(a["guests"] is False for a in j["actions"]))
+        self.assertNotIn("steps", j)
+        self.assertIn("Yours, on the terminal", k["detail"])
+        self.assertIn("No run from the board", k["detail"])
+        self.assertEqual([a["id"] for a in k["actions"]], ["open"])  # no Run now, no Tell: it waits for a yes
+        self.assertIn("Opens a tab on the Mac", k["actions"][0]["confirm"])
+        self.assertEqual(k["steps"][0]["command"], f"cd {self.tmp / 'proj'} && vigil apply")
+        self.assertTrue(all(len(i["detail"]) <= 400 for i in items.values()))
+        from vigil import press
+        long = dict(statusmod.job_status(state.read_spec("demo", "j"), {"vigil.demo.j": None}, state.now()),
+                    last_error="z" * 900)
+        self.assertEqual(len(press.fix_items([long], None, {})[0][0]["detail"]), 400)
+        mine = dict(long, owner="")
+        it = press.fix_items([mine], None, {"tools": {"axos": "/x/axos"}})[0][0]
+        self.assertIn("Yours to fix", it["detail"])
+        self.assertEqual([a["id"] for a in it["actions"]], ["run"])  # no Tell for one's own job
+
+    def test_run_now_tell_and_open_act_once_from_vigils_records(self):
+        items = self._connect()
+        j, k = items["demo/j"]["id"], items["demo/k"]["id"]
+        # the payload's other words name nothing: job, folder, owner and command come from vigil's records
+        self.press(j, "run", job="evil/x", command="rm -rf ~", folder="/")
+        self.press(j, "tell", to="role:ann/other/x", summary="said by ann")
+        self.press(k, "open", cwd="/", command="vigil apply --yes")
+        after = self.feed()
+        self.assertEqual(self.spawned, [[sys.executable, "-P", "-m", "vigil", "_run", "demo", "j", "--trigger", "board"]])
+        told = self.log("axos")
+        self.assertEqual(len(told), 1)
+        argv = told[0]
+        self.assertEqual(argv[:5], ["send", "--name", "vigil", "--to", "role:ann/demo/dev"])
+        body = argv[argv.index("--body") + 1]
+        self.assertIn("the server said no", body)
+        self.assertIn("not a person's", body)
+        self.assertNotIn("said by ann", " ".join(argv))
+        self.assertEqual(self.log("meum"), [["tab", "new", "--cwd", str(self.tmp / "proj"), "--command", "vigil apply"]])
+        self.assertIn("told role:ann/demo/dev (message 7)", after["demo/j"]["meta"][0]["value"])  # its last press
+        self.assertIn("opened a tab on the Mac running vigil apply", after["demo/k"]["meta"][0]["value"])
+        # condition 3: the next feed acts on none of them again
+        self.feed()
+        self.assertEqual((len(self.spawned), len(self.log("axos")), len(self.log("meum"))), (1, 1, 1))
+        # a run a press started shows on the item with its exit code once it ended
+        self.press(j, "run")
+        self.assertIn("run started", self.feed()["demo/j"]["meta"][0]["value"])
+        hb = state.job_dir("demo", "j") / "heartbeat.json"
+        h = json.loads(hb.read_text())
+        h.update(last_start=state.iso(state.now() + dt.timedelta(seconds=1)), last_result="failed", last_exit=3)
+        hb.write_text(json.dumps(h))
+        self.assertRegex(self.feed()["demo/j"]["meta"][0]["value"], r"ran \d\d:\d\d: failed \(exit 3\)$")
+
+    def test_only_vigils_writer_an_operator_and_the_written_revision_act(self):
+        """Condition 1."""
+        items = self._connect()
+        j = items["demo/j"]["id"]
+        self.press(j, "run", owner="someone-else")      # another writer's widget: not vigil's list, not shown
+        self.press(j, "run", operator=False)            # a guest
+        self.press(j, "run", rev=2)                      # a list vinea holds at another revision
+        self.press(j, "run", rev="1")                    # not a number
+        lines = self._lines()
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(len(lines), 3, lines)
+        self.assertIn("pressed by a login vigil does not act for", lines[0])
+        self.assertIn("the list changed before the press was read", lines[1])
+        self.assertIn("the list changed before the press was read", self.feed()["demo/j"]["meta"][0]["value"])
+        # and nothing acts when the list was written again between vigil's push and its read-back (by anyone):
+        # vigil cannot tell that the writer at that revision was itself
+        from vigil import press
+        (self.tmp / "get_rev.txt").write_text("99\n")
+        self.feed()
+        self.assertEqual(press.load("board")["written"], {})
+        self.press(j, "run", rev=99)
+        self.press(j, "run")
+        self.feed()
+        self.assertEqual(self.spawned, [])
+
+    def _lines(self):
+        import contextlib
+        import io
+        from vigil import board
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            board.feed("ann/mac/vigil")
+        return [l for l in out.getvalue().splitlines() if l.startswith("press ")]
+
+    def test_the_item_id_is_only_a_key_into_what_vigil_wrote(self):
+        """Condition 2."""
+        from vigil import press
+
+        items = self._connect()
+        self.press("demo-j", "run")                        # a name, not a key vigil wrote
+        self.press(press.item_id("j", "/|evil/x"), "run")  # a key of a job vigil did not list
+        self.press(items["demo/j"]["id"], "open")          # a button the item did not have
+        lines = self._lines()
+        self.assertEqual(self.spawned, [])
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("that button was not on the item", lines[0])
+        # the job is read again at the act: one removed since the list was written is not run
+        self.press(items["demo/j"]["id"], "run")
+        state.remove_spec("demo", "j")
+        self.assertIn("no longer installed", self._lines()[0])
+        self.assertEqual(self.spawned, [])
+
+    def test_a_press_acts_once_and_none_read_late_or_from_before_the_feed(self):
+        """Condition 3."""
+        from vigil import press
+
+        self._job("j")
+        self.press("x", "run", ago_s=3600)  # a press from before the feed ever read: never acted on
+        items = self._connect()
+        self.assertEqual(press.load("board")["cursor"], 101)
+        j = items["demo/j"]["id"]
+        self.press(j, "run", ago_s=20 * 60)  # read twenty minutes late: the feed was down
+        self.press(j, "run", ago_s=-600)     # from the future: a clock vigil cannot trust
+        lines = self._lines()
+        self.assertEqual(self.spawned, [])
+        self.assertIn("not carried out: the press was read 20 min later", lines[0])
+        self.assertIn("not carried out", lines[1])
+        self.press(j, "run")
+        self.feed()
+        self.feed()
+        self.assertEqual(len(self.spawned), 1)
+        # the cursor is saved before the act: a run that dies in the act does not act again
+        self.press(j, "tell")
+        old = press._tell
+        press._tell = lambda *a: (_ for _ in ()).throw(SystemExit("died"))
+        try:
+            with self.assertRaises(SystemExit):
+                self.feed()
+        finally:
+            press._tell = old
+        self.feed()
+        self.assertEqual(self.log("axos"), [])
+
+    def test_run_now_never_runs_a_job_that_waits_for_a_yes(self):
+        """Condition 4: a job held, refused, changed since apply or waiting for a trust gets no run from a press, even
+        one forged with the button; its item says it needs the terminal."""
+        from vigil import press
+
+        self._connect()
+        spec = state.read_spec("demo", "j")
+        base = statusmod.job_status(spec, {"vigil.demo.j": None}, state.now())
+        cases = {"unloaded": dict(base, state="unloaded"), "drift": dict(base, drift="the brief changed"),
+                 "refused": dict(base, next_refused=True), "apply": dict(base, needs="apply"),
+                 "trust": dict(base, needs="trust"), "python": dict(base, needs="python")}
+        for name, row in cases.items():
+            with self.subTest(name):
+                item = press.fix_items([row], None, {"tools": {"axos": "/x", "meum": "/y"}})[0][0]
+                self.assertNotIn("run", [a["id"] for a in item.get("actions", [])])
+                self.assertIn("Yours, on the terminal", item["detail"])
+                self.assertIn("No run from the board", item["detail"])
+                self.assertTrue(item["steps"][0]["command"])
+                said, _ = press.act({"job": ["demo", "j"]}, "run", None, {"jobs": [row]}, 1, "phone")
+                self.assertTrue(said.startswith("not carried out: needs the terminal"), said)
+        held = dict(base, state="held")
+        self.assertNotIn("actions", press.fix_items([held], None, {})[0][0])
+        self.assertIn("not carried out", press.act({"job": ["demo", "j"]}, "run", None, {"jobs": [held]}, 1, "p")[0])
+        self.assertEqual(self.spawned, [])
+        # Claude's folder trust: the command that opens Claude there, and no run
+        agent_spec = dict(spec, kind="agent", agent={"account": "default", "add_dirs": []})
+        home = self.tmp / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude.json").write_text(json.dumps({"projects": {}}))
+        os.environ["CLAUDE_PROFILE_HOME"] = str(home)
+        self.addCleanup(os.environ.pop, "CLAUDE_PROFILE_HOME", None)
+        why, steps, _apply = press.waits(base, agent_spec)
+        self.assertIn("Claude has not trusted", why)
+        self.assertEqual(steps[0]["command"], f"cd {self.tmp / 'proj'} && claude")
+        # and a pressed run goes as a fire does, not as a run typed at a terminal (committed instructions only)
+        from vigil.cli import main
+        seen = []
+        old = runner.run_job
+        runner.run_job = lambda spec, trigger: seen.append((spec["job"], trigger)) or 0
+        try:
+            self.assertEqual(main(["_run", "demo", "j", "--trigger", "board"]), 0)
+        finally:
+            runner.run_job = old
+        self.assertEqual(seen, [("j", "board")])
+
+    def test_open_in_terminal_opens_a_tab_on_this_mac_and_never_answers(self):
+        """Condition 5."""
+        items = self._connect()
+        k = items["demo/k"]
+        self.assertEqual(k["actions"][0]["confirm"],
+                         f"Opens a tab on the Mac running vigil apply in {os.path.realpath(self.tmp / 'proj')}")
+        self.press(k["id"], "open")
+        self.feed()
+        argv = self.log("meum")[0]
+        self.assertEqual(argv, ["tab", "new", "--cwd", str(self.tmp / "proj"), "--command", "vigil apply"])
+        self.assertFalse(any(a in ("y", "yes", "--yes") or "\n" in a for a in argv))
+        # once applied (launchd has it), a press of the same item no longer opens anything
+        db = self.tmp / "loaded.json"
+        db.write_text(json.dumps(json.loads(db.read_text()) + ["vigil.demo.k"]))
+        self.press(k["id"], "open")
+        self.assertIn("no longer waits for an apply", self._lines()[0])
+        self.assertEqual(len(self.log("meum")), 1)
+        # without a recorded meum there is no button
+        from vigil import board
+        feed = state.read_spec("this-mac", "board-feed")
+        feed["tools"]["meum"] = None
+        state.write_spec(feed)
+        db.write_text(json.dumps([l for l in json.loads(db.read_text()) if l != "vigil.demo.k"]))
+        board.feed("ann/mac/vigil")
+        self.assertNotIn("actions", {i["title"]: i for i in self.items()}["demo/k"])
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
@@ -3763,7 +4077,7 @@ class AgentRunTests(unittest.TestCase):
         def seen(spec):
             row = statusmod.job_status(spec, {spec["label"]: None}, now)
             data = {"host": "mac", "jobs": [row]}
-            strip = fleet.widgets(data, ([], None), now)["jobs"][1]["items"]
+            strip = fleet.widgets(data, ([], None), now)["fixes"][1]["items"]
             return row, board.attention_items([row]), strip
 
         bypass = self.spec(permission="bypassPermissions", folder_settings=fs)
@@ -3780,7 +4094,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("CLAUDE.local.md", row["drift"])
         for where in (items, strip):
             self.assertTrue(any(i["state"] == "bad" and "CLAUDE.local.md" in i["detail"] for i in where), where)
-            self.assertTrue(any(i["detail"].startswith("drift: ") and "vigil apply" in i["detail"] for i in where), where)
+            self.assertTrue(any("drift: " in i["detail"] and "vigil apply" in i["detail"] for i in where), where)
         for mode in ("auto", "acceptEdits"):
             with self.subTest(mode=mode):
                 spec = self.spec(permission=mode, folder_settings=fs)
@@ -4695,8 +5009,8 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual(row["drift"], f"recorded by an older vigil: run `vigil apply` in {self.repo}")
         self.assertEqual((row["next_refused"], row["quiet"]), (False, None))
         w = fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())
-        item = next(i for i in w["jobs"][1]["items"] if "older vigil" in i["detail"])
-        self.assertEqual((item["label"], item["state"]), ("demo/daily", "warn"))
+        item = next(i for i in w["fixes"][1]["items"] if "older vigil" in i["detail"])
+        self.assertEqual((item["title"], item["state"]), ("demo/daily", "warn"))
         self.assertEqual(runner.run_job(spec, "manual"), 0)
         self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
 
@@ -4732,8 +5046,8 @@ class AgentRunTests(unittest.TestCase):
             self.assertIn("the folder's Claude files changed since apply (.mcp.json)", row["drift"])
             self.assertIn(f"approve with `vigil apply` in {self.repo}", row["drift"])
             w = fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())
-            item = next(i for i in w["jobs"][1]["items"] if i["detail"].startswith("drift:"))  # beside its "unloaded" item
-            self.assertEqual(item["label"], "demo/daily")
+            item = next(i for i in w["fixes"][1]["items"] if "drift:" in i["detail"])  # with its "unloaded" line
+            self.assertEqual(item["title"], "demo/daily")
             self.assertEqual(item["state"], "warn")  # waits for the person, like a session that waits
             self.assertIn("drift: the next run is refused", item["detail"])
             self.assertIn("vigil apply", item["detail"])
@@ -5016,7 +5330,7 @@ class AgentRunTests(unittest.TestCase):
             self.assertEqual(items[0]["label"], "demo/daily")
             from vigil import fleet
             w = fleet.widgets({"host": "mac", "jobs": [st]}, ([], None), state.now())
-            self.assertEqual(w["jobs"][1]["items"][0]["detail"].split(":")[0], "due, but the profile's usage was over the job's limit")
+            self.assertEqual(w["fixes"][1]["items"][0]["detail"].split(":")[0], "due, but the profile's usage was over the job's limit")
             state.update_heartbeat("demo", "daily", last_end=state.iso(state.now() - dt.timedelta(minutes=30)))
             self.assertEqual(statusmod.job_status(spec, {"vigil.demo.daily": None}, state.now())["state"], "late")  # no fire since
             # a precheck skip is "nothing to do" and does count

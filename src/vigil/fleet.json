@@ -2,13 +2,13 @@
   "board": "fleet",
   "title": "Fleet",
   "question": "Does any Claude session or job on this Mac need you right now?",
-  "description": "Every live Claude session on this Mac and every vigil job that is not ok, grey unless something waits for you. Read only. Fed by `vigil fleet feed`, a vigil job installed by `vigil fleet connect`.",
+  "description": "Every live Claude session on this Mac and every vigil job that is not ok, grey unless something waits for you. Its list's buttons run a job, tell a job's owner or open a terminal on this Mac. Fed by `vigil fleet feed`, a vigil job installed by `vigil fleet connect`.",
   "sections": [
     { "id": "now", "title": "Now" }
   ],
   "widgets": [
     { "key": "summary", "type": "Summary", "section": "now", "order": 10, "size": "full", "emphasis": "hero", "source": "claude agents --json; vigil status --json", "why": "how many things wait for you, and whether anything does" },
     { "key": "sessions", "type": "Table", "title": "Sessions", "section": "now", "order": 20, "size": "full", "source": "claude agents --json", "why": "which session waits for you, where it works, and how to get to its terminal" },
-    { "key": "jobs", "type": "Status", "title": "Jobs that are not ok", "section": "now", "order": 30, "size": "full", "source": "vigil status --json", "why": "a late or failing job needs a look even when no session asks" }
+    { "key": "fixes", "type": "List", "title": "Needs a look", "section": "now", "order": 30, "size": "full", "source": "vigil status --json", "why": "what needs a look, whose fix it is, and the button or command that fixes it" }
   ]
 }

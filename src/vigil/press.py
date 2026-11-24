@@ -1,0 +1,489 @@
+"""The boards' "Needs a look" list, each job on it fixable from the board: what happened, whose fix it is, the exact
+command where the fix needs a terminal, and up to three buttons (Run now, Tell <owner>, Open in terminal).
+
+A press is a vinea event; the feed that wrote the list reads the events on its next run and acts. The owner's
+conditions (2026-11-24), each kept here:
+
+1. A press acts only when its payload names vigil's writer as the widget's owner, operator is true, and rev is the
+   revision this feed last wrote. Anything else is not acted on.
+2. The item id is only a key into what this feed recorded when it wrote the list: the job, folder, owner and command
+   come from vigil's own records (spec, status), never from text on the board or in the event.
+3. Each press acts once (a cursor, saved before the act). A press older than MAX_AGE_S when read is not carried out
+   and its item says so: a feed that was down runs none of the presses it missed.
+4. Run now starts only a job that waits for no yes: one held, refused, changed since apply or waiting for a trust
+   gets no run, and its item says it needs the terminal. The run itself refuses what apply did not record, as always.
+5. Open in terminal opens a tab on this Mac (meum is local) running `vigil apply`; it never types the answer. The
+   press does not say which device it came from beyond the device login's name, so the button says it opens on the Mac.
+
+What vigil keeps: presses.json beside the feed's state (the cursor, the revision and the item keys of its last
+write, and the last press per item for an hour). Nothing else.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+
+from vigil import config, state
+
+LIST_KEY = "fixes"     # the List widget on both boards; the Status lists before it were "attention" and "jobs"
+OLD_KEYS = {"board": "attention", "fleet": "jobs"}
+MAX_AGE_S = 600        # a press read later than this is not carried out
+RESULT_KEEP_S = 3600   # how long an item shows what its last press did
+DETAIL_MAX = 400       # vinea refuses a List item's detail over 400 characters (its schema still says 4000)
+MOST_PER_RUN = 10      # presses acted on in one feed run; the rest are said to be too many
+LABELS = {"run": "Run now", "tell": "Tell", "open": "Open in terminal"}
+
+
+# ---- the items ---------------------------------------------------------------------------------------------------
+
+def item_id(kind: str, key: str) -> str:
+    """An opaque key for an item, fixed for a job or folder: vinea's pattern, and nothing a press could steer."""
+    return kind + hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def _cut(text: str, n: int = DETAIL_MAX) -> str:
+    return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def _detail(what: str, whose: str) -> str:
+    """What happened, then whose fix it is: the second part is never cut away by a long reason."""
+    tail = f". {whose}."
+    return _cut(what, DETAIL_MAX - len(tail)) + tail
+
+
+def _q(path: str) -> str:
+    """A folder for a command line: ~ kept readable where it is plain, quoted otherwise."""
+    short = config.short(path)
+    return "~/" + shlex.quote(short[2:]) if short.startswith("~/") else shlex.quote(path)
+
+
+def _profile_prefix(spec: dict) -> str:
+    from vigil.agent import profile_dir
+
+    account = ((spec.get("agent") or {}).get("account")) or "default"
+    return "" if account == "default" else f"CLAUDE_CONFIG_DIR={_q(str(profile_dir(account)))} "
+
+
+def _untrusted(spec: dict | None) -> list[str]:
+    """The folders of an agent job that its Claude profile has not trusted (cwd and added folders), from Claude's own
+    record; [] when it cannot tell, so nobody is sent to a prompt on a guess."""
+    if not spec or spec.get("kind") != "agent":
+        return []
+    from vigil.agent import folder_trusted
+
+    account = (spec.get("agent") or {}).get("account") or "default"
+    folders = [spec.get("cwd") or spec.get("root"), *((spec.get("agent") or {}).get("add_dirs") or [])]
+    return [f for f in dict.fromkeys(folders) if f and folder_trusted(account, f) is False]
+
+
+def waits(j: dict, spec: dict | None) -> tuple[str, list[dict], bool] | None:
+    """(why, steps, apply) when the job waits for the person's yes on a terminal, else None. `apply`: the yes is a
+    `vigil apply` in the job's folder (the only case Open in terminal is offered for). All from vigil's records: the
+    status row's state, drift and needs, the spec's folders; never from an error's text."""
+    from vigil.board import _needs
+
+    folder = j.get("root") or ""
+    own = bool(folder) and not j.get("file")  # vigil's own jobs: an apply in any folder records them
+    apply_step = [{"text": "Approve what changed: vigil names it and asks, you answer on the terminal",
+                   "command": "vigil apply" if own or not folder else f"cd {_q(folder)} && vigil apply"}]
+    if j["state"] in ("unloaded", "unreadable"):
+        return "launchd does not have it as applied", apply_step, not own
+    if j.get("drift") or j.get("next_refused"):
+        return "it changed since your vigil apply", apply_step, not own
+    needs = _needs(j)
+    if needs == "apply":
+        return "a run was refused until your vigil apply", apply_step, not own
+    if needs == "trust":
+        return "its folder lost your consent", [{"text": "Consent to the folder's jobs again", "command": f"vigil trust {_q(folder)}"}], False
+    if needs == "python":
+        return "vigil's interpreter changed", [{"text": "Record the interpreter once", "command": "vigil python install"}], False
+    if needs == "login":
+        return "its Claude profile is not logged in", [{"text": "Log the profile in with /login, then quit",
+                                                        "command": _profile_prefix(spec or {}) + "claude"}], False
+    if needs == "grant":
+        return "macOS has not granted it access", [{"text": "Allow the program `vigil status -v` names in System Settings, Privacy & Security"}], False
+    if j["state"] == "failing":
+        folders = _untrusted(spec)
+        if folders:
+            return (f"Claude has not trusted {', '.join(config.short(f) for f in folders)}",
+                    [{"text": f"Open Claude once in {config.short(f)}, accept the trust prompt, then quit",
+                      "command": f"cd {_q(f)} && {_profile_prefix(spec or {})}claude"} for f in folders], False)
+    return None
+
+
+def _whose(j: dict, me: str | None) -> str:
+    from vigil.board import mine
+
+    owner = (j.get("owner") or "").strip()
+    if mine(j, me):
+        return "Yours to fix"
+    return f"Its owner {owner} fixes it" if owner else "Its owner fixes it"
+
+
+def _tell_label(owner: str) -> str:
+    return _cut("Tell " + owner.removeprefix("role:").split("/")[-1], 40)
+
+
+def _result_line(r: dict, row: dict | None) -> str:
+    """What the item's last press did, with a run's outcome once it ended (from the job's own status)."""
+    text = r["text"]
+    since = state.parse_iso(r.get("run_from"))
+    if since and row:
+        cur, last = state.parse_iso(row.get("current_start")), state.parse_iso(row.get("last_start"))
+        if row["state"] == "running" and cur and cur >= since:
+            text = f"running since {_hhmm(row['current_start'])}"
+        elif last and last >= since and row.get("last_result"):
+            text = f"ran {_hhmm(row['last_start'])}: {row['last_result']}" + (
+                f" (exit {row['last_exit']})" if row.get("last_exit") is not None else "")
+    return _cut(f"{_hhmm(r['at'])}: {text}", 120)
+
+
+def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: str | None = None) -> tuple[list[dict], dict]:
+    """(List items, refs): one item per job or folder that needs a look, with what happened and whose fix it is, the
+    command where the fix needs a terminal, and the buttons this feed can carry out. refs maps each item id to what
+    it names in vigil's records ({"job": [project, job]} or {"folder": root}) and the buttons it offered: the press
+    is read against these, never against the board.
+
+    ctx: {"tools": {"axos": path, "meum": path}} (the feed's recorded commands; a button whose command is not
+    recorded is not offered), {"results": {id: {...}}} (the last press per item), {"specs": {(project, job): spec}}."""
+    from vigil.board import _STATE, _trouble, mine
+
+    ctx = ctx or {}
+    tools, results, specs = ctx.get("tools") or {}, ctx.get("results") or {}, ctx.get("specs")
+    items, refs = [], {}
+    for j in jobs:
+        trouble = _trouble(j)
+        if not trouble and not j.get("drift"):
+            continue
+        name = f"{j['project']}/{j['job']}"
+        spec = specs.get((j["project"], j["job"])) if specs is not None else state.read_spec(j["project"], j["job"])
+        drift = j.get("drift") and config.short_paths(f"drift: {j['drift']}")
+        what = "; ".join(t for t in (trouble and _cut(trouble, DETAIL_MAX // 2) if drift else trouble, drift) if t)
+        wait = waits(j, spec)
+        buttons: list[dict] = []
+        steps: list[dict] = []
+        if wait:
+            why, steps, apply_here = wait
+            whose = f"Yours, on the terminal: {why}. No run from the board until then"
+            if apply_here and tools.get("meum") and j.get("root"):
+                buttons.append({"id": "open", "label": LABELS["open"], "guests": False,
+                                "confirm": _cut(f"Opens a tab on the Mac running vigil apply in {config.short(j['root'])}", 120)})
+        else:
+            whose = _whose(j, me)
+            if j["state"] == "held":
+                whose += "; held for usage, it runs when the profile's usage allows. No run from the board"
+            keepalive = bool((j.get("schedule") or {}).get("keepalive"))
+            if j["state"] in ("failing", "late", "down") and not keepalive and spec and not spec.get("builtin"):
+                buttons.append({"id": "run", "label": LABELS["run"], "guests": False})
+            owner = (j.get("owner") or "").strip()
+            if (j["state"] in ("failing", "down") and owner.startswith("role:") and not mine(j, me)
+                    and tools.get("axos")):
+                buttons.append({"id": "tell", "label": _tell_label(owner), "guests": False,
+                                "confirm": _cut(f"vigil sends {owner} the failure over AXOS, in vigil's words", 120)})
+        dot = _STATE.get(j["state"], ("warn", ""))[0] if trouble else "warn"
+        item = {"title": name, "state": "warn" if j.get("drift") and dot != "bad" else dot,
+                "detail": _detail(what, whose)}
+        if steps:
+            item["steps"] = steps
+        iid = item_id("j", f"{j.get('root') or ''}|{name}")
+        item["id"] = iid
+        if buttons:
+            item["actions"] = buttons
+        if iid in results:
+            item["meta"] = [{"label": "Pressed", "value": _result_line(results[iid], j)}]
+        refs[iid] = {"job": [j["project"], j["job"]], "buttons": [b["id"] for b in buttons]}
+        items.append(item)
+    if sync and sync.get("on"):
+        for f in (sync.get("report") or {}).get("folders") or []:
+            st, root = f.get("state"), f.get("root") or ""
+            if st not in ("conflict", "held", "unloadable", "failed", "no longer consented", "new"):
+                continue
+            item = {"title": config.short(root), "state": "info" if st == "new" else "warn",
+                    "detail": _cut(config.short_paths(f"{st}: {f.get('detail') or ''}"))}
+            if st in ("held", "conflict") and root:
+                iid = item_id("f", root)
+                item["detail"] = _detail(config.short_paths(f"{st}: {f.get('detail') or ''}"),
+                                         "Yours, on the terminal: the tick waits for your vigil apply")
+                item["steps"] = [{"text": "Approve what changed: vigil names it and asks, you answer on the terminal",
+                                  "command": f"cd {_q(root)} && vigil apply"}]
+                item["id"] = iid
+                buttons = []
+                if tools.get("meum"):
+                    buttons.append({"id": "open", "label": LABELS["open"], "guests": False,
+                                    "confirm": _cut(f"Opens a tab on the Mac running vigil apply in {config.short(root)}", 120)})
+                    item["actions"] = buttons
+                if iid in results:
+                    item["meta"] = [{"label": "Pressed", "value": _result_line(results[iid], None)}]
+                refs[iid] = {"folder": root, "buttons": [b["id"] for b in buttons]}
+            elif st == "new":
+                item["detail"] = _detail(config.short_paths(f"{st}: {f.get('detail') or ''}"),
+                                         f"Yours: consent with vigil trust {_q(root)} on a terminal")
+                item["steps"] = [{"text": "Consent to the folder's jobs", "command": f"vigil trust {_q(root)}"}]
+            items.append(item)
+    return items, refs
+
+
+# ---- the presses -------------------------------------------------------------------------------------------------
+
+def path(kind: str):
+    from vigil.board import KINDS, PROJECT
+
+    return state.job_dir(PROJECT, KINDS[kind]["job"]) / "presses.json"
+
+
+def load(kind: str) -> dict:
+    try:
+        d = json.loads(path(kind).read_text())
+    except (OSError, ValueError):
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    d.setdefault("cursor", None)
+    d.setdefault("written", {})
+    d.setdefault("results", {})
+    d.setdefault("retired", [])
+    return d
+
+
+def save(kind: str, d: dict) -> None:
+    now = state.now()
+    d["results"] = {k: r for k, r in d["results"].items()
+                    if (t := state.parse_iso(r.get("at"))) and (now - t).total_seconds() < RESULT_KEEP_S}
+    p = path(kind)
+    state.ensure_dir(p.parent)
+    with state.private_open(p, "w") as f:
+        f.write(json.dumps(d) + "\n")
+
+
+def record_write(kind: str, board_id: str, rev: int | None, refs: dict, spec: dict | None) -> None:
+    """After the list's push: the revision vinea gave it, and the writer as vinea records it at that revision (read
+    back from the board; if the list moved on since, by anyone, nothing is recorded and no press acts until the next
+    clean write). The refs are the item keys of that write."""
+    from vigil.board import _vinea
+
+    owner = None
+    if rev is not None:
+        try:
+            b = json.loads(_vinea(["get", board_id, "--json"], spec=spec))
+            w = next((w for w in b.get("widgets") or [] if isinstance(w, dict) and w.get("key") == LIST_KEY), None)
+            if w and w.get("rev") == rev and isinstance(w.get("owner"), str) and w["owner"]:
+                owner = w["owner"]
+        except (RuntimeError, ValueError, AttributeError) as e:
+            print(f"vigil: could not read the list's writer back: {e}", file=sys.stderr)
+    d = load(kind)
+    d["written"] = {"rev": rev, "owner": owner, "refs": refs} if owner else {}
+    save(kind, d)
+
+
+def _events(board_id: str, since: int | None, spec: dict | None) -> tuple[list[dict], int | None]:
+    from vigil.board import _vinea
+
+    args = ["events", "--board", board_id] + (["--since", str(since)] if since is not None else [])
+    data = json.loads(_vinea(args, spec=spec))
+    rows = data.get("events") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError("vinea events gave no list")
+    last = data.get("last_seq")
+    return [e for e in rows if isinstance(e, dict) and isinstance(e.get("seq"), int)], last if isinstance(last, int) else None
+
+
+def handle(kind: str, board_id: str, spec: dict | None, data: dict, now: dt.datetime | None = None) -> list[str]:
+    """Read the presses on this feed's list since the cursor and act on each that passes; returns one line per press
+    acted on or refused, for the feed's log. The first run only sets the cursor: nothing from before is acted on."""
+    now = now or state.now()
+    d = load(kind)
+    lines: list[str] = []
+    if d["cursor"] is None:
+        _rows, last = _events(board_id, None, spec)
+        d["cursor"] = max([last or 0, *(e["seq"] for e in _rows)])
+        save(kind, d)
+        return lines
+    acted = 0
+    for _page in range(10):
+        rows, _last = _events(board_id, d["cursor"], spec)
+        rows = sorted(e for e in ((e["seq"], e) for e in rows) if e[0] > d["cursor"])
+        if not rows:
+            break
+        for seq, e in rows:
+            d["cursor"] = seq
+            save(kind, d)  # before the act: a press acts once, even if the act or this run dies
+            verdict = _judge(e, d["written"], board_id, now)
+            if verdict is None:
+                continue
+            iid, ref, button, refusal = verdict
+            if refusal is None and acted >= MOST_PER_RUN:
+                refusal = "not carried out: too many presses at once; press again"
+            if refusal is None:
+                acted += 1
+                text, run_from = act(ref, button, spec, data, seq, _device(e))
+            else:
+                text, run_from = refusal, None
+            d["results"][iid] = {"text": text, "at": state.iso(now), **({"run_from": run_from} if run_from else {})}
+            save(kind, d)
+            lines.append(f"press {seq} on {iid}: {text}")
+        if len(rows) < 100:
+            break
+    return lines
+
+
+def _device(e: dict) -> str:
+    actor = e.get("actor") if isinstance(e.get("actor"), str) else ""
+    return re.sub(r"[^A-Za-z0-9._-]", "", actor.removeprefix("device:"))[:40] or "a device"
+
+
+def _judge(e: dict, written: dict, board_id: str, now: dt.datetime) -> tuple[str, dict, str, str | None] | None:
+    """(item id, ref, button, refusal or None) for a press on this feed's list by vigil's writer; None for anything
+    else (another widget or board, another writer's widget, no item vigil wrote), which is not acted on or shown."""
+    if e.get("kind") != "press" or e.get("widget") != LIST_KEY or e.get("board") != board_id:
+        return None
+    p = e.get("payload")
+    if not isinstance(p, dict) or not written.get("owner") or p.get("owner") != written["owner"]:
+        return None  # condition 1: the widget's owner at the press is vigil's writer
+    iid = p.get("item")
+    ref = (written.get("refs") or {}).get(iid) if isinstance(iid, str) else None
+    if not ref:
+        return None  # condition 2: the id is a key into what vigil wrote; anything else names nothing
+    button = p.get("button")
+    if p.get("operator") is not True:
+        return iid, ref, "", "not carried out: pressed by a login vigil does not act for"
+    if not isinstance(p.get("rev"), int) or p.get("rev") != written.get("rev"):
+        return iid, ref, "", "not carried out: the list changed before the press was read; press again"
+    at = state.parse_iso(e.get("at")) if isinstance(e.get("at"), str) else None
+    if not at or (at - now).total_seconds() > 60:
+        return iid, ref, "", "not carried out: the press has no time this Mac's clock can place"
+    if (now - at).total_seconds() > MAX_AGE_S:
+        late = int((now - at).total_seconds() // 60)
+        return iid, ref, "", f"not carried out: the press was read {late} min later (at most {MAX_AGE_S // 60} min)"
+    if button not in (ref.get("buttons") or []):
+        return iid, ref, "", "not carried out: that button was not on the item"
+    return iid, ref, button, None
+
+
+def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device: str) -> tuple[str, str | None]:
+    """Carry out one press that passed: the job, folder, owner and command from vigil's records as they are now.
+    Returns (what happened, the run's start bound for Run now)."""
+    from vigil.jobfile import recorded_tool
+
+    rows = {(j["project"], j["job"]): j for j in data.get("jobs") or []}
+    if "folder" in ref:
+        root = ref["folder"]
+        folders = [f for f in ((data.get("sync") or {}).get("report") or {}).get("folders") or []
+                   if f.get("root") == root and f.get("state") in ("held", "conflict")]
+        if button != "open" or not folders:
+            return "not carried out: the folder no longer waits for an apply", None
+        return _open(root, recorded_tool(spec, "meum"), device), None
+    project, job = ref["job"]
+    job_spec, row = state.read_spec(project, job), rows.get((project, job))
+    if not job_spec or not row:
+        return "not carried out: the job is no longer installed", None
+    wait = waits(row, job_spec)
+    if button == "run":
+        if wait:
+            return f"not carried out: needs the terminal ({wait[0]})", None
+        if row["state"] in ("running", "held") or job_spec.get("builtin") or (job_spec.get("schedule") or {}).get("keepalive"):
+            return f"not carried out: the job is {row['state']}", None
+        # as a fire runs it, not as a run typed at a terminal: a press is no person at a terminal (runner, `typed`)
+        _spawn([sys.executable, "-P", "-m", "vigil", "_run", project, job, "--trigger", "board"], str(state.state_root()))
+        return f"run started (pressed on {device})", state.iso(state.now())
+    if button == "tell":
+        owner = (job_spec.get("owner") or "").strip()
+        from vigil.board import mine
+
+        if not owner.startswith("role:") or mine(row) or row["state"] not in ("failing", "down"):
+            return "not carried out: nothing to tell its owner now", None
+        return _tell(owner, row, job_spec, recorded_tool(spec, "axos"), seq), None
+    if button == "open":
+        if not wait or not wait[2] or not job_spec.get("root"):
+            return "not carried out: the job no longer waits for an apply", None
+        return _open(job_spec["root"], recorded_tool(spec, "meum"), device), None
+    return "not carried out: unknown button", None
+
+
+def _spawn(argv: list[str], cwd: str) -> None:
+    """Start a run apart from the feed (its own session, no terminal): the feed does not wait for it."""
+    subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+
+
+def _call(argv: list[str], cwd: str | None, timeout: int) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+
+
+def _why(res: subprocess.CompletedProcess) -> str:
+    lines = (res.stderr or res.stdout or "").strip().splitlines()
+    return _cut(lines[-1] if lines else f"exit {res.returncode}", 70)
+
+
+def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int) -> str:
+    if not axos:
+        return "not carried out: the feed has no recorded axos command; `vigil apply` in any folder records it"
+    name = f"{row['project']}/{row['job']}"
+    from vigil.jobfile import this_host
+
+    what = f"last run {row.get('last_result') or '?'}" + (f" (exit {row['last_exit']})" if row.get("last_exit") else "")
+    if row["state"] == "down":
+        what = "keepalive job is not running"
+    body = (f"{name} on {this_host()}: {what}, at {row.get('last_end') or '?'}.\n"
+            + (f"Reason vigil recorded: {config.short_paths(row['last_error'])[:600]}\n" if row.get("last_error") else "")
+            + (f"Last log: {config.short(row['last_log'])}\n" if row.get("last_log") else "")
+            + f"Details: vigil status -v; vigil logs {name}.\n"
+            "Sent by vigil after a press of its Tell button on this Mac's vigil board. These are vigil's words, "
+            "not a person's.")
+    argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"vigil: {name} {what}", 120),
+            "--body", body, "--dedupe", f"vigil-press-{seq}", "--json"]
+    cwd = job_spec.get("root") if job_spec.get("root") and os.path.isdir(job_spec["root"]) else None
+    try:
+        res = _call(argv, cwd, 30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"could not tell {owner}: {_cut(str(e), 70)}"
+    if res.returncode != 0:
+        return f"could not tell {owner}: {_why(res)}"
+    try:
+        mid = json.loads(res.stdout).get("id")
+    except (ValueError, AttributeError):
+        mid = None
+    return f"told {owner}" + (f" (message {mid})" if isinstance(mid, int) else "")
+
+
+def _open(root: str, meum: str | None, device: str) -> str:
+    if not meum:
+        return "not carried out: the feed has no recorded meum command; `vigil apply` in any folder records it"
+    if not os.path.isdir(root):
+        return f"not carried out: {config.short(root)} is not a folder now"
+    try:  # the command only: vigil apply asks, and the person answers in the tab
+        res = _call([meum, "tab", "new", "--cwd", root, "--command", "vigil apply"], None, 15)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"could not open a tab: {_cut(str(e), 70)}"
+    if res.returncode != 0:
+        return f"could not open a tab: {_why(res)}"
+    return f"opened a tab on the Mac running vigil apply in {config.short(root)}; answer it there (pressed on {device})"
+
+
+def retire_old(kind: str, board_id: str, spec: dict | None) -> None:
+    """Remove the Status list this List replaced, once (the definition's next connect prunes it too)."""
+    from vigil.board import _vinea
+
+    d = load(kind)
+    old = OLD_KEYS[kind]
+    if old in d["retired"]:
+        return
+    try:
+        _vinea(["rm", board_id, old], spec=spec)
+    except RuntimeError as e:
+        if "no widget" not in str(e):
+            print(f"vigil: could not remove the old list {old}: {e}", file=sys.stderr)
+            return
+    d["retired"].append(old)
+    save(kind, d)
+
+
+def _hhmm(iso: str | None) -> str:
+    t = state.parse_iso(iso)
+    return t.astimezone().strftime("%H:%M") if t else "?"

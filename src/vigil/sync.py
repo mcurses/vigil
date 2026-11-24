@@ -166,7 +166,7 @@ def _pinned(bare: str, path: str | None) -> bool:
     return bool(path and found and found == path and os.path.isfile(os.path.realpath(path)))
 
 
-_TOOL_NAMES = {"claude": "claude", "vinea": "vinea", "axos": "axos"}
+_TOOL_NAMES = {"claude": "claude", "vinea": "vinea", "axos": "axos", "meum": "meum"}
 
 
 def _upgrades(plan, entry: dict):

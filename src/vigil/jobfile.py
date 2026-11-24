@@ -405,7 +405,7 @@ def resolve_program(argv: list[str] | None) -> list[str] | None:
     return [found, *argv[1:]] if found else argv
 
 
-TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA", "axos": "VIGIL_AXOS"}  # an override for a test or an unusual install
+TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA", "axos": "VIGIL_AXOS", "meum": "VIGIL_MEUM"}  # an override for a test or an unusual install
 _TOOL_FALLBACKS = {"claude": ("/opt/homebrew/bin/claude", "/usr/local/bin/claude", "~/.local/bin/claude")}
 
 
@@ -603,8 +603,9 @@ def unresolved_programs(spec: dict) -> str | None:
     if spec.get("builtin") and spec.get("board"):
         wanted = ["vinea", *(["claude"] if spec.get("job") == "fleet-feed" else [])]
     bare += [t for t in wanted if not (tools or {}).get(t)]
-    if spec.get("builtin") and spec.get("job") == "fleet-feed" and "axos" not in (tools or {}):
-        bare.append("axos")  # optional: a feed whose apply did not find it shows no open questions, and no note
+    if spec.get("builtin") and spec.get("board"):  # optional: a feed whose apply did not find one shows no open
+        # questions and offers no Tell or Open in terminal button, and no note; one that never looked gets the note
+        bare += [t for t in ("axos", "meum") if t not in (tools or {})]
     if not bare:
         return None
     where = ("`vigil apply` in any folder" if spec.get("builtin") else f"`vigil apply` in {spec['root']}")

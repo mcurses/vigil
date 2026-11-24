@@ -249,6 +249,34 @@ vigil board feed                              # push once, by hand
 vigil board disconnect                        # remove the feed job; the board stays in vinea
 ```
 
+"Needs a look", on this board and on the fleet strip, is a list with one item per job or folder that needs a look: what
+happened, then whose fix it is ("Yours to fix", "Its owner role:… fixes it", or "Yours, on the terminal: …" when it
+waits for your yes), with the exact command where the fix needs a terminal (`cd <folder> && vigil apply`, `vigil trust
+<folder>`, `vigil python install`, or `cd <folder> && claude` for a folder Claude has not trusted). An item carries up
+to three buttons, never for a guest:
+
+- **Run now** starts the job once, as a fire does (not as a run typed at a terminal: committed instructions only, the
+  precheck too). It is not offered, and a press of it is refused, for a job that waits for a yes (launchd does not
+  have it, it changed since apply, a run was refused for your apply, trust, interpreter, login or grant, Claude has
+  not trusted its folder), for one held for usage, a keepalive, or vigil's own jobs; the item says it needs the
+  terminal.
+- **Tell <role>** sends the job's owner role the failure over AXOS, as `vigil` (`axos send --name vigil`), with what
+  vigil recorded (result, exit, reason, log) and the words "these are vigil's words, not a person's". Only for a
+  failing or down job a role owns, not one of yours.
+- **Open in terminal** opens a tab on the Mac in the job's folder running `vigil apply` (`meum tab new`); vigil types
+  nothing into it, you answer there. Only for an item that waits for that apply.
+
+A press reaches vigil as a vinea event; the feed reads them at its next run (within five minutes on this board, one on
+the fleet strip at its usual interval) and acts on a press only when the list it pressed is vigil's (the press names
+the widget's writer, and that is the writer vigil read back after its last push), pressed by an operator, at the
+revision vigil last wrote. The item id is only a key into what vigil recorded when it wrote the list: the job, folder,
+owner and command come from vigil's records, read again at the press, never from the board or the event. Each press
+acts once (a cursor, saved before the act); one read more than ten minutes after it was made is not carried out, so a
+feed that was down runs none of the presses it missed, and the first feed after connect only sets the cursor. What a
+press did shows on its item for an hour ("told role:… (message 12)", "ran 14:02: failed (exit 1)", "not carried out:
+…"). The buttons whose command the feed has not recorded at apply (axos, meum) are not offered. vigil keeps one small
+file for this, `presses.json` beside the feed's state.
+
 After a vigil upgrade, run `vigil board connect` again (same board): the feed job then runs the new version. `vigil apply`
 in any project checks the feeds (project `this-mac`, a name no repo may take) like any job's plist, launcher and settings, and lists them as `builtin` when something is to do; it
 is never removed by apply, only by `vigil board disconnect`.
@@ -409,7 +437,7 @@ it is never loaded on its own: a new folder is the person's word.
 | `vigil run <job>` | runs a job now, through the same wrapper. A hand run gives a script job the caller's shell environment (a launchd run gets launchd's): what you have exported in that terminal, the script sees |
 | `vigil logs <job> [-n N] [--list]` | the latest run's log |
 | `vigil --version` | the installed version, and whether this checkout differs. Run from a checkout that is not what runs, it also loads every installed job's file with the checkout's rules and names what the upgrade would refuse, grouped by file, so the reinstall is prepared before any job fails. |
-| `vigil fleet connect [--board ID] [--every 5m]` / `disconnect` / `feed` / `fleet` | the fleet strip: a read-only board in vinea (default `<user>/<host>/fleet`) with the count of open questions for you in AXOS (from `axos asks --json`, when the command is there) and one row per live Claude session of the default profile on this Mac (from `claude agents --json`, the default profile: name in plain characters cut to 40, the folder's last part only, working / waiting / idle, since when, what it waits for, and the `meum tab focus` command that opens its terminal) and the jobs that are not ok. Everything normal is grey; only a waiting session, a question for you or a job for you (as on the jobs board) is coloured, and the headline counts those, in state `waiting`; others' failures are a muted figure. Fed by the builtin job `this-mac/fleet-feed`, installed by `connect` like the jobs board's feed. What leaves the Mac: every five minutes the feed sends each live session's name, folder, state and what it waits for as Claude Code labels it ("permission prompt", "input needed", "dialog open": fixed labels, never a command or a question's words; any other text is not sent), the states of the jobs that are not ok, and the count of open questions to the vinea server you run, through the `vinea` command; nothing else, and to nobody else. A session's folder is sent as its last part only; a folder under your home folder in the reasons a job or folder needs a look is sent as `~/…`, on this board and the jobs board alike. |
+| `vigil fleet connect [--board ID] [--every 5m]` / `disconnect` / `feed` / `fleet` | the fleet strip: a board in vinea (default `<user>/<host>/fleet`) with the count of open questions for you in AXOS (from `axos asks --json`, when the command is there) and one row per live Claude session of the default profile on this Mac (from `claude agents --json`, the default profile: name in plain characters cut to 40, the folder's last part only, working / waiting / idle, since when, what it waits for, and the `meum tab focus` command that opens its terminal) and the jobs that need a look, as the same "Needs a look" list as on vigil's board, with its buttons. Everything normal is grey; only a waiting session, a question for you or a job for you (as on the jobs board) is coloured, and the headline counts those, in state `waiting`; others' failures are a muted figure. Fed by the builtin job `this-mac/fleet-feed`, installed by `connect` like the jobs board's feed. What leaves the Mac: every five minutes the feed sends each live session's name, folder, state and what it waits for as Claude Code labels it ("permission prompt", "input needed", "dialog open": fixed labels, never a command or a question's words; any other text is not sent), the states of the jobs that are not ok with the commands that fix them, and the count of open questions to the vinea server you run, through the `vinea` command; nothing else, and to nobody else, except what a press of Tell sends the job's owner role over AXOS. A session's folder is sent as its last part only; a folder under your home folder in the reasons a job or folder needs a look is sent as `~/…`, on this board and the jobs board alike. |
 | `vigil python [install \| remove]` | vigil's own two interpreters, the programs macOS sees running the jobs (see "macOS privacy grants") |
 | `vigil sync [on [--every 5m] \| off \| run]` | the tick that applies committed job files in `trusted_roots` by itself (see above); exit 1 from `run` when a folder has a conflict or does not load |
 | `vigil cost [--days N \| --since DATE] [--project P] [--runs] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time and tokens, of the jobs installed now; `--runs` adds each run with its work, its whole time and its cost. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
@@ -471,6 +499,7 @@ is; a `trusted_roots` list that spans lines is left to your editor.
   - `runs.jsonl`: one record per run (see Cost);
   - `launchd.log`: the wrapper's own output.
 - `~/.local/state/vigil/this-mac/board-feed/board.json`: the board definition as applied to vinea.
+- `~/.local/state/vigil/this-mac/<board-feed|fleet-feed>/presses.json`: the last press event read, the revision and item keys of the feed's last "Needs a look" list, and what each item's last press did (an hour).
 
 Directories are created 0700 and logs and records 0600, because they hold job output. A running job is identified
 by its pid and its start time, so a pid that another process got later is never signalled or shown as running.

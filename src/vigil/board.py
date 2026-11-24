@@ -13,6 +13,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,7 @@ from pathlib import Path
 
 from vigil import config, cost, launchd, state, status as statusmod
 from vigil.jobfile import RESERVED_PROJECT, Job, this_host
+from vigil.press import LIST_KEY
 from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = RESERVED_PROJECT, "board-feed"  # this-mac: a project no repo may take (jobfile refuses the name)
@@ -116,7 +118,8 @@ def feed_job(board_id: str, every_s: int | None, kind: str = "board") -> Job:
         run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], cwd=root,
         timeout=120, run_at_load=True, restart_delay=10,
         builtin=True, board=board_id, default_every=default,
-        tools=("vinea", "claude", "axos") if kind == "fleet" else ("vinea",),
+        # axos and meum for the list's Tell and Open in terminal buttons (press.py): offered only when recorded here
+        tools=("vinea", "claude", "axos", "meum") if kind == "fleet" else ("vinea", "axos", "meum"),
     )
 
 
@@ -184,9 +187,10 @@ def connected(kind: str = "board") -> dict | None:
 
 # ---- the feed --------------------------------------------------------------------------------------------------
 
-def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | None = None) -> dict[str, tuple[str, dict]]:
+def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | None = None,
+            ctx: dict | None = None) -> dict[str, tuple[str, dict]]:
     """{key: (component, props)} from `vigil status --json` data and the run records of the last 7 days; week_limit
-    is the most entries the week grid takes."""
+    is the most entries the week grid takes; ctx is what the "Needs a look" list's buttons need (press.fix_items)."""
     jobs = data["jobs"]
     by_state: dict[str, int] = {}
     for j in jobs:
@@ -215,10 +219,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
         {"label": "running", "value": running, "tone": "info" if running else "muted"},
     ]}
 
-    items = attention_items(jobs, data.get("sync"))
-    if not items:
-        items.append({"label": "nothing needs a look", "state": "ok"})
-    attention = {"items": items}
+    fixes = fixes_widget(jobs, data.get("sync"), ctx, order=20)
 
     rows = []
     for j in jobs:
@@ -265,7 +266,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
     tokens = {"label": "tokens, 7 days", "value": cost.fmt_tokens(total) + ("+?" if unknown else ""),
               "sub": (f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
                       f"{summ['total']['runs']} runs" + (f", {unknown} uncounted" if unknown else ""))}
-    made: dict[str, tuple] = {"summary": ("Summary", summary), "attention": ("Status", attention)}
+    made: dict[str, tuple] = {"summary": ("Summary", summary), LIST_KEY: fixes}
     made["week"] = week_card(jobs, runs, now, week_limit)  # the week grid above the cards (the reader's word, 2026-11-07)
     made.update(job_cards(jobs, now))
     # the table stays as the fallback view, folded at the bottom of the Jobs tab (the reader's word, 2026-11-07)
@@ -576,6 +577,18 @@ def _counts(key: tuple[str, str], this_week: list) -> str:
     return ", ".join(f"{n[k]} {k}" for k in order if k in n) + "".join(f", {v} {k}" for k, v in n.items() if k not in order)
 
 
+def fixes_widget(jobs: list[dict], sync: dict | None, ctx: dict | None, order: int) -> tuple[str, dict, dict]:
+    """The "Needs a look" List of both boards: an item per job or folder that needs a look, with whose fix it is,
+    the command where it needs a terminal, and the buttons the feed carries out (press.py). Its layout goes with the
+    push, as a board connected before the list had buttons has a Status list in its place; refs (the item keys) stay with vigil."""
+    from vigil.press import fix_items
+
+    items, refs = fix_items(jobs, sync, ctx)
+    return ("List", {"items": items or [{"title": "nothing needs a look", "state": "ok"}]},
+            {"title": "Needs a look", "section": "now", "size": "full", "order": order, "refs": refs,
+             "why": "what needs a look, whose fix it is, and the button or command that fixes it"})
+
+
 def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
     """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable, or drifted since apply
     (the next run refused, or going ahead with what the person has not approved); then the folders the tick could not
@@ -597,16 +610,28 @@ def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
 
 
 def feed(board_id: str, kind: str = "board") -> list[str]:
+    from vigil import press
+    from vigil.jobfile import recorded_tool
+
     now = state.now()
     data = statusmod.collect()
     spec = connected(kind)
+    try:  # the presses on the list since the last run, each acted on once or refused on its item (press.py)
+        lines = press.handle(kind, board_id, spec, data, now)
+        for line in lines:
+            print(line)
+        if lines:
+            data = statusmod.collect()  # what a press changed shows at once
+    except (RuntimeError, ValueError, OSError) as e:
+        print(f"vigil: presses not read: {e}", file=sys.stderr)
+    ctx = {"tools": {t: recorded_tool(spec, t) for t in ("axos", "meum")}, "results": press.load(kind)["results"]}
     if kind == "fleet":
         from vigil import fleet
 
-        made = fleet.widgets(data, fleet.sessions(spec), now, fleet.open_asks(spec))
+        made = fleet.widgets(data, fleet.sessions(spec), now, fleet.open_asks(spec), ctx)
     else:
         runs = cost.read_runs(now - dt.timedelta(days=7))
-        made = widgets(data, runs, now, _max_items(_props_schema("Week", spec), "entries"))
+        made = widgets(data, runs, now, _max_items(_props_schema("Week", spec), "entries"), ctx)
     every_s = (spec or {}).get("schedule", {}).get("every_s") or KINDS[kind]["every_s"]
     out, failed, schemas = [], [], {}
     for key, (component, props, *rest) in made.items():
@@ -616,11 +641,15 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
         if component not in schemas:
             schemas[component] = _props_schema(component, spec)
         try:  # one widget vinea refuses must not keep the others off the board
-            _vinea(args, stdin=json.dumps(fit(props, schemas[component])), spec=spec)
+            said = _vinea(args, stdin=json.dumps(fit(props, schemas[component])), spec=spec)
         except RuntimeError as e:
             failed.append(f"{key}: {e}")
             continue
         out.append(key)
+        if key == press.LIST_KEY:  # the revision a press must carry, and the item keys it may name
+            rev = re.search(r"\brev (\d+)\s*$", said.strip())
+            press.record_write(kind, board_id, int(rev.group(1)) if rev else None, rest[0].get("refs") or {}, spec)
+            press.retire_old(kind, board_id, spec)
     if kind == "board":
         _retire_cards(board_id, [k for k in made if k.startswith("job-")], spec)
     if failed:

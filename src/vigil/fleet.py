@@ -13,7 +13,8 @@ import os
 import re
 
 from vigil import agent, state
-from vigil.board import attention_items, failures, headline
+from vigil.board import failures, fixes_widget, headline
+from vigil.press import LIST_KEY
 
 PROFILE = "default"
 
@@ -119,7 +120,7 @@ def session_rows(items: list[dict]) -> list[dict]:
 
 
 def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime,
-            asks: tuple[int | None, str | None] = (None, None)) -> dict[str, tuple[str, dict]]:
+            asks: tuple[int | None, str | None] = (None, None), ctx: dict | None = None) -> dict[str, tuple[str, dict]]:
     """{key: (component, props)} from `vigil status --json` data, the sessions listing and the open asks."""
     items, problem = listing
     n_asks, _asks_problem = asks
@@ -130,7 +131,6 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
     from vigil.board import OLD_PROJECT, PROJECT
 
     jobs = [j for j in data["jobs"] if not (j["project"] in (PROJECT, OLD_PROJECT) and j["job"] in ("board-feed", "fleet-feed"))]
-    not_ok = attention_items(jobs, data.get("sync"))  # with the jobs whose folder drifted since apply
     # as on the board: what he must clear with a command and his own failed jobs wait for him; a failure of a job a
     # role or another person owns, or a late one, is no count of his (the owner, 2026-11-18)
     split = failures(jobs, data.get("sync"))
@@ -172,5 +172,7 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
         "rows": rows,
         "empty": "no live Claude session on this Mac" if not problem else f"no listing: {problem[:100]}",
     }
-    status_items = not_ok or [{"label": "every job is ok", "state": "muted"}]
-    return {"summary": ("Summary", summary), "sessions": ("Table", table), "jobs": ("Status", {"items": status_items})}
+    component, props, opts = fixes_widget(jobs, data.get("sync"), ctx, order=30)  # the board's list, with its buttons
+    if props["items"] == [{"title": "nothing needs a look", "state": "ok"}]:
+        props = {"items": [{"title": "every job is ok", "state": "muted"}]}
+    return {"summary": ("Summary", summary), "sessions": ("Table", table), LIST_KEY: (component, props, opts)}
