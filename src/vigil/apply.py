@@ -48,7 +48,7 @@ def _comparable(spec: dict | None) -> dict | None:
         return None
     out = {k: v for k, v in spec.items()
            if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by", "programs_from_commit",
-                         "vigil_version", *_RETIRED_KEYS)}
+                         "vigil_version", "spec_shape", *_RETIRED_KEYS)}
     out["protected"] = bool(out.get("protected"))  # a spec from before 0.6.6 has no key: not a change
     if not out.get("shell"):
         out.pop("shell", None)  # retired in 0.7.4; an installed spec still says false, which is no change
@@ -184,7 +184,8 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
             continue
         warnings = list(job.warnings)
         if job.kind == "agent":
-            from vigil.agent import check_profile, folder_trusted, profile_dir
+            from vigil.agent import check_profile, profile_dir
+            from vigil.claudefiles import trust
 
             problem = check_profile(job.agent["account"])
             if problem and not profile_dir(job.agent["account"]).is_dir():
@@ -200,7 +201,11 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
                 p.changes.append(Change("conflict", job.project, job.name, job.label, problem))
                 wanted.add(job.name)  # still in the file: an installed job stays, it is not removed for this
                 continue
-            if folder_trusted(job.agent["account"], job.cwd or job.root) is False:
+            trusted, shape = trust(job.agent["account"], job.cwd or job.root)
+            if shape:
+                warnings.append(f"{shape}: whether profile {job.agent['account']} trusted {job.cwd or job.root} cannot "
+                                "be told")
+            if trusted is False:
                 warnings.append(f"profile {job.agent['account']} has not trusted {job.cwd or job.root}: run claude there "
                                 "once under that profile, or the run fails")
         wanted.add(job.name)
@@ -418,6 +423,13 @@ def _launcher_sha(spec: dict) -> str:
     return launchd.sha(launchd.launcher_script(spec).encode())
 
 
+def _stamped(spec: dict, **more) -> dict:
+    """A spec as this vigil records it: its version and the spec's shape (runner.SPEC_SHAPE) written in."""
+    from vigil.runner import SPEC_SHAPE
+
+    return dict(spec, **more, vigil_version=__version__, spec_shape=SPEC_SHAPE)
+
+
 def install(spec: dict, plist: bytes | None = None) -> None:
     """Write a job's launcher, plist and spec, and load the agent. The sha of both the plist and the launcher is
     recorded: a later diff treats a hand edit of either as a conflict."""
@@ -433,8 +445,8 @@ def install(spec: dict, plist: bytes | None = None) -> None:
     with state.private_open(tmp, "w", fresh=True) as f:
         f.write(plist.decode())
     os.replace(tmp, path)
-    state.write_spec(dict(spec, installed_sha=launchd.sha(plist), launcher_sha=_launcher_sha(spec),
-                          applied_at=state.iso(state.now()), vigil_version=__version__))
+    state.write_spec(_stamped(spec, installed_sha=launchd.sha(plist), launcher_sha=_launcher_sha(spec),
+                              applied_at=state.iso(state.now())))
     launchd.load(spec["label"], path)
 
 
@@ -465,8 +477,8 @@ def execute(p: Plan) -> list[str]:
         elif c.action == "settings":
             launchd.write_launcher(c.spec)
             old = state.read_spec(c.project, c.job) or {}
-            spec = dict(c.spec, installed_sha=old.get("installed_sha"), launcher_sha=_launcher_sha(c.spec),
-                        applied_at=old.get("applied_at") or state.iso(state.now()), vigil_version=__version__)
+            spec = _stamped(c.spec, installed_sha=old.get("installed_sha"), launcher_sha=_launcher_sha(c.spec),
+                            applied_at=old.get("applied_at") or state.iso(state.now()))
             if old.get("applied_by"):
                 spec["applied_by"] = old["applied_by"]  # a settings change keeps who applied the job
             state.write_spec(spec)
@@ -480,16 +492,17 @@ def execute(p: Plan) -> list[str]:
             differed = launcher.exists() and launcher.read_text() != text
             # unchanged but for a sha an older vigil cut to 12 characters: the full one is stored now (finding 5)
             full = {k: c.spec[k] for k in ("agent", "programs") if k in c.spec and old.get(k) != c.spec[k]}
-            # and a key the wrapper reads that an older vigil's spec lacks (its runs are refused without it)
-            from vigil.runner import SPEC_KEYS
+            # and a spec of a shape this vigil does not run (another vigil's): recorded again as this vigil writes it
+            from vigil.runner import spec_unreadable
 
-            full.update({k: c.spec[k] for k in SPEC_KEYS if k not in old and k in c.spec})
+            if spec_unreadable(old):
+                full.update(c.spec)
             if full:
-                old = dict(old, **full, vigil_version=__version__)
+                old = _stamped(old, **full)
                 state.write_spec(old)
             if differed or not launcher.exists() or old.get("launcher_sha") != _launcher_sha(c.spec):
                 launchd.write_launcher(c.spec)
-                state.write_spec(dict(old, launcher_sha=_launcher_sha(c.spec), vigil_version=__version__))
+                state.write_spec(_stamped(old, launcher_sha=_launcher_sha(c.spec)))
                 if differed:
                     done.append(f"{'launcher':9} {c.project}/{c.job}  rewritten: it differed from what vigil writes")
         elif c.action == "remove":
@@ -551,11 +564,10 @@ def upgrade_only(old: dict, c: Change) -> list[tuple[str, str, str | None]] | No
                 return None  # a name the old record's tools map did not have: new code, waits for a terminal apply
             what.append(("tool", name, news.get(name)))
         what.append(("spec", "", None))
-    from vigil.runner import SPEC_KEYS
+    from vigil.runner import spec_unreadable
 
     if c.action == "unchanged":
-        if any(k in new and old.get(k) != new[k] for k in ("agent", "programs")) or any(
-                k not in old and k in new for k in SPEC_KEYS):
+        if any(k in new and old.get(k) != new[k] for k in ("agent", "programs")) or spec_unreadable(old):
             what.append(("spec", "", None))
     launcher = launchd.launcher_path(c.project, c.job)
     if (not launcher.exists() or launcher.read_text() != launchd.launcher_script(new)

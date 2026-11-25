@@ -89,7 +89,7 @@ def session_rows(items: list[dict]) -> list[dict]:
     sessions (listed without a process) are not fleet."""
     rows = []
     for it in items:
-        if "pid" not in it:
+        if not isinstance(it, dict) or "pid" not in it:
             continue
         status, st = it.get("status"), it.get("state")
         question = (it.get("waitingFor") or "").strip()

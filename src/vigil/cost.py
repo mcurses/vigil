@@ -1,4 +1,4 @@
-"""What runs cost: a run record per run (runs.jsonl), token sums from transcripts, and `vigil cost`.
+"""What runs cost: a run record per run (runs.jsonl), token sums from transcripts (claudefiles), and `vigil cost`.
 
 Tokens are exact: summed from the session's transcript and its subagents' transcripts, one count per API message.
 They are the cost figure. A record from before 0.7.4 may carry usage_delta (the profile's rate-limit % after the run
@@ -9,64 +9,11 @@ from __future__ import annotations
 
 import datetime as dt
 import json
-from pathlib import Path
 
 from vigil import state
+from vigil.claudefiles import empty_tokens
 
 SCHEMA = 2  # of `vigil cost --json`; 2 (0.7.4) dropped usage_delta and usage_delta_by_profile
-
-TOKEN_KEYS = {
-    "input": "input_tokens",
-    "output": "output_tokens",
-    "cache_read": "cache_read_input_tokens",
-    "cache_write": "cache_creation_input_tokens",
-}
-
-
-def empty_tokens() -> dict:
-    return {k: 0 for k in TOKEN_KEYS}
-
-
-def transcript_tokens(main: Path) -> dict:
-    """{"total": tokens, "by_model": {model: tokens}, "messages": n} over the transcript and its subagents."""
-    files = [main]
-    sub = main.with_suffix("") / "subagents"
-    if sub.is_dir():
-        files += sorted(sub.glob("*.jsonl"))
-    last: dict[str, tuple[str, dict]] = {}  # message id -> (model, usage); a streamed message repeats, the last counts
-    anon = 0
-    for f in files:
-        try:
-            fh = open(f)
-        except OSError:
-            continue
-        with fh:
-            for line in fh:
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if e.get("type") != "assistant":
-                    continue
-                m = e.get("message") or {}
-                usage = m.get("usage")
-                if not isinstance(usage, dict):
-                    continue
-                key = m.get("id")
-                if not key:
-                    anon += 1
-                    key = f"{f.name}:{anon}"
-                last[f"{f.name}:{key}"] = (m.get("model") or "unknown", usage)
-    total, by_model = empty_tokens(), {}
-    for model, usage in last.values():
-        bm = by_model.setdefault(model, empty_tokens())
-        for k, src in TOKEN_KEYS.items():
-            v = usage.get(src) or 0
-            if isinstance(v, (int, float)):
-                total[k] += int(v)
-                bm[k] += int(v)
-    return {"total": total, "by_model": by_model, "messages": len(last)}
-
 
 def append_run(project: str, job: str, record: dict) -> None:
     path = state.job_dir(project, job) / "runs.jsonl"

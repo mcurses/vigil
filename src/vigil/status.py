@@ -46,8 +46,10 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
         row["add_dirs"] = (spec.get("agent") or {}).get("add_dirs") if isinstance(spec.get("agent"), dict) else None
         return row
     except Exception as e:  # one spec of a shape vigil cannot read must not take the other jobs down
+        from vigil.runner import spec_unreadable
+
         return _blank(project, job, "unreadable", label=spec.get("label"), kind=spec.get("kind"),
-                      error=f"spec.json: {type(e).__name__}: {e}")
+                      error=spec_unreadable(spec) or f"spec.json: {type(e).__name__}: {e}")
 
 
 def interpreter(project: str, job: str) -> dict | None:
@@ -165,6 +167,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "profile": hb.get("profile"),
         "transcript": hb.get("transcript"),
         "last_tokens_error": hb.get("last_tokens_error"),
+        "claude_files": _claude_files(spec, hb),  # Claude's own files of a shape vigil does not read (claudefiles)
         "applied_at": spec.get("applied_at"),
         "done_at": spec.get("done_at"),
         "error": None,
@@ -176,7 +179,7 @@ _FIELDS = (
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "quiet", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "skips", "wrapper_crashed",
-    "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "applied_at",
+    "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
 )
 
@@ -248,6 +251,21 @@ def _notes(spec: dict) -> dict:
     return {"drift": drift, "next_refused": refused, "quiet": quiet or None, **lau}
 
 
+def _claude_files(spec: dict, hb: dict) -> list[str] | None:
+    """An agent job's "Claude's files changed shape" notes: what its last run recorded of the transcript, and the
+    profile's files read now (trust of each folder, plugins, settings). None when there is nothing to say."""
+    if spec.get("kind") != "agent":
+        return None
+    from vigil.claudefiles import SHAPE, profile_notes
+
+    a = spec.get("agent") if isinstance(spec.get("agent"), dict) else {}
+    notes = profile_notes(a.get("account") or "default", [spec.get("cwd") or spec.get("root"), *(a.get("add_dirs") or [])])
+    last = hb.get("last_claude_shape")
+    if isinstance(last, str) and last.startswith(SHAPE):
+        notes.insert(0, last)
+    return notes or None
+
+
 def _brief_changed(spec: dict) -> bool | None:
     if spec.get("kind") != "agent":
         return None
@@ -273,8 +291,8 @@ def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
     """(the drift sentence that stops or changes a run, whether the next run is refused until the person's `vigil
     apply`, the quiet notes). Every note vigil makes about a job's record falls in one of two kinds:
 
-    shown: what stops or refuses a run, or changes what it does, and every note that names a date. A spec without a
-    key the wrapper reads (an older vigil's: the run refuses), a moved folder (refused), a changed program (refused
+    shown: what stops or refuses a run, or changes what it does, and every note that names a date. A spec of a shape
+    the wrapper does not run (`runner.spec_unreadable`: the run refuses), a moved folder (refused), a changed program (refused
     until it is recorded; counted for the person only where the tick does not pick the folder, since a commit clears
     it there), an agent job's drift (refused, or going ahead without what changed), and an agent job whose folders an
     older vigil recorded (not compared: a check that is off, shown though its runs go on).
@@ -285,15 +303,13 @@ def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
     from vigil.agent import drift_note
     from vigil.interp import unrecorded_granted
     from vigil.jobfile import changed_programs, moved_folders, unresolved_programs
-    from vigil.runner import SPEC_KEYS
+    from vigil.runner import spec_unreadable
 
     quiet: list[dict] = []
     shown: list[tuple[str, bool]] = []
-    missing = [k for k in SPEC_KEYS if k not in spec]
-    if missing:
-        where = "any folder" if spec.get("builtin") else spec.get("root") or "its folder"
-        shown.append((f"spec from an older vigil (no {', '.join(missing)}): runs are refused; `vigil apply` in {where} "
-                      "records it", True))
+    unreadable = spec_unreadable(spec)  # a shape the wrapper does not run: the run's own sentence
+    if unreadable:
+        shown.append((unreadable, True))
     moved = moved_folders(spec)
     if moved:
         shown.append((moved, True))

@@ -356,6 +356,13 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
             print(f"launcher: {j['project']}/{j['job']}: {j['launcher']}")
+    shapes: dict[str, list[str]] = {}  # Claude's own files of a shape vigil does not read: once per file, with its jobs
+    for j in data["jobs"]:
+        for note in j.get("claude_files") or []:
+            shapes.setdefault(note, []).append(f"{j['project']}/{j['job']}")
+    for note, names in shapes.items():
+        print(f"claude: {note} ({', '.join(names[:3])}{f' and {len(names) - 3} more' if len(names) > 3 else ''}); "
+              "what vigil reads from it cannot be told")
     from vigil import board
 
     split = board.failures(data["jobs"], data.get("sync"))

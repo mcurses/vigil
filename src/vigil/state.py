@@ -154,9 +154,17 @@ def read_heartbeat(project: str, job: str) -> dict:
     return hb if isinstance(hb, dict) else {}
 
 
+# heartbeat fields no code reads any more, dropped at the next write: channel and last_usage_delta (retired in
+# 0.7.4); last_skip, current_log, current_trigger and last_tokens (0.7.27: the skip count, the run record and the logs
+# folder say the same)
+RETIRED_HEARTBEAT = ("channel", "last_usage_delta", "last_skip", "current_log", "current_trigger", "last_tokens")
+
+
 def update_heartbeat(project: str, job: str, **fields) -> dict:
     hb = read_heartbeat(project, job)
     hb.update(fields)
+    for k in RETIRED_HEARTBEAT:
+        hb.pop(k, None)
     hb["project"], hb["job"] = project, job
     write_json(job_dir(project, job) / "heartbeat.json", hb)
     return hb

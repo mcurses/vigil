@@ -908,12 +908,33 @@ class ApplyTests(unittest.TestCase):
         self.assertNotEqual(runner.run_job(spec, "manual"), 0)
         row = statusmod.collect()["jobs"][0]
         self.assertTrue(row["next_refused"])
-        self.assertIn("spec from an older vigil (no precheck): runs are refused", row["drift"])
+        self.assertEqual(f"recorded by another vigil: run `vigil apply` in {spec['root']}", row["drift"])
         self.assertEqual(board.failures([row])["clear"], [row])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["status"])
-        self.assertIn("drift: demo/tick: spec from an older vigil", out.getvalue())
+        self.assertIn("drift: demo/tick: recorded by another vigil", out.getvalue())
+
+    def test_apply_stamps_the_spec_shape_and_rerecords_another_vigils_spec(self):
+        """The architecture critic, 2026-11-25, finding 5: apply writes spec_shape; a spec of a shape this vigil does
+        not run is refused with one sentence, and `vigil apply` records it again, though the job did not change."""
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        spec = state.read_spec("demo", "tick")
+        self.assertEqual(spec["spec_shape"], runner.SPEC_SHAPE)
+        self.assertIsNone(runner.spec_unreadable(spec))
+        state.write_spec(dict(spec, spec_shape=runner.SPEC_SHAPE + 1))  # what a newer vigil recorded
+        row = statusmod.collect()["jobs"][0]
+        sentence = f"recorded by another vigil: run `vigil apply` in {spec['root']}"
+        self.assertEqual((row["drift"], row["next_refused"]), (sentence, True))
+        self.assertEqual(runner.run_job(state.read_spec("demo", "tick"), "launchd"), 2)
+        hb = state.read_heartbeat("demo", "tick")
+        self.assertEqual((hb["last_error"], hb["last_needs"]), (sentence, "apply"))
+        self.assertIn(f"spec_shape {runner.SPEC_SHAPE + 1}", Path(hb["last_log"]).read_text())
+        plan = applymod.plan(self.jobs(self.JOB.format(every="1h")))
+        self.assertEqual([c.action for c in plan.changes], ["unchanged"])
+        applymod.execute(plan)
+        self.assertEqual(state.read_spec("demo", "tick")["spec_shape"], runner.SPEC_SHAPE)
+        self.assertIsNone(statusmod.collect()["jobs"][0]["drift"])
 
     def test_a_dated_note_is_never_quiet(self):
         self.assertTrue(statusmod.dated("the old launcher stops working before 1 Dec"))
@@ -926,8 +947,8 @@ class ApplyTests(unittest.TestCase):
         from vigil import board
 
         rows = [{"project": p, "job": "tick", "state": "ok", "root": f"/f/{p}", "file": f"/f/{p}/vigil/jobs.toml",
-                 "next_refused": True, "drift": f"spec from an older vigil (no precheck): runs are refused; `vigil apply`"
-                 f" in /f/{p} records it", "owner": None} for p in ("ann", "bob", "cid")]
+                 "next_refused": True, "drift": f"recorded by another vigil: run `vigil apply` in /f/{p}",
+                 "owner": None} for p in ("ann", "bob", "cid")]
         status, what = board.headline(board.failures(rows))
         self.assertEqual(status, "3 folders need your approval: run `vigil apply --all`")
         self.assertEqual(what, [status])
@@ -3082,7 +3103,11 @@ class PressTests(unittest.TestCase):
         self.assertEqual(argv[:5], ["send", "--name", "vigil", "--to", "role:ann/demo/dev"])
         body = argv[argv.index("--body") + 1]
         self.assertIn("the server said no", body)
-        self.assertIn("not a person's", body)
+        # the architecture critic, 2026-11-25, finding 10b: a person's press carried, not vigil's own judgement
+        self.assertTrue(body.startswith("A person pressed Tell for demo/j on "), body)
+        self.assertIn("vigil carries the press to the job's owner and judges nothing itself", body)
+        self.assertNotIn("vigil's words", body.split("\n")[0])
+        self.assertTrue(argv[argv.index("--summary") + 1].startswith("Tell pressed on the vigil board: demo/j"))
         self.assertNotIn("said by ann", " ".join(argv))
         self.assertEqual(self.log("meum"), [["tab", "new", "--cwd", str(self.tmp / "proj"), "--command", "vigil apply"]])
         self.assertIn("told role:ann/demo/dev (message 7)", after["demo/j"]["meta"][0]["value"])  # its last press
@@ -5529,7 +5554,8 @@ class AgentRunTests(unittest.TestCase):
         self.mode("zero_usage")
         self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
         hb = state.read_heartbeat("demo", "daily")
-        self.assertIsNone(hb["last_tokens"])
+        self.assertNotIn("last_tokens", hb)  # retired: the run record holds the tokens
+        self.assertIsNone(json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[-1])["tokens"])
         self.assertIn("no usage figures in", hb["last_tokens_error"])
 
     def test_another_models_weekly_window_does_not_gate_this_job(self):
@@ -5558,9 +5584,10 @@ class AgentRunTests(unittest.TestCase):
         old = os.environ.get("CLAUDE_PROFILE_HOME")
         os.environ["CLAUDE_PROFILE_HOME"] = str(home)
         try:
-            self.assertEqual(agent.profile_model("alpha"), "opus")
-            self.assertIsNone(agent.profile_model("beta"))
-            model = None or agent.profile_model("alpha")
+            from vigil import claudefiles
+            self.assertEqual(claudefiles.profile_model("alpha"), ("opus", None))
+            self.assertEqual(claudefiles.profile_model("beta"), (None, None))
+            model = None or claudefiles.profile_model("alpha")[0]
             base = {"seven_day": {"used_percentage": 40}, "five_hour": {"used_percentage": 10}}
             go, _ = agent.usage_gate("alpha", 90, {}, ({**base, "seven_day_opus": {"used_percentage": 95}}, ""), model=model)
             self.assertFalse(go)
@@ -5695,7 +5722,7 @@ class AgentRunTests(unittest.TestCase):
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
         self.assertFalse(asked.exists())  # no gate, no reading
         hb = state.read_heartbeat("demo", "daily")
-        self.assertEqual(hb["last_tokens"], {"input": 9, "output": 58, "cache_read": 3000, "cache_write": 600})
+        self.assertNotIn("last_tokens", hb)  # retired: the run record holds the tokens
         self.assertNotIn("last_usage_delta", hb)
         runs = [json.loads(l) for l in (state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()]
         self.assertEqual(len(runs), 1)
@@ -5776,7 +5803,7 @@ class AgentRunTests(unittest.TestCase):
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "failed")
-        self.assertIn("without state or status (keys: cwd, id, phase, pid, sessionId)", hb["last_error"])
+        self.assertIn("Claude's files changed shape: `claude agents --json` (a session without state or status; keys: cwd, id, phase, pid, sessionId)", hb["last_error"])
         self.assertTrue(any(c["argv"][:1] == ["stop"] for c in self.calls()))  # the session is not left running
 
     def test_a_missing_transcript_is_an_unknown_cost_not_zero(self):
@@ -5790,7 +5817,7 @@ class AgentRunTests(unittest.TestCase):
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["last_result"], "ok")
-        self.assertIsNone(hb["last_tokens"])
+        self.assertNotIn("last_tokens", hb)
         self.assertIn("transcript not found", hb["last_tokens_error"])
         r = json.loads((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()[0])
         self.assertIsNone(r["tokens"])
@@ -5998,8 +6025,52 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(runner.run_job(s, "launchd"), 2)
         hb = state.read_heartbeat("demo", "j")
         self.assertEqual(hb["last_result"], "failed")
-        self.assertIn("older vigil (no timeout_s); run `vigil apply`", hb["last_error"])
+        self.assertEqual(hb["last_error"], f"recorded by another vigil: run `vigil apply` in {s['root']}")
+        self.assertIn("no timeout_s", Path(hb["last_log"]).read_text())  # the detail is the log's
         self.assertEqual(statusmod.job_status(s, {"vigil.demo.j": None}, state.now())["state"], "failing")
+
+    def test_the_wrapper_reads_a_range_of_spec_shapes(self):
+        """The architecture critic, 2026-11-25, finding 5: no spec_shape is the oldest shape when every key is there;
+        shapes from SPEC_SHAPE_MIN to SPEC_SHAPE run; anything else is refused with the one sentence."""
+        s = self.spec(["/usr/bin/true"])
+        self.assertNotIn("spec_shape", s)
+        self.assertIsNone(runner.spec_unreadable(s))
+        for shape in range(runner.SPEC_SHAPE_MIN, runner.SPEC_SHAPE + 1):
+            self.assertIsNone(runner.spec_unreadable(dict(s, spec_shape=shape)))
+        refused = f"recorded by another vigil: run `vigil apply` in {s['root']}"
+        for shape in (runner.SPEC_SHAPE + 1, runner.SPEC_SHAPE_MIN - 1, "1", True, None):
+            self.assertEqual(runner.spec_unreadable(dict(s, spec_shape=shape)), refused, shape)
+        self.assertEqual(runner.spec_unreadable(dict(s, builtin=True, spec_shape=99)),
+                         "recorded by another vigil: run `vigil apply` in any folder")
+        self.assertEqual(runner.run_job(dict(s, spec_shape=runner.SPEC_SHAPE), "launchd"), 0)
+
+    def test_retired_heartbeat_fields_are_dropped(self):
+        """Fields no code reads any more go at the next heartbeat write, and a run writes none of them."""
+        state.write_spec(self.spec(["/usr/bin/true"]))
+        state.ensure_dir(state.job_dir("demo", "j"))
+        (state.job_dir("demo", "j") / "heartbeat.json").write_text(json.dumps(
+            {k: "old" for k in state.RETIRED_HEARTBEAT} | {"runs": 4}))
+        self.assertEqual(runner.run_job(self.spec(["/usr/bin/true"]), "manual"), 0)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual(hb["runs"], 5)
+        self.assertFalse(set(state.RETIRED_HEARTBEAT) & set(hb), hb)
+        self.assertEqual(set(state.RETIRED_HEARTBEAT),
+                         {"channel", "last_usage_delta", "last_skip", "current_log", "current_trigger", "last_tokens"})
+
+    def test_the_feed_jobs_record_only_runs_that_did_not_end_ok(self):
+        """The architecture critic, 2026-11-25, finding 10a: board-feed and fleet-feed run every minute; their ok runs
+        write no run record, their failures do, and the heartbeat is kept either way. Other jobs record every run."""
+        for job in ("board-feed", "fleet-feed"):
+            spec = dict(self.spec(["/usr/bin/true"]), project="this-mac", job=job, label=f"vigil.this-mac.{job}")
+            runs = state.job_dir("this-mac", job) / "runs.jsonl"
+            self.assertEqual(runner.run_job(spec, "launchd"), 0)
+            self.assertFalse(runs.exists(), job)
+            self.assertEqual(state.read_heartbeat("this-mac", job)["last_result"], "ok")
+            self.assertNotEqual(runner.run_job(dict(spec, run=["/usr/bin/false"]), "launchd"), 0)
+            self.assertEqual([json.loads(l)["result"] for l in runs.read_text().splitlines()], ["failed"], job)
+            self.assertEqual(state.read_heartbeat("this-mac", job)["runs"], 2)
+        self.assertEqual(runner.run_job(self.spec(["/usr/bin/true"]), "launchd"), 0)
+        self.assertTrue((state.job_dir("demo", "j") / "runs.jsonl").exists())
 
     def test_precheck_gates_scheduled_runs(self):
         marker = self.tmp / "ran"
@@ -6252,12 +6323,13 @@ class RunnerTests(unittest.TestCase):
             if state.read_heartbeat("demo", "j").get("state") == "running":
                 break
             time.sleep(0.1)
-        self.assertEqual(state.read_heartbeat("demo", "j")["current_trigger"], "board")
+        self.assertEqual(state.read_heartbeat("demo", "j")["state"], "running")
         import threading
         threading.Thread(target=proc.wait, daemon=True).start()
         self.assertEqual(runner.stop_job(state.read_spec("demo", "j")), "stopped")
         time.sleep(0.2)
         self.assertIsNotNone(proc.poll())
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_trigger"], "board")
 
     def test_a_keepalive_job_launchd_will_not_release_is_not_reported_as_stopped(self):
         """The architecture critic, 2026-11-25, finding 2: bootout failing with the label still listed."""
@@ -6453,7 +6525,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(data["launchctl"], "ok")
         self.assertEqual(by["j"]["state"], "waiting")
         self.assertEqual(by["odd"]["state"], "unreadable")
-        self.assertIn("schedule", by["odd"]["error"])
+        self.assertTrue(by["odd"]["error"].startswith("recorded by another vigil: run `vigil apply` in "))
         self.assertEqual(by["junk"]["state"], "unreadable")
         self.assertEqual(set(by["junk"]), set(by["j"]))  # every row has every field
         json.dumps(data)
@@ -6462,7 +6534,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         self.assertIn("demo/odd", out.stdout)
         self.assertIn("unreadable: its spec.json can't be read", out.stdout)
-        self.assertIn("spec.json: KeyError: 'schedule'", out.stdout)
+        self.assertIn("demo/odd: -\n  recorded by another vigil: run `vigil apply` in ", out.stdout)
 
     def test_a_spec_of_the_wrong_type_is_one_unreadable_row_not_a_crash(self):
         """The architecture critic, 2026-11-25, finding 3: a string where an object belongs must not take the other
@@ -7556,6 +7628,128 @@ class SetupTests(unittest.TestCase):
         self.assertIn("eta: not applied: ", "\n".join(out))
         self.assertIn("the folder is not consented", "\n".join(out))
         self.assertFalse(config.consented(d))
+
+class ClaudeFilesTests(unittest.TestCase):
+    """The architecture critic, 2026-11-25, finding 8: one reader of Claude Code's private files; a file that is there
+    but not of the shape expected gives "Claude's files changed shape: <which>", and status shows it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.home = self.tmp / "home"
+        self.prof = self.home / ".claude-ann"
+        self.prof.mkdir(parents=True)
+        env = {"CLAUDE_PROFILE_HOME": str(self.home), "VIGIL_STATE_DIR": str(self.tmp / "state"),
+               "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"), "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp))}
+        self._old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.folder = self.tmp / "work"
+        self.folder.mkdir()
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def config(self, data):
+        f = self.prof / ".claude.json"
+        f.write_text(data if isinstance(data, str) else json.dumps(data))
+        os.utime(f, (time.time() + len(f.read_text()), time.time() + len(f.read_text())))  # past the read cache
+
+    def test_trust_reads_cannot_tell_where_the_key_is_not_found(self):
+        from vigil import claudefiles as cf
+
+        here = os.path.realpath(self.folder)
+        self.assertEqual(cf.trust("ann", here), (None, None))  # no file: cannot tell, nothing changed shape
+        self.config({"projects": {here: {cf.TRUST_KEY: True}}})
+        self.assertEqual(cf.trust("ann", here), (True, None))
+        self.config({"projects": {here: {cf.TRUST_KEY: False}}})
+        self.assertEqual(cf.trust("ann", here), (False, None))
+        self.config({"projects": {"/elsewhere": {cf.TRUST_KEY: True}}})
+        self.assertEqual(cf.trust("ann", here), (False, None))  # never opened under this profile
+        note = "Claude's files changed shape: .claude.json of profile ann (trust)"
+        self.config({"projects": {here: {"trustAccepted": True}}})  # the key renamed
+        self.assertEqual(cf.trust("ann", here), (None, note))
+        self.config({"projects": {"/elsewhere": {"trustAccepted": True}}})
+        self.assertEqual(cf.trust("ann", here), (None, note))
+        self.config({"projects": [here]})
+        self.assertEqual(cf.trust("ann", here), (None, note))
+        self.config("{not json")
+        self.assertEqual(cf.trust("ann", here), (None, "Claude's files changed shape: .claude.json of profile ann"))
+        # what refuses a board press or warns at apply is only a False
+        from vigil import press
+        self.config({"projects": {here: {"trustAccepted": True}}})
+        self.assertFalse(press._untrusted({"cwd": here, "agent": {"account": "ann"}}))
+
+    def test_plugins_and_settings_note_a_file_of_another_shape(self):
+        from vigil import claudefiles as cf
+
+        plugins = self.prof / "plugins" / "installed_plugins.json"
+        plugins.parent.mkdir()
+        self.assertEqual(cf.axos_installed("ann"), (False, None))
+        plugins.write_text(json.dumps({"version": 2, "plugins": {"axos@axos": [{}]}}))
+        self.assertEqual(cf.axos_installed("ann"), (True, None))
+        plugins.write_text(json.dumps([{"name": "axos@axos"}]))
+        os.utime(plugins, (time.time() + 5, time.time() + 5))
+        self.assertEqual(cf.axos_installed("ann"),
+                         (True, "Claude's files changed shape: installed_plugins.json of profile ann"))
+        settings = self.prof / "settings.json"
+        self.assertEqual(cf.profile_model("ann"), (None, None))
+        settings.write_text(json.dumps({"model": "opus"}))
+        self.assertEqual(cf.profile_model("ann"), ("opus", None))
+        settings.write_text(json.dumps({"model": {"id": "opus"}}))
+        os.utime(settings, (time.time() + 5, time.time() + 5))
+        self.assertEqual(cf.profile_model("ann"),
+                         (None, "Claude's files changed shape: settings.json of profile ann (model)"))
+
+    def test_listing_and_transcript_notes(self):
+        from vigil import claudefiles as cf
+
+        self.assertIsNone(cf.listing_note([{"id": "a1", "state": "done"}]))
+        self.assertIn("a session without an id", cf.listing_note([{"sessionId": "x", "state": "done"}]))
+        self.assertIn("a session without an id", cf.listing_note(["a1"]))
+        self.assertIsNone(cf.unfollowable({"id": "a1", "status": "busy"}))
+        self.assertTrue(cf.unfollowable({"id": "a1", "phase": "x"}).startswith("Claude's files changed shape: "))
+        t = self.tmp / "t.jsonl"
+        self.assertIsNone(cf.transcript_note(t))  # not there: nothing to say
+        t.write_text(json.dumps({"type": "user", "message": {"content": "go"}}) + "\n"
+                     + json.dumps({"type": "assistant", "message": {"model": "m", "usage": {"input_tokens": 3},
+                                                                   "content": [{"type": "text", "text": "done"}]}}) + "\n")
+        self.assertIsNone(cf.transcript_note(t))
+        t.write_text(json.dumps({"kind": "turn", "text": "done"}) + "\n")
+        self.assertEqual(cf.transcript_note(t),
+                         "Claude's files changed shape: a session transcript (no user or assistant records)")
+        t.write_text(json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": "x"}]}}) + "\n")
+        self.assertEqual(cf.transcript_note(t), "Claude's files changed shape: a session transcript (no usage figures)")
+
+    def test_status_shows_the_notes_once_per_file(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        here = os.path.realpath(self.folder)
+        self.config({"projects": {here: {"trustAccepted": True}}})
+        for job in ("ann", "bob"):
+            state.write_spec({
+                "project": "demo", "job": job, "label": f"vigil.demo.{job}", "kind": "agent",
+                "schedule": {"every_s": 3600}, "host": ["any"], "owner": "role:dev", "why": "w", "root": here,
+                "run": None, "cwd": here, "timeout_s": None, "run_at_load": False, "restart_delay_s": 10,
+                "precheck": None, "agent": {"account": "ann", "brief": "b.md"}, "applied_at": state.iso(state.now())})
+        state.update_heartbeat("demo", "ann", last_claude_shape="Claude's files changed shape: a session transcript "
+                                                                "(no usage figures)")
+        rows = {r["job"]: r for r in statusmod.collect()["jobs"]}
+        trust = "Claude's files changed shape: .claude.json of profile ann (trust)"
+        self.assertEqual(rows["bob"]["claude_files"], [trust])
+        self.assertEqual(rows["ann"]["claude_files"][0], "Claude's files changed shape: a session transcript (no usage figures)")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertEqual(out.getvalue().count(f"claude: {trust} (demo/ann, demo/bob)"), 1, out.getvalue())
+        self.assertIn("claude: Claude's files changed shape: a session transcript (no usage figures) (demo/ann)",
+                      out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

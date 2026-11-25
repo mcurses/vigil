@@ -14,7 +14,8 @@ import sys
 import time
 from pathlib import Path
 
-from vigil import config, cost, interp, state
+from vigil import claudefiles, config, cost, interp, state
+from vigil.jobfile import RESERVED_PROJECT
 from vigil.state import private_open
 
 KEEP_LOGS = 50
@@ -69,10 +70,41 @@ def _terminate(proc: subprocess.Popen) -> None:
 ONCE_EARLY_S = 60
 
 
-# every key the wrapper reads from a spec; an older vigil's spec that lacks one fails the run loudly instead of
-# running without a timeout (spec.json carries no version: the keys are the contract)
+# every key the wrapper reads from a spec; a spec that lacks one is not readable (`spec_unreadable`)
 SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "why", "root", "run", "cwd",
              "timeout_s", "run_at_load", "restart_delay_s", "agent", "precheck")
+
+# The shape of an installed spec.json, written into it at apply as `spec_shape` (the owner's conditions on the
+# architecture critic, 2026-11-25, finding 5). The wrapper runs every shape from SPEC_SHAPE_MIN to SPEC_SHAPE, so an
+# ordinary upgrade of vigil never stops the jobs until a terminal `vigil apply`.
+# - Raise SPEC_SHAPE only when a field of the spec changes meaning or type (a rename counts). A field added with a
+#   default that an older spec can do without is no new shape.
+# - Raise SPEC_SHAPE_MIN only when this vigil can no longer run the older shape.
+# - A spec with no spec_shape (written before 0.7.27) is SPEC_SHAPE_MIN when it holds every key in SPEC_KEYS.
+# - Release-note rule: the version that raises either number says so in its release note (docs/releases/).
+# History: 1 = every spec up to and including 0.7.27.
+SPEC_SHAPE = 1
+SPEC_SHAPE_MIN = 1
+
+
+def spec_unreadable(spec: dict) -> str | None:
+    """None when this vigil can run the spec; else the one sentence the run refuses with and status and the board
+    show: "recorded by another vigil: run `vigil apply` in <root>". The one test of a spec's shape: the wrapper,
+    status and apply's re-record all ask it."""
+    shape = spec.get("spec_shape", SPEC_SHAPE_MIN)
+    readable = (isinstance(shape, int) and not isinstance(shape, bool) and SPEC_SHAPE_MIN <= shape <= SPEC_SHAPE
+                and all(k in spec for k in SPEC_KEYS))
+    if readable:
+        return None
+    where = "any folder" if spec.get("builtin") else spec.get("root") or "its folder"
+    return f"recorded by another vigil: run `vigil apply` in {where}"
+
+
+def _shape_detail(spec: dict) -> str:
+    """What `spec_unreadable` saw, for the run's log only: the shape and the keys a spec lacks."""
+    missing = [k for k in SPEC_KEYS if k not in spec]
+    return (f"spec_shape {spec.get('spec_shape', '(none)')!r}, this vigil reads {SPEC_SHAPE_MIN}..{SPEC_SHAPE}"
+            + (f"; no {', '.join(missing)}" if missing else ""))
 
 
 # what only the person clears a refused run with; recorded as the heartbeat's last_needs where vigil refuses, so the
@@ -88,10 +120,9 @@ def known_needs(value) -> str | None:
 
 def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
-    missing = [k for k in SPEC_KEYS if k not in spec]
-    if missing:
-        return _refuse(spec, trigger, f"spec from an older vigil (no {', '.join(missing)}); run `vigil apply` in "
-                                      f"{spec.get('root') or 'the project'}", needs="apply")
+    unreadable = spec_unreadable(spec)
+    if unreadable:
+        return _refuse(spec, trigger, unreadable, needs="apply", detail=_shape_detail(spec))
     from vigil.jobfile import changed_programs, moved_folders, resolve_program
 
     moved = moved_folders(spec)
@@ -136,7 +167,7 @@ def run_job(spec: dict, trigger: str) -> int:
             fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             hb = state.read_heartbeat(project, job)
-            state.update_heartbeat(project, job, last_skip=state.iso(state.now()), skips=int(hb.get("skips", 0)) + 1)
+            state.update_heartbeat(project, job, skips=int(hb.get("skips", 0)) + 1)
             return 0
         _reap_orphan(spec)
         code = None
@@ -149,7 +180,7 @@ def run_job(spec: dict, trigger: str) -> int:
     return code
 
 
-def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None) -> int:
+def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, detail: str | None = None) -> int:
     """A run that does not start: a log that says why, and a failed result with the reason.
 
     Not while a wrapper of this job is alive: the refusal comes before the job's lock, and its "failed" would
@@ -163,7 +194,8 @@ def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None) -> i
     start = state.now()
     log_path = _new_log(jdir, start, trigger)
     with private_open(log_path, "w") as log:
-        log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n")
+        log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n"
+                  + (f"# vigil: {detail}\n" if detail else ""))
     return _finish(project, job, start, log_path, "failed", 2, trigger, error=error, needs=needs)
 
 
@@ -367,7 +399,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
         state.update_heartbeat(
             project, job, state="running", pid=proc.pid, pid_start=_proc_start(proc.pid),
             wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
-            current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
+            current_start=state.iso(start),
         )
 
         def on_signal(signum, _frame):
@@ -468,7 +500,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
             limit = spec["agent"].get("max_usage")
             if limit is not None:  # the one usage reading of a run: the gate's; tokens are what a run cost
-                go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model") or agent.profile_model(account))
+                go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model") or claudefiles.profile_model(account)[0])
                 log.write(f"# usage: {why}\n")
                 if not go:
                     result, code = "skipped", 0
@@ -487,7 +519,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             state.update_heartbeat(
                 project, job, state="running", pid=None, pid_start=None,
                 wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
-                current_start=state.iso(start), current_log=str(log_path), current_trigger=trigger,
+                current_start=state.iso(start),
                 session_id=info["claude_id"], session_uuid=None, transcript=None,
                 profile=info["profile"], role=info.get("role"), agent_state="starting",
             )
@@ -515,22 +547,26 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 extra["session_unstopped"] = True
             extra["session_id"] = info["claude_id"]
             if info.get("session_uuid"):
-                tpath = agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
+                tpath = claudefiles.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
                 state.update_heartbeat(project, job, transcript=str(tpath))  # the session may have moved (worktree)
                 extra["session_uuid"] = info["session_uuid"]
                 if run_spec is not spec and result != "ok":  # the changed local file was left out of this run
                     blocked = bool(error and error.startswith("blocked on a prompt"))
-                    rules = agent.local_allows(spec["cwd"], agent.denied_tools(tpath), blocked)
+                    rules = agent.local_allows(spec["cwd"], claudefiles.denied_tools(tpath), blocked)
                     if rules:
                         note = (f"it may have needed the folder's unapproved local settings, which allow "
                                 f"{', '.join(rules[:5])}; `vigil apply` in {spec['root']} approves them")
                         error = f"{error}; {note}" if error else note
                         needs = "apply"
                         log.write(f"# vigil: {note}\n")
-                reply = agent.last_reply(tpath)
+                reply = claudefiles.last_reply(tpath)
                 if reply:
                     log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
-                counted = cost.transcript_tokens(tpath)
+                shape = claudefiles.transcript_note(tpath)
+                if shape:
+                    extra["claude_shape"] = shape
+                    log.write(f"# vigil: {shape}\n")
+                counted = claudefiles.transcript_tokens(tpath)
                 if counted["messages"] and sum(counted["total"].values()) > 0:
                     extra["tokens"] = counted
                     t = counted["total"]
@@ -560,6 +596,10 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
 
 
 KEEPALIVE_HEALTHY_FLOOR_S = 60
+
+# the two feed jobs write no run record for an ok run, only for one that did not end ok (the owner's conditions on the
+# architecture critic, 2026-11-25, finding 10a); their heartbeat is written as for every job
+QUIET_OK = frozenset({(RESERVED_PROJECT, "board-feed"), (RESERVED_PROJECT, "fleet-feed")})
 
 
 def healthy_life_s(spec: dict) -> float | None:
@@ -592,8 +632,6 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         wrapper_pid=None,
         wrapper_start=None,
         current_start=None,
-        current_log=None,
-        current_trigger=None,
         last_start=state.iso(start),
         last_end=state.iso(end),
         last_duration_s=round((end - start).total_seconds(), 1),
@@ -613,14 +651,16 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     extra = extra or {}
     fields["last_held"] = bool(extra.get("held"))
     if "tokens" in extra:
-        fields["last_tokens"] = extra["tokens"]["total"] if extra["tokens"] else None
         fields["last_tokens_error"] = extra.get("tokens_error")
-    if extra.get("kind") == "agent":
+    if extra.get("kind") == "agent":  # a transcript of a shape vigil does not read, from this run; None when read
+        fields["last_claude_shape"] = extra.get("claude_shape")
         fields["session_unstopped"] = bool(extra.get("session_unstopped"))  # the next run asks Claude to stop it again
     if extra.get("kind") == "agent":  # every agent run sets both, a refused one to None: TOOK is never the run before's
         fields["last_work_s"] = extra.get("work_s")
         fields["last_turns"] = extra.get("turns")
     state.update_heartbeat(project, job, **fields)
+    if result == "ok" and (project, job) in QUIET_OK:
+        return code  # the heartbeat says ok; a record per five minutes was two thirds of all records
     cost.append_run(project, job, {
         "project": project, "job": job, "trigger": trigger,
         "start": state.iso(start), "end": state.iso(end), "duration_s": fields["last_duration_s"],

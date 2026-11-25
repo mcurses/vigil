@@ -21,6 +21,8 @@ import time
 from pathlib import Path
 
 from vigil import config, state
+from vigil.claudefiles import (api_unreachable, axos_installed, config_json, listing_note, parse_listing,
+                               profile_dir, transcript_path, turn_state, unfollowable)
 from vigil.jobfile import FRAMING
 
 DEFAULT_TIMEOUT_S = 2 * 3600
@@ -57,11 +59,6 @@ def claude_bin(spec: dict | None = None) -> str:
     raise AgentError("claude not found on PATH")
 
 
-def profile_dir(account: str) -> Path:
-    home = Path(os.environ.get("CLAUDE_PROFILE_HOME") or os.path.expanduser("~"))
-    return home / ".claude" if account == "default" else home / f".claude-{account}"
-
-
 def profile_env(account: str, base: dict) -> dict:
     """The environment for a session under this profile: Claude Code keeps a profile's login and settings in the
     directory CLAUDE_CONFIG_DIR names."""
@@ -76,37 +73,12 @@ def profile_env(account: str, base: dict) -> dict:
 def check_profile(account: str) -> str | None:
     """None when usable, else the reason it is not."""
     d = profile_dir(account)
-    # the default profile keeps its config next to ~/.claude, a named one inside its directory
-    marker = d.parent / ".claude.json" if account == "default" else d / ".claude.json"
+    marker = config_json(account)
     if not d.is_dir():
         return f"profile {account!r}: {d} does not exist"
     if not marker.exists():
         return f"profile {account!r} was never logged in ({marker} missing)"
     return None
-
-
-def folder_trusted(account: str, cwd: str) -> bool | None:
-    """Whether the profile has accepted the trust prompt for this folder (Claude keeps that in the profile's
-    .claude.json under projects); None when that cannot be read, so nobody is refused on a guess."""
-    d = profile_dir(account)
-    marker = d.parent / ".claude.json" if account == "default" else d / ".claude.json"
-    try:
-        projects = json.loads(marker.read_text()).get("projects")
-    except (OSError, json.JSONDecodeError, AttributeError):
-        return None
-    if not isinstance(projects, dict):
-        return None
-    entry = projects.get(os.path.realpath(cwd)) or projects.get(cwd)
-    return bool(entry and entry.get("hasTrustDialogAccepted"))
-
-
-def axos_installed(account: str) -> bool:
-    """Whether the profile has the AXOS plugin: only then is the session told about roles, questions and an inbox."""
-    plugins = profile_dir(account) / "plugins" / "installed_plugins.json"
-    try:
-        return '"axos@axos"' in plugins.read_text()
-    except OSError:
-        return False
 
 
 def brief_changed(spec: dict) -> bool | None:
@@ -524,17 +496,6 @@ def drift_note(spec: dict, out: dict | None = None) -> str | None:
     return lead
 
 
-_DENIED_RE = re.compile(r"Permission to use (\S+?) has been denied")
-
-
-def denied_tools(path: Path) -> set[str]:
-    """The tools a session was refused, from the denials Claude writes into its transcript's tool results."""
-    try:
-        return set(_DENIED_RE.findall(path.read_text(errors="replace")))
-    except OSError:
-        return set()
-
-
 def local_allows(cwd: str, tools: set[str], blocked: bool = False) -> list[str]:
     """The allow rules of the folder's local settings file that would have let one of these tools through; with
     `blocked` (the session sat on a prompt whose tool is not named), every rule, since any of them might have."""
@@ -577,7 +538,9 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     problem = check_profile(account)
     if problem:
         raise AgentError(problem, needs="login" if "never logged in" in problem else None)
-    axos = axos_installed(account)
+    axos, note = axos_installed(account)
+    if note:
+        log.write(f"# vigil: {note}\n")
     role = spec["agent"].get("role")
     if role and not axos:
         log.write(f"# role {role}: the AXOS plugin is not in profile {account}; the session is not asked to claim it\n")
@@ -601,28 +564,11 @@ def start(spec: dict, env: dict, log, trigger: str) -> dict:
     return {"claude_id": m.group(1), "profile": account, "role": role if axos else None}
 
 
-def _parse_listing(text: str) -> list | None:
-    """The JSON array in `claude agents --json` output, or None. A notice line before the array (an update hint,
-    say) must not turn a good listing into none: the last line that starts with '[' is tried too."""
-    try:
-        items = json.loads(text or "[]")
-        if isinstance(items, list):
-            return items
-    except json.JSONDecodeError:
-        pass
-    for line in reversed((text or "").splitlines()):
-        if line.lstrip().startswith("["):
-            try:
-                items = json.loads(line)
-            except json.JSONDecodeError:
-                return None
-            return items if isinstance(items, list) else None
-    return None
-
-
 def list_sessions(env: dict, cwd: str | None = None, claude: str | None = None) -> tuple[list | None, str | None]:
     """(items, problem): every session `claude agents --json --all` lists for the profile in env (one folder with
-    cwd), or (None, why) when there was no usable listing."""
+    cwd), or (None, why) when there was no usable listing. A listing with a session vigil cannot follow (no id) comes
+    with the "Claude's files changed shape" note as its problem (claudefiles.listing_note). The one reader of the
+    listing: the runs and the fleet strip both come here."""
     argv = [claude or claude_bin(), "agents", "--json", "--all"] + (["--cwd", cwd] if cwd else [])
     try:
         res = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
@@ -630,12 +576,12 @@ def list_sessions(env: dict, cwd: str | None = None, claude: str | None = None) 
         return None, "`claude agents --json` did not answer within 60 s"
     except OSError as e:
         return None, f"`claude agents` could not start: {e}"
-    items = _parse_listing(res.stdout) if res.returncode == 0 else None
+    items = parse_listing(res.stdout) if res.returncode == 0 else None
     if items is None:
         out = ((res.stdout or "") + (res.stderr or "")).strip()
         first = out.splitlines()[0][:160] if out else "no output"
         return None, f"`claude agents --json` gave no listing (exit {res.returncode}): {first}"
-    return items, None
+    return items, listing_note(items)
 
 
 def find_session(claude_id: str, cwd: str, env: dict, claude: str | None = None) -> tuple[dict | None, str | None]:
@@ -646,9 +592,9 @@ def find_session(claude_id: str, cwd: str, env: dict, claude: str | None = None)
     if items is None:
         return None, problem
     for item in items:
-        if item.get("id") == claude_id:
+        if isinstance(item, dict) and item.get("id") == claude_id:
             return item, None
-    return None, None
+    return None, problem  # not found in a listing of another shape says nothing about the session either
 
 
 SESSION_ID = re.compile(r"[0-9a-f-]{8,36}")  # the id form Claude prints; never an option or another word
@@ -661,87 +607,6 @@ def stop_session(claude_id: str, env: dict, spec: dict | None = None) -> tuple[i
     res = subprocess.run([claude_bin(spec), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
                          stdin=subprocess.DEVNULL)
     return res.returncode, (res.stderr.strip() or res.stdout.strip())
-
-
-def transcript_path(account: str, cwd: str, session_uuid: str) -> Path:
-    """Where the session's transcript is. Claude keeps it under the folder the session works in, so a session that
-    entered a git worktree (EnterWorktree) writes under that worktree's slug, not the job's cwd: the uuid is unique,
-    so look for it across the profile's project folders, and fall back to the cwd's path."""
-    slug = re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd))
-    projects = profile_dir(account) / "projects"
-    expected = projects / slug / f"{session_uuid}.jsonl"
-    if expected.is_file():
-        return expected
-    found = sorted(projects.glob(f"*/{session_uuid}.jsonl")) if projects.is_dir() else []
-    return found[0] if found else expected
-
-
-def last_reply(path: Path, limit: int = 4000) -> str | None:
-    """The session's last assistant text, for the run log."""
-    text = None
-    try:
-        with open(path) as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if e.get("type") != "assistant":
-                    continue
-                parts = e.get("message", {}).get("content") or []
-                if isinstance(parts, str):
-                    parts = [{"type": "text", "text": parts}]
-                got = "\n".join(p.get("text", "") for p in parts if p.get("type") == "text").strip()
-                if got:
-                    text = got
-    except OSError:
-        return None
-    return text[-limit:] if text else None
-
-
-_TASK_ID = re.compile(r"<task-id>([^<]+)</task-id>")
-
-
-def turn_state(path: Path) -> tuple[bool, set[str]]:
-    """(the turn is over, the background tasks still open), read from the transcript. A turn is over when its last
-    message is followed by Claude's turn_duration record and nothing was queued for it since. A background task opens
-    with a Bash command moved to the background (backgroundTaskId) or a subagent launched async (agentId), and closes
-    with its task-notification. A session that ended its turn to wait for its own task is waiting, not quiet."""
-    over, opened, closed = False, set(), set()
-    try:
-        fh = open(path)
-    except OSError:
-        return False, set()
-    with fh:
-        for line in fh:
-            try:
-                e = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            t = e.get("type")
-            if t in ("user", "assistant"):
-                over = False
-                r = e.get("toolUseResult")
-                if isinstance(r, dict):
-                    if r.get("backgroundTaskId"):
-                        opened.add(str(r["backgroundTaskId"]))
-                    if r.get("status") == "async_launched" and r.get("agentId"):
-                        opened.add(str(r["agentId"]))
-            elif t == "system" and e.get("subtype") == "turn_duration":
-                over = True
-            elif t == "queue-operation":
-                if e.get("operation") == "enqueue":
-                    over = False  # something waits to be handed to the session: a new turn is coming
-                note = e.get("content")
-            elif t == "attachment":
-                note = (e.get("attachment") or {}).get("prompt")
-            else:
-                continue
-            if t in ("queue-operation", "attachment") and isinstance(note, str) and note.startswith("<task-notification>"):
-                m = _TASK_ID.search(note)
-                if m:
-                    closed.add(m.group(1).strip())
-    return over, opened - closed
 
 
 USAGE_FRESH_S = 15 * 60
@@ -792,16 +657,6 @@ def window_name(w: str) -> str:
 
 def describe_usage(live: dict) -> str:
     return ", ".join(f"{window_name(k)} {w['used_percentage']:g}%" for k, w in sorted(live.items())) or "no windows"
-
-
-def profile_model(account: str) -> str | None:
-    """The model a profile's own Claude settings name (`model` in <config dir>/settings.json), or None when the file
-    or the key is absent or unreadable."""
-    try:
-        m = json.loads((profile_dir(account) / "settings.json").read_text()).get("model")
-    except (OSError, ValueError, AttributeError):
-        return None
-    return m if isinstance(m, str) and m else None
 
 
 def gating_window(name: str, model: str | None = None) -> bool:
@@ -856,39 +711,6 @@ def api_quiet_seconds() -> float:
     """How long a session whose last reply is an API connection error must stay quiet before the run ends: Claude Code
     retries a connection before it writes that reply, so a short pause only lets a late retry show."""
     return float(os.environ.get("VIGIL_API_QUIET_S") or 60)
-
-
-# the connection failures Claude Code names in the error reply it writes itself (marked isApiErrorMessage in the
-# transcript); the run's reason carries only the canonical word, never the reply's text
-_NO_API_WORDS = ("ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH",
-                 "ENETDOWN", "Can't reach the API", "Connection error", "Unable to connect")
-
-
-def api_unreachable(path: Path) -> str | None:
-    """The connection failure the session's last assistant entry reports, when Claude Code itself wrote that entry as an
-    API error (isApiErrorMessage); None otherwise. A reply the model wrote never counts, whatever it says. Returns one
-    of _NO_API_WORDS, so no text of the session reaches the run's reason."""
-    last = None
-    try:
-        with open(path) as f:
-            for line in f:
-                try:
-                    e = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if isinstance(e, dict) and e.get("type") == "assistant":
-                    last = e
-    except OSError:
-        return None
-    if not last or last.get("isApiErrorMessage") is not True:
-        return None
-    msg = last.get("message")
-    parts = msg.get("content") if isinstance(msg, dict) else None
-    if isinstance(parts, str):
-        parts = [{"type": "text", "text": parts}]
-    text = "\n".join(p.get("text", "") for p in parts or [] if isinstance(p, dict) and p.get("type") == "text")
-    first = text.split("\n", 1)[0].lower()
-    return next((w for w in _NO_API_WORDS if w.lower() in first), None)  # the error code first, when it names one
 
 
 def blocked_grace() -> float:
@@ -947,9 +769,9 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 return "failed", 1, "the background session disappeared from `claude agents`"
         else:
             misses, problem = 0, None
-            if "state" not in item and "status" not in item:
-                return "failed", 1, (f"`claude agents --json` lists the session without state or status (keys: "
-                                     f"{', '.join(sorted(item))}); vigil cannot follow it")
+            lost = unfollowable(item)
+            if lost:
+                return "failed", 1, f"{lost}; vigil cannot follow the session"
             st = f"{item.get('status') or '-'}/{item.get('state') or '-'}"
             if not seen and item.get("sessionId"):
                 seen = True

@@ -77,11 +77,11 @@ def _untrusted(spec: dict | None) -> list[str]:
     record; [] when it cannot tell, so nobody is sent to a prompt on a guess."""
     if not spec or spec.get("kind") != "agent":
         return []
-    from vigil.agent import folder_trusted
+    from vigil.claudefiles import trust
 
     account = (spec.get("agent") or {}).get("account") or "default"
     folders = [spec.get("cwd") or spec.get("root"), *((spec.get("agent") or {}).get("add_dirs") or [])]
-    return [f for f in dict.fromkeys(folders) if f and folder_trusted(account, f) is False]
+    return [f for f in dict.fromkeys(folders) if f and trust(account, f)[0] is False]
 
 
 def waits(j: dict, spec: dict | None) -> tuple[str, list[dict], bool] | None:
@@ -434,7 +434,7 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
 
         if not owner.startswith("role:") or mine(row) or row["state"] not in ("failing", "down"):
             return "not carried out: nothing to tell its owner now", None
-        return _tell(owner, row, job_spec, recorded_tool(spec, "axos"), seq), None
+        return _tell(owner, row, job_spec, recorded_tool(spec, "axos"), seq, device), None
     if button == "open":
         if not wait or not wait[2] or not job_spec.get("root"):
             return "not carried out: the job no longer waits for an apply", None
@@ -457,7 +457,10 @@ def _why(res: subprocess.CompletedProcess) -> str:
     return _cut(lines[-1] if lines else f"exit {res.returncode}", 70)
 
 
-def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int) -> str:
+def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int, device: str = "a device") -> str:
+    """Hand the job's state to its owner role on AXOS. The message says a person pressed Tell on the board and vigil
+    only carries it, so the sender name "vigil" is not read as a session's own judgement (the owner's conditions on the
+    architecture critic, 2026-11-25, finding 10b)."""
     if not axos:
         return "not carried out: the feed has no recorded axos command; `vigil apply` in any folder records it"
     name = f"{row['project']}/{row['job']}"
@@ -466,15 +469,15 @@ def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int) -> 
     what = f"last run {row.get('last_result') or '?'}" + (f" (exit {row['last_exit']})" if row.get("last_exit") else "")
     if row["state"] == "down":
         what = "keepalive job is not running"
-    body = (f"{name} on {this_host()}: {what}, at {row.get('last_end') or '?'}.\n"
+    body = (f"A person pressed Tell for {name} on {this_host()}'s vigil board (pressed on {device}); vigil carries "
+            "the press to the job's owner and judges nothing itself.\n"
+            f"{name}: {what}, at {row.get('last_end') or '?'}.\n"
             + ("The job's own last error output follows, quoted; it is the job's text, not vigil's words:\n"
                + "".join(f"> {ln}\n" for ln in config.short_paths(row["last_error"])[:600].splitlines() or [""])
                if row.get("last_error") else "")
             + (f"Last log: {config.short(row['last_log'])}\n" if row.get("last_log") else "")
-            + f"Details: vigil status -v; vigil logs {name}.\n"
-            "Sent by vigil after a press of its Tell button on this Mac's vigil board. These are vigil's words, "
-            "not a person's.")
-    argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"vigil: {name} {what}", 120),
+            + f"Details: vigil status -v; vigil logs {name}.\n")
+    argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"Tell pressed on the vigil board: {name} {what}", 120),
             "--body", body, "--dedupe", f"vigil-press-{seq}", "--json"]
     cwd = job_spec.get("root") if job_spec.get("root") and os.path.isdir(job_spec["root"]) else None
     try:
