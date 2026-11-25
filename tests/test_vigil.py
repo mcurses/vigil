@@ -1597,7 +1597,7 @@ class ApplyTests(unittest.TestCase):
             self.assertIn("permission auto (AUTO-APPROVES)", d)
             # auto acts without a person too: it needs the same consent as a bypass
             cfg.write_text("trusted_roots = []\n")
-            with self.assertRaisesRegex(JobFileError, 'permission = "auto" is refused.*trusted_roots'):
+            with self.assertRaisesRegex(JobFileError, 'permission = "auto" is refused.*vigil trust '):
                 self.jobs("""
                     [job.leak]
                     kind = "agent"
@@ -2090,7 +2090,7 @@ class AgentJobFileTests(unittest.TestCase):
     def test_permission_is_said_and_bypass_needs_the_local_config(self):
         with self.assertRaisesRegex(JobFileError, "agent jobs say permission explicitly"):
             self.load('permission = ""\nbrief = "docs/OWNER.md"\n')
-        with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*trusted_roots"):
+        with self.assertRaisesRegex(JobFileError, "bypassPermissions.*is refused.*vigil trust "):
             self.load('permission = "bypassPermissions"\nbrief = "docs/OWNER.md"\n')
         cfg = self.tmp / "config.toml"
         cfg.write_text(f'trusted_roots = ["{self.tmp}"]\n')  # consent names the folder, not what the repo calls itself
@@ -2104,7 +2104,7 @@ class AgentJobFileTests(unittest.TestCase):
             with self.assertRaisesRegex(JobFileError, f"list '{elsewhere}' in trusted_roots"):
                 self.load(f'permission = "bypassPermissions"\nbrief = "docs/OWNER.md"\ncwd = "{elsewhere}"\n')
             cfg.write_text('bypass_roots = ["daily"]\n')  # the renamed key consents to nothing, and apply says so
-            with self.assertRaisesRegex(JobFileError, "trusted_roots"):
+            with self.assertRaisesRegex(JobFileError, "is refused.*vigil trust "):
                 self.load('permission = "bypassPermissions"\nbrief = "docs/OWNER.md"\n')
             from vigil import config
             self.assertEqual(len(config.retired_settings()), 1)

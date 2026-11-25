@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shlex
 import socket
 import sys
 import tomllib
@@ -1151,8 +1152,11 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
             if unconsented:
                 raise JobFileError(
                     f'permission = "{raw["permission"]}" is refused: a job file is a repo commit, and it must not act '
-                    f"as you without a person. To allow it, list {', '.join(repr(f) for f in unconsented)} in "
-                    f"trusted_roots in {config.consent_path()} (the repo and, when it differs, the folder the session works in)"
+                    f"as you without a person. "
+                    + (f"To allow it, run on a terminal: vigil trust {shlex.quote(str(root))} (it names the jobs and asks once)"
+                       if unconsented == [str(root)] else
+                       f"To allow it, list {', '.join(repr(f) for f in unconsented)} in trusted_roots in "
+                       f"{config.consent_path()} (the repo and, when it differs, the folder the session works in)")
                 )
         agent["permission"] = raw["permission"]
     else:
