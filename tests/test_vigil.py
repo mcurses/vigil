@@ -7120,6 +7120,45 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(state.read_spec("tool", "tick")["schedule"]["every_s"], 120)
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
 
+    def test_code_root_has_no_built_in_default(self):
+        from vigil import config, setup as setupmod
+
+        self.repo("alpha")
+
+        def never(_):
+            raise AssertionError("asked for a folder that is already recorded")
+
+        # no value and no terminal: a refusal that names how to set it, nothing guessed from ~/code or the checkout
+        with self.assertRaises(setupmod.SetupError) as cm:
+            setupmod.setup(None, yes=True, tty=False)
+        self.assertIn("code_root", str(cm.exception))
+        self.assertIn("--code", str(cm.exception))
+        self.assertIsNone(config.code_root())
+        # no value and a terminal: asked once; the answer is recorded as code_root
+        asked = []
+
+        def answer(prompt):
+            asked.append(prompt)
+            return str(self.code) if "holds your repositories" in prompt else "n"
+
+        out = "\n".join(setupmod.setup(None, tty=True, ask=answer, plugin=False))
+        self.assertEqual(sum("holds your repositories" in a for a in asked), 1)
+        self.assertEqual(config.code_root(), self.code.resolve())
+        self.assertIn("code_root", out)
+        # a recorded value is used untouched, with no question
+        before = config.path().read_text()
+        setupmod.setup(None, yes=True, tty=False, plugin=False)
+        setupmod.setup(None, tty=True, ask=lambda p: "n" if "holds your repositories" not in p else never(p), plugin=False)
+        self.assertEqual(config.path().read_text(), before)
+        self.assertEqual(config.code_root(), self.code.resolve())
+
+    def test_an_empty_answer_means_no_code_root(self):
+        from vigil import config, setup as setupmod
+
+        out = "\n".join(setupmod.setup(None, tty=True, ask=lambda p: "", plugin=False))
+        self.assertIsNone(config.code_root())
+        self.assertIn("no code folder", out)
+
     PROTECTED = JOB.replace('every = "1m"', 'every = "1m"\nprotected = true').replace('["/bin/echo", "tick"]', '["/bin/sh", "tick.sh"]')
     ATTENDED = textwrap.dedent("""\
         project = "{name}"

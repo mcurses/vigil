@@ -238,18 +238,6 @@ def apply_now(folder: Path, applied_by: str, by_hand: bool = True) -> list[str]:
     return [f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''} applied"] + [f"  {line.strip()}" for line in done]
 
 
-def default_code_root() -> Path | None:
-    """~/code when it exists; else the parent of the repository the command runs in."""
-    home = Path.home() / "code"
-    if home.is_dir():
-        return home.resolve()
-    here = Path.cwd().resolve()
-    for d in [here, *here.parents]:
-        if (d / ".git").exists():
-            return d.parent
-    return None
-
-
 def repositories_with_jobs(code: Path) -> list[Path]:
     try:
         kids = sorted(d for d in code.iterdir() if d.is_dir() and not d.name.startswith("."))
@@ -283,12 +271,18 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     for d in trust_dirs:
         if not (d / JOB_FILE).is_file():
             raise SetupError(f"--trust {config.short(d)}: no {JOB_FILE} there")
-    code = (code.expanduser().resolve() if code else None) or config.code_root() or default_code_root()
+    code = (code.expanduser().resolve() if code else None) or config.code_root()
     if code is None:
-        raise SetupError("no code folder: ~/code does not exist and this is not a repository; say `vigil setup --code <folder>`")
-    if not code.is_dir():
+        if not tty:
+            raise SetupError("no code folder is recorded: say `vigil setup --code <folder>`, or set code_root in the config")
+        try:
+            answer = ask("the folder that holds your repositories (empty: none): ").strip()
+        except EOFError:
+            answer = ""
+        code = Path(answer).expanduser().resolve() if answer else None
+    if code is not None and not code.is_dir():
         raise SetupError(f"{code} is not a folder")
-    out = [f"code folder: {code}"]
+    out = [f"code folder: {code}" if code else "no code folder: the repositories to trust are only those named with --trust"]
     if not tty and not yes:
         raise SetupError("vigil setup is the person's command: run it on a terminal (an installer that asked them itself "
                          f"passes --code {config.short(code)} --yes). It would: trust the repositories under {config.short(code)} "
@@ -302,7 +296,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     except RuntimeError as e:
         out.append(f"interpreters not made: {e}")
     # 2. the repositories to trust
-    under = repositories_with_jobs(code)
+    under = repositories_with_jobs(code) if code else []
     pool = trust_dirs if yes else list(dict.fromkeys(under + trust_dirs))
     candidates = [d for d in pool if not config.consented(d)]
     held: dict = {}
@@ -353,8 +347,10 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                        f"terminal: `vigil trust {config.short(d)}`")
     elif not yes:
         out.append("every repository under the code folder with a job file is trusted already" if under
+                   else "no code folder is recorded: `vigil trust <folder>` consents one repository" if code is None
                    else "no repository under the code folder holds a vigil/jobs.toml yet; the tick reports one when it appears")
-    out.append(config.set_code_root(code))
+    if code:
+        out.append(config.set_code_root(code))
     # 3. the tick
     if sync.connected():
         out.append("the tick is on")
@@ -366,7 +362,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     return out
 
 
-def plugin_step(code: Path, tty: bool, ask=input) -> list[str]:
+def plugin_step(code: Path | None, tty: bool, ask=input) -> list[str]:
     from vigil.agent import claude_bin
 
     market = plugin_source()

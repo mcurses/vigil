@@ -923,7 +923,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("setup", help="once per machine, by the person: trust the repositories under the code folder that hold "
                                      "a job file (asked once, named), turn the tick on, make vigil's interpreters, offer the "
                                      "Claude Code plugin; off a terminal it refuses and prints the plan")
-    p.add_argument("--code", help="the code folder (default: ~/code, else the parent of this repository)")
+    p.add_argument("--code", help="the folder that holds your repositories (default: code_root from the config; asked once on a terminal when none is recorded)")
     p.add_argument("--yes", action="store_true", help="for an installer that asked the person itself: no questions; trusts only "
                                                       "the folders named with --trust (script jobs and attended modes only)")
     p.add_argument("--trust", action="append", metavar="DIR", help="a folder to trust (with --yes: the only ones trusted; "
