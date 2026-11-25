@@ -23,7 +23,7 @@ short form.
    run = ["uv", "run", "python", "-m", "myrepo.listen"]
    keepalive = true
    host = "mac"
-   owner = "role:maintainer"           # who answers for it (an AXOS role, or human:<name>)
+   owner = "role:ann"                  # who answers for it: free text; an AXOS address (role:, human:, session:) is also told on failure
    why = "takes the app's events while nobody is at the keyboard"
 
    [job.nightly]                       # on a schedule
@@ -31,19 +31,19 @@ short form.
    run = ["uv", "run", "python", "-m", "myrepo.rebuild"]
    at = "02:30"                        # or every = "10m", or calendar = { weekday = 1, hour = 9, minute = 0 }
    host = "mac"
-   owner = "role:maintainer"
+   owner = "role:ann"
    why = "the index is fresh every morning"
 
-   [job.critic]                        # a Claude session on a timer
+   [job.example]                       # a Claude session on a timer
    kind = "agent"
-   brief = "docs/critic.md"            # a file in the repo: the session's instructions
+   brief = "docs/brief.md"            # a file in the repo: the session's instructions
    calendar = { weekday = 1, hour = 9, minute = 0 }   # Mondays 09:00
-   model = "opus"
+   model = "sonnet"
    permission = "acceptEdits"          # auto, bypassPermissions or dontAsk need the folder in trusted_roots
    max_usage = 90                      # skip when the profile's 7-day window is above this
    host = "mac"
-   owner = "role:maintainer"
-   why = "a weekly read of the code against its docs"
+   owner = "role:ann"
+   why = "a weekly report on what changed in the repo"
    ```
 
    `kind`, `host`, `owner` and `why` are required: a job without a reason and an owner is refused.

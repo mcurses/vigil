@@ -11,7 +11,7 @@ vigil's own, so macOS sees two programs that are vigil's and nobody else's:
   the one program the person allows once in System Settings.
 
 The grant keeps protected data away from the shared interpreter only. `protected = true` versus any other script job
-is no separation against a job (the owner's verdict on the security critic's second run, 2026-11-17, finding 7): any
+is no separation against a job: any
 job, and anything else running as the user, can start the granted executable itself or rewrite its tree and the hash
 recorded beside it, so the checks below catch an accident, not a job of the user's. Both copies start with -I -S, so nothing in their
 tree runs at start, and a run refuses a copy whose tree holds a .pth, sitecustomize or usercustomize file. The granted copy is checked whole: `vigil python install`
@@ -55,7 +55,7 @@ def _codesign() -> str:
 
 def binary(kind: str) -> Path | None:
     """The real executable of a copy, when installed: bin/vigil-<kind>, so System Settings, which shows nothing but
-    the file name, says what it is instead of python3.12 (the word from the privacy list, 2026-11-07: "100 pythons with full disk access")."""
+    the file name, says what it is instead of python3.12."""
     bindir = home() / kind / "bin"
     for name in (f"vigil-{kind}", "python3", "python"):
         p = bindir / name
@@ -188,7 +188,7 @@ def tree_sha(tree: Path) -> str:
 
 def tree_changed(executable: str) -> str | None:
     """Why a run on `executable` is refused for its interpreter's tree, or None. The granted copy is compared whole with
-    the hash `vigil python install` recorded (the security critic, 2026-11-17, finding 3); the plain copy, and a granted
+    the hash `vigil python install` recorded; the plain copy, and a granted
     one installed before that hash was recorded, by the files Python runs at start (`planted`)."""
     kind = kind_of(executable)
     if not kind:

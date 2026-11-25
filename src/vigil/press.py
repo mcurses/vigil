@@ -1,8 +1,8 @@
 """The boards' "Needs a look" list, each job on it fixable from the board: what happened, whose fix it is, the exact
 command where the fix needs a terminal, and up to three buttons (Run now, Tell <owner>, Open in terminal).
 
-A press is a vinea event; the feed that wrote the list reads the events on its next run and acts. The owner's
-conditions (2026-11-24), each kept here:
+A press is a vinea event; the feed that wrote the list reads the events on its next run and acts. Each press
+is held to these conditions, each kept here:
 
 1. A press acts only when its payload names vigil's writer as the widget's owner, operator is true, and rev is the
    revision this feed last wrote. Anything else is not acted on.
@@ -459,8 +459,7 @@ def _why(res: subprocess.CompletedProcess) -> str:
 
 def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int, device: str = "a device") -> str:
     """Hand the job's state to its owner role on AXOS. The message says a person pressed Tell on the board and vigil
-    only carries it, so the sender name "vigil" is not read as a session's own judgement (the owner's conditions on the
-    architecture critic, 2026-11-25, finding 10b)."""
+    only carries it, so the sender name "vigil" is not read as a session's own judgement."""
     if not axos:
         return "not carried out: the feed has no recorded axos command; `vigil apply` in any folder records it"
     name = f"{row['project']}/{row['job']}"

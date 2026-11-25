@@ -75,11 +75,10 @@ def cmd_apply(args) -> int:
         return cmd_apply_all(args)
     project = _project(args)
     # only a person at a terminal, without --yes, is asked and loads what needs their word; an apply without a terminal
-    # or with --yes holds it as the tick does, and asks for nothing it cannot ask (the security review of 2026-11-16,
-    # second run, finding 1)
+    # or with --yes holds it as the tick does, and asks for nothing it cannot ask
     tty, yes = config.person_at_terminal(), getattr(args, "yes", False)
     # a launcher imports the vigil that wrote it: one from a git working tree runs that tree's uncommitted code at every
-    # fire, so it takes the person's --from-checkout (the security review of 2026-11-17, fourth run, finding 2)
+    # fire, so it takes the person's --from-checkout
     launchd.FROM_CHECKOUT = launchd.FROM_CHECKOUT or getattr(args, "from_checkout", False)
     tree = launchd.checkout_of(launchd.package_root())
     if tree and not launchd.FROM_CHECKOUT:
@@ -670,7 +669,7 @@ def _board_cmd(args, kind: str) -> int:
 
 def cmd_internal_run(args) -> int:
     """What a launchd agent runs. Only a job folder inside vigil's own state directory whose spec, written there by
-    apply, is that job's (the security critic, 2026-11-15, finding 4; the reader checks the label): a path, `..`, or a
+    apply, is that job's: a path, `..`, or a
     spec.json written anywhere else is no job."""
     label = f"vigil.{args.project}.{args.job}"
     root = os.path.realpath(state.state_root())
@@ -845,7 +844,7 @@ def main(argv: list[str] | None = None) -> int:
         p = sub.add_parser(name, help="every job installed on this machine and its state")
         p.add_argument("--json", action="store_true", help="machine-readable output (the one source for feeders)")
         p.add_argument("--project", help="only this project")
-        p.add_argument("--owner", help="only jobs whose owner contains this text (human:ann, role:maintainer, ann)")
+        p.add_argument("--owner", help="only jobs whose owner contains this text (human:ann, role:ann, ann)")
         p.add_argument("-v", "--verbose", action="store_true",
                        help="per job: why it exists, the job file it comes from, the session and profile, the "
                             "attach command, the last log")
@@ -898,7 +897,7 @@ def main(argv: list[str] | None = None) -> int:
     bp.add_argument("--board", help="board id <owner>/<project>/<board>; default <user>/<host>/vigil")
     bp.add_argument("--every", default="5m", help="feed interval (default 5m)")
     bp.add_argument("--ask-to", help="who answers questions typed on the board: an AXOS address such as "
-                    "role:<owner>/vigil/maintainer (default: board_ask_to in the config, else the board takes no questions)")
+                    "role:ann/shop/lead (default: board_ask_to in the config, else the board takes no questions)")
     bsub.add_parser("disconnect", help="remove the feed job; the board stays in vinea")
     bp = bsub.add_parser("feed", help="push this Mac's jobs and costs to the board once")
     bp.add_argument("--board", help="board id (default: the connected one)")

@@ -29,8 +29,7 @@ _KNOWN_FIELDS = {
     "brief", "profile", "model", "permission", "role", "max_usage", "linger",
 }
 _AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage", "linger")
-# retired fields (the suite owner's rulings on the leanness critic, 2026-11-05 for 0.6.0 and 2026-11-09 for 0.7.4): no
-# job used them, and they carried most of the security findings; a file that names one is refused with the reason, so
+# retired fields: no job used them, and they carried most of the security risk; a file that names one is refused with the reason, so
 # it can be brought back with a use
 _RETIRED_FIELDS = {
     "account": ("0.6.0", "say profile; it is the same field"),
@@ -86,10 +85,9 @@ class Job:
     def _agent_spec(self) -> dict:
         """The agent table as the spec stores it. A session whose cwd is another folder gets the job's own root as an
         additional working directory (add_dirs): its brief, settings and reports live there, and a session that must
-        ask about every read and write in its own repo is half a job (owner's go, 2026-11-07). Only the root; a change
+        ask about every read and write in its own repo is half a job. Only the root; a change
         to it is a settings change the gate sees. Claude Code loads skills and commands from a folder named that way,
-        so its Claude files are recorded, counted, drift-checked and gated exactly like the cwd's (`dir_settings`; the
-        security critic, 2026-11-15, finding 1)."""
+        so its Claude files are recorded, counted, drift-checked and gated exactly like the cwd's (`dir_settings`)."""
         if self.kind != "agent" or not self.cwd or self.cwd == self.root:
             return self.agent
         return dict(self.agent, add_dirs=[self.root], dir_settings={self.root: folder_settings(Path(self.root)) or {"tree": None}})
@@ -117,13 +115,11 @@ class Job:
             "restart_delay_s": self.restart_delay,
             "agent": agent,
             "precheck": resolve_program(self.precheck),
-            # the files the run and precheck start from inside the job's root, each with its sha at apply (the security
-            # review of 2026-11-16, second run, finding 2): the tick gates them by the commit, a protected run refuses
+            # the files the run and precheck start from inside the job's root, each with its sha at apply: the tick gates them by the commit, a protected run refuses
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root),
             "protected": self.protected,
-            # the commands vigil itself starts for this job, by the path found at apply like run[0] (the owner's verdict
-            # on the security critic's second run, 2026-11-17, finding 6): no lookup on a PATH at each fire
+            # the commands vigil itself starts for this job, by the path found at apply like run[0]: no lookup on a PATH at each fire
             **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
             **({"builtin": True, "board": self.board} if self.builtin else {}),
             **({"default_every": True} if self.builtin and self.default_every else {}),
@@ -157,7 +153,7 @@ def _sanitize(name: str) -> str:
 
 def is_job_ref(project: str, job: str) -> bool:
     """Both halves of a typed project/job are names a job file can produce: no path, so `vigil run ../x/y` cannot read
-    a spec.json outside the state directory (the security critic, 2026-11-10)."""
+    a spec.json outside the state directory."""
     return bool(re.fullmatch(r"[a-z0-9][a-z0-9-]*", project) and _NAME_RE.match(job))
 
 
@@ -178,7 +174,7 @@ def host_matches(hosts: list[str]) -> bool:
 def name_of(path: Path, data: dict) -> str:
     """The project's name as load() makes it from the file's `project` (or its folder's name), with load()'s checks:
     the one name the trust question shows too, so a job file cannot write that question's lines (a newline or a
-    terminal escape in `project`; the security critic's third run, 2026-11-17, finding 1)."""
+    terminal escape in `project`)."""
     # the file lives at <root>/vigil/jobs.toml; a file elsewhere treats its own directory as root
     root = path.parent.parent if path.parent.name == "vigil" else path.parent
     project = data.get("project")
@@ -227,7 +223,7 @@ WHY_MAX = 300
 
 def _string(raw: dict, k: str) -> str | None:
     """raw[k] when it is a string, None when absent; any other type is refused, so a list or table cannot skip the
-    checks a string meets, or reach the prompt as its repr (the security critic, 2026-11-10)."""
+    checks a string meets, or reach the prompt as its repr."""
     v = raw.get(k)
     if v is None or isinstance(v, str):
         return v
@@ -265,18 +261,16 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         if v is not None and _CONTROL.search(v):
             raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
         if k == "why" and v is not None and len(v) > WHY_MAX:
-            # the prompt carries it whole, the trust question cuts its line at 300 (the security critic, 2026-11-09)
+            # the prompt carries it whole, the trust question cuts its line at 300
             raise JobFileError(f"why is longer than {WHY_MAX} characters: say it shorter; the trust question shows it whole")
     for k in ("every", "at", "calendar"):
-        # shown in the trust question and on the apply line: one line, like the names (the security review of
-        # 2026-11-17, sixth run, finding 2)
+        # shown in the trust question and on the apply line: one line, like the names
         v = raw.get(k)
         if any(isinstance(x, str) and _CONTROL.search(x) for x in (v if isinstance(v, list) else [v])):
             raise JobFileError(f"{k} must be one line without control characters")
     for k in ("owner", "role", "profile", "model"):
         # names, not prose: a role or an owner is placed inside vigil's own sentence in the prompt, so a quote or a
-        # sentence in it would speak in vigil's voice (the security critic, 2026-11-14; the owner since the security
-        # review of 2026-11-16, second run, finding 4)
+        # sentence in it would speak in vigil's voice
         v = raw.get(k)
         if isinstance(v, str) and not _NAME.fullmatch(v):
             raise JobFileError(f"{k} must be a name of 1 to 80 letters, digits and : / _ . @ -, got {v[:80]!r}")
@@ -322,7 +316,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
                                "pass; put the check in a script file and name that")
     for key, argv in (("run", run), ("precheck", precheck)):
         if argv and _family(os.path.basename(argv[0])) == "sh" and _inline_shell(argv):
-            # vigil starts an argv, but this one asks for a shell: named, not refused (the fifth run of 2026-11-17, finding 3)
+            # vigil starts an argv, but this one asks for a shell: named, not refused
             warnings.append(f"{key} runs a shell on inline code ({os.path.basename(argv[0])} -c): what it runs is this "
                             "text, read by a shell, not a script file vigil records")
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
@@ -364,8 +358,7 @@ _RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_C
                  "VIGIL_STATE_DIR", "VIGIL_CONFIG", "VIGIL_CLAUDE", "VIGIL_LAUNCHCTL", "VIGIL_USAGE_COMMAND"}
 _RESERVED_ENV_PREFIXES = ("ANTHROPIC_", "CLAUDE_", "DYLD_", "LD_", "VIGIL_")
 # control characters, and Unicode's own line separators (U+0085, U+2028, U+2029): str.splitlines() and most renderers
-# break a line there, so a one-line field could render as several lines of the session's prompt (the security critic,
-# 2026-11-08, second run)
+# break a line there, so a one-line field could render as several lines of the session's prompt
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085\u2028\u2029]")
 
 
@@ -393,8 +386,7 @@ def _parse_run(value, root: Path, cwd: str | None) -> list[str]:
 
 
 def resolve_program(argv: list[str] | None) -> list[str] | None:
-    """The argv with a bare program name (no `/`) made absolute, once at apply, on the PATH launchd gives a job (the
-    security review of 2026-11-16, second run, finding 6): nothing looks the name up again at each fire. A name not
+    """The argv with a bare program name (no `/`) made absolute, once at apply, on the PATH launchd gives a job: nothing looks the name up again at each fire. A name not
     found stays bare, and apply refuses it."""
     import shutil
 
@@ -433,7 +425,7 @@ def recorded_tool(spec: dict | None, name: str) -> str | None:
 def _script_of(argv: list[str], cwd: str) -> list[Path]:
     """The files an argv may start from: its program, and every argument after it read as a path relative to the
     folder it runs in, a `--flag=value`'s value too. One rule for every program instead of tables of the flags that
-    take a value (the security review of 2026-11-17, sixth run, finding 1); `program_shas` keeps the ones that are
+    take a value; `program_shas` keeps the ones that are
     files inside the job's root (a word that is no file, `-X dev`, `errexit`, drops out by itself), and of those past
     the script only the ones git tracks."""
     if not argv:
@@ -464,7 +456,7 @@ def unhashed_script(spec: dict) -> str | None:
         if not (_family(prog) or _family(os.path.basename(os.path.realpath(argv[0]))) or prog in _PASS_ON or prog == "uv"):
             real, top = os.path.realpath(resolve_program(argv)[0]), os.path.realpath(spec["root"])
             if not real.startswith(top.rstrip(os.sep) + os.sep) and not real.startswith(_SYSTEM_DIRS):
-                # a program outside the folder: no sha covers it (the fifth run of 2026-11-17, finding 2)
+                # a program outside the folder: no sha covers it
                 return (f"no script recorded for {argv[0]}: it lies outside {spec['root']}, so a change to it is not "
                         "noticed; a script of the folder as the first word is")
             continue
@@ -512,7 +504,7 @@ def protected_shape(argv: list[str] | None, cwd: str, root: str | Path) -> str |
     """Why this argv is not the one form a protected job may run, or None: the program is a file in the root, or an
     interpreter (by its real path's file name) followed by plain single-letter flags only and then a file in the root.
     Whatever else would decide what runs (a flag with a value, `-c`, `-m`, a wrapper like env, uv, nice or caffeinate,
-    `sh -c`) is refused, since vigil could not record the file that runs (the security critic, 2026-11-17, finding 2)."""
+    `sh -c`) is refused, since vigil could not record the file that runs."""
     if not argv:
         return None
     argv = resolve_program(argv)
@@ -548,7 +540,7 @@ def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, ro
     or wrapper), and every other file of the argv that git tracks in the
     folder's repository (`node --require ./trace.js`, `bash --rcfile rc.sh`: code someone committed). An untracked or
     ignored file is data the run may rewrite (`--out report.json`, `--state cache.db`) and is left out, as is every
-    file but the script outside a repository (the coordinator's correction to the sixth run's item 1). Files the
+    file but the script outside a repository. Files the
     script imports or reads are not covered."""
     top = os.path.realpath(root)
 
@@ -596,8 +588,7 @@ def _tracked(top: str, files: list[str]) -> list[str]:
 def unresolved_programs(spec: dict) -> str | None:
     """A spec recorded before 0.7.13 with a bare program name, or before 0.7.15 without the path of the claude,
     vinea or axos command vigil starts for it, in one sentence; None when every program has its path. Such a run still looks
-    the name up at each fire, so no job that ran stops; the tick's quiet re-record, or `vigil apply`, records the path
-    (the security review of 2026-11-16, second run, finding 6, and its 2026-11-17 second run, finding 6)."""
+    the name up at each fire, so no job that ran stops; the tick's quiet re-record, or `vigil apply`, records the path."""
     bare = [spec[k][0] for k in ("run", "precheck") if spec.get(k) and "/" not in spec[k][0]]
     tools = (spec.get("tools") or {}) if "tools" in spec else None
     wanted = ["claude"] if spec.get("kind") == "agent" else []
@@ -630,14 +621,13 @@ def changed_programs(spec: dict) -> str | None:
 
 
 def folder_settings(folder: Path) -> dict | None:
-    """What apply records of the Claude files a session in this folder loads (the owner's verdict on the leanness
-    critic's finding 1, 2026-11-16: one byte hash decides drift). `tree`: one sha over every file of the tree
+    """What apply records of the Claude files a session in this folder loads (one byte hash decides drift). `tree`: one sha over every file of the tree
     (`claude_files`: everything under `.claude/` but the local settings, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
     the parents' `CLAUDE.md` and `CLAUDE.local.md` up to the root and `.claude/rules/` up to the repository's top,
     keyed `../CLAUDE.md` and so on; `untracked` names those no commit holds),
     with `each`, the per-file shas, so a run can tell which changed; `carry`: the files that carry a command by the
     strict rule (`carries_command`), the consent reasons; `hook_files`: the files the hooks run outside the tree, each
-    with its sha (the security critic, 2026-11-15, finding 3); `local`: `.claude/settings.local.json` apart, untracked,
+    with its sha; `local`: `.claude/settings.local.json` apart, untracked,
     with its own sha and rule (`hold`). Nothing else is parsed. None when the folder has none of them."""
     files = claude_files(folder)
     each = {os.path.relpath(q, folder): _sha(_file_bytes(q)) for q in files}
@@ -670,8 +660,7 @@ def folder_settings(folder: Path) -> dict | None:
 
 
 def _sha(data: bytes) -> str:
-    """The full sha256: the gate for a script, a brief and the Claude files, so never cut where it is stored (the
-    security review of 2026-11-17, fifth run, finding 5); it is cut to 12 only where it is printed."""
+    """The full sha256: the gate for a script, a brief and the Claude files, so never cut where it is stored; it is cut to 12 only where it is printed."""
     return hashlib.sha256(data).hexdigest()
 
 
@@ -690,8 +679,7 @@ def _same_shas(a: dict, b: dict) -> list[str]:
 
 # the settings keys known to change nothing about what a session runs: every other key holds for consent and is named,
 # because Claude Code runs a command from more keys than any list of them knows (statusLine, otelHeadersHelper,
-# awsAuthRefresh, awsCredentialExport, enabledPlugins with extraKnownMarketplaces, and whatever comes next; the
-# security critic's second run, 2026-11-08). `hooks` and `permissions` are read apart.
+# awsAuthRefresh, awsCredentialExport, enabledPlugins with extraKnownMarketplaces, and whatever comes next). `hooks` and `permissions` are read apart.
 _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "theme", "cleanupPeriodDays", "includeCoAuthoredBy",
                    "outputStyle", "autoUpdates", "preferredNotifChannel", "verbose", "spinnerTipsEnabled",
                    "alwaysThinkingEnabled", "effortLevel", "respectGitignore", "showTurnDuration",
@@ -710,7 +698,7 @@ def claude_files(folder: Path) -> list[Path]:
     with their scripts, agents, commands, rules, hook scripts, anything a session there may read or run), `.mcp.json`,
     and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like the brief; of each parent folder up to
     the filesystem's root, the `CLAUDE.md` and `CLAUDE.local.md`, which Claude Code loads from every folder above the
-    one it works in (the owner's verdict on the security review of 2026-11-17, fourth run, finding 3; also outside a
+    one it works in (also outside a
     repository); and of each parent up to the repository's top, everything under `.claude/rules/` (none outside a
     repository). Nested `CLAUDE.md` files below the folder stay out. Left out: the local settings (their own rule),
     what Claude Code writes there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`. A symlinked directory
@@ -776,8 +764,7 @@ def session_folders(spec: dict) -> list[tuple[str, Path, dict | None]]:
 
 
 def moved_folders(spec: dict) -> str | None:
-    """The folders a job works in whose real path is not the one apply recorded (a link swapped since, the security
-    review of 2026-11-16, finding 5), in one sentence; None when all are as recorded, or none is recorded (an older
+    """The folders a job works in whose real path is not the one apply recorded (a link swapped since), in one sentence; None when all are as recorded, or none is recorded (an older
     vigil)."""
     moved = [f"{d} is now {now}, not {real}" for d, real in (spec.get("real_dirs") or {}).items()
              if (now := os.path.realpath(d)) != real]
@@ -837,7 +824,7 @@ def claude_file_kind(rel: str) -> str:
     return "other"
 
 
-# the frontmatter keys that hold no command (the owner's verdict, 2026-11-14): name, description and argument-hint
+# the frontmatter keys that hold no command: name, description and argument-hint
 # for skills and commands; for consent an agent may also name its tools and model. Every other key carries one (hooks,
 # mcpServers, permissionMode, allowed-tools, and whatever comes next)
 _INERT_FRONT = ("name", "description", "argument-hint")
@@ -845,8 +832,7 @@ _INERT_FRONT_AGENT = ("tools", "model")
 
 
 def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
-    """Why a Claude file counts as carrying a command, in words; None when it does not. One strict rule for both gates
-    (the owner's verdicts on the security critic's finding 1, 2026-11-14): in a skill, command or agent file, any
+    """Why a Claude file counts as carrying a command, in words; None when it does not. One strict rule for both gates: in a skill, command or agent file, any
     frontmatter key outside the inert ones, or a shell line anywhere (`!` followed by a backtick, or the fenced form,
     three backticks followed by `!`). The frontmatter is the lines after a first line that is exactly `---`, up to the
     next line that is exactly `---`; anything that cannot be read that way carries one too. The project settings carry
@@ -876,7 +862,7 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
         return "cannot be read as UTF-8 text"
     if "!`" in text:
         return "holds a shell line (! followed by a backtick)"
-    if "```!" in text:  # Claude Code's fenced form, a block opened with three backticks and ! (the critic, 2026-11-15)
+    if "```!" in text:  # Claude Code's fenced form, a block opened with three backticks and !
         return "holds a shell block (three backticks followed by !)"
     lines = text.split("\n")
     if lines[0] != "---":
@@ -901,8 +887,7 @@ def carries_command(path: Path, kind: str, run: bool = False) -> str | None:
     return None
 
 
-# what a hook command may hold for vigil to follow it to the files it runs (the owner's verdict on the security
-# critic's finding 3, 2026-11-15): no shell operator, no variable but these, no URL; a program by path, a system
+# what a hook command may hold for vigil to follow it to the files it runs: no shell operator, no variable but these, no URL; a program by path, a system
 # program, or a plain interpreter with a script
 _SHELL_OPERATORS = (";", "|", "&", "<", ">", "`", "$(", "\n")
 _INTERPRETERS = {"sh", "bash", "zsh", "dash", "python", "python3", "node", "bun", "deno", "ruby", "perl", "osascript"}
@@ -914,8 +899,7 @@ def hook_files(command: str, folder: Path) -> list[Path] | None:
     """The files a hook command runs or names, resolved the way Claude Code runs it (in the folder, with
     `$CLAUDE_PROJECT_DIR` the folder), inside or outside the folder. Followed are two forms only: a script given by its
     path, and an interpreter followed by a plain script path (each with the paths among the script's arguments).
-    Everything else is None, a command vigil cannot follow, held for the person's yes (the owner's verdict on the
-    security review of 2026-11-16, finding 4): a shell operator, a variable other than `$CLAUDE_PROJECT_DIR` and
+    Everything else is None, a command vigil cannot follow, held for the person's yes: a shell operator, a variable other than `$CLAUDE_PROJECT_DIR` and
     `$HOME`, a URL, an assignment in front, an interpreter followed by a flag (`-c`, `-m`, `-fscript`, …) or by
     nothing, and any other program (make, awk, git, a binary given by its path): what it reads vigil cannot know."""
     import shlex
@@ -974,7 +958,7 @@ def _hook_key(p: Path, folder: Path) -> str:
 def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
     """A Claude Code settings file read for what runs a command: (the reasons it carries one, the files its hooks run).
     The project file carries one with a hook, any allow rule, `additionalDirectories` or
-    any key not known to be inert; the local file (the owner's verdict on the security critic's finding 4, 2026-11-14)
+    any key not known to be inert; the local file
     with a hook, `statusLine` or any allow rule. Unreadable JSON or hooks of unknown shape
     carry one too."""
     import json
@@ -1001,8 +985,7 @@ def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
                 if named is None:
                     unresolved.append(str(h["command"])[:120])
         # any allow rule: a session acts on it without asking, and no list of tools tells a harmless rule from one
-        # that runs commands (Bash, an MCP tool) or writes outside the folder (`Edit(~/**)`, a shell profile) (the
-        # owner's verdict on the security critic's third run, 2026-11-17, finding 7, replacing the Bash and MCP test)
+        # that runs commands (Bash, an MCP tool) or writes outside the folder (`Edit(~/**)`, a shell profile)
         runs = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str)]
         if runs:
             out.append(f"allows {', '.join(runs[:3])}{f' and {len(runs) - 3} more' if len(runs) > 3 else ''} without a "
@@ -1063,7 +1046,7 @@ def local_files_changed(old: dict | None, now: dict | None) -> list[str]:
     """The folder's untracked files a session loads, CLAUDE.local.md, the local settings and the parents' files no
     commit holds (`untracked`: above the repository's top, or a parent's CLAUDE.local.md), that differ from the
     recording (added, changed or removed). No commit gates them, so only the person's `vigil apply` on a terminal
-    records them: the tick and an apply without a terminal hold them (the security critic, 2026-11-17, finding 1). No
+    records them: the tick and an apply without a terminal hold them. No
     recording counts as an empty one: a file there now is a change."""
     old, now = old or {}, now or {}
     a, b = old.get("each") or {}, now.get("each") or {}
@@ -1079,8 +1062,7 @@ def changed_holds(old: dict | None, now: dict | None, known: bool = True, run: b
     False): what the tick holds for a terminal apply, and what refuses a run in any mode. A changed file of the tree
     holds when it carries a command; a changed file a hook runs outside the tree always holds; a changed local settings
     file holds by its own rule. For a run (`run`), a changed local file's allow rules refuse nothing: Claude Code writes
-    that file at every "always allow", and the run leaves the changed file out, so the run goes on and says so (the
-    owner's verdict 1d of 2026-11-17, kept under the third run's finding 7)."""
+    that file at every "always allow", and the run leaves the changed file out, so the run goes on and says so."""
     old, now = old or {}, now or {}
     if not known:
         return settings_hold(now)
@@ -1095,8 +1077,7 @@ def changed_holds(old: dict | None, now: dict | None, known: bool = True, run: b
 
 
 # vigil's own framing of a session's prompt (agent.build_prompt): the job's owner, why and role go into it verbatim and
-# may not contain these lines, or a reader of the session could not tell vigil's words from the job's (the security
-# critic's finding 3, 2026-11-08)
+# may not contain these lines, or a reader of the session could not tell vigil's words from the job's
 _NAME = re.compile(r"[A-Za-z0-9:/_.@-]{1,80}")
 FRAMING = ("You are running unattended as the background job", "Your human is this job's owner")
 

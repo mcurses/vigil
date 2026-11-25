@@ -36,7 +36,7 @@ def sessions(spec: dict | None = None) -> tuple[list[dict], str | None]:
 def open_asks(spec: dict | None = None) -> tuple[int | None, str | None]:
     """(count, problem): the open questions put to the person, from `axos asks --json`; (None, why)
     without the axos command or a usable answer. Vigil holds nothing of AXOS. The command is the path the feed's apply
-    recorded (the owner's verdict on the security critic's third run, 2026-11-17, finding 4); a feed recorded before
+    recorded; a feed recorded before
     that looks it up as before, and status notes it."""
     import json
     import subprocess
@@ -69,8 +69,7 @@ def _started(item: dict) -> str | None:
 
 # what Claude Code writes as a waiting session's waitingFor (2.1.325, read from the binary on 2026-11-16): fixed labels,
 # never the command or the question's text. The strip shows only these, so a later version that put a Bash command
-# or a question's words there would show nothing on a board instead (the security review of 2026-11-16, second run,
-# finding 5)
+# or a question's words there would show nothing on a board instead
 WAITING_KINDS = frozenset({"permission prompt", "input needed", "dialog open", "worker request", "sandbox request",
                            "goal proposal"})
 
@@ -80,7 +79,7 @@ NAME_CHARS = 40  # a session's name on the strip: this long at most, plain chara
 
 def _plain(text: str) -> str:
     """A session's name or folder as the strip sends it to a board: letters, digits, space and `._:/-`, cut to
-    NAME_CHARS; a name is free text and a folder's path names clients and people (the fifth run of 2026-11-17, finding 4)."""
+    NAME_CHARS; a name is free text and a folder's path names clients and people."""
     return re.sub(r"[^A-Za-z0-9 ._:/-]", "", text)[:NAME_CHARS].strip()
 
 
@@ -132,7 +131,7 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
 
     jobs = [j for j in data["jobs"] if not (j["project"] in (PROJECT, OLD_PROJECT) and j["job"] in ("board-feed", "fleet-feed"))]
     # as on the board: what he must clear with a command and his own failed jobs wait for him; a failure of a job a
-    # role or another person owns, or a late one, is no count of his (the owner, 2026-11-18)
+    # role or another person owns, or a late one, is no count of his
     split = failures(jobs, data.get("sync"))
     his = len(split["clear"]) + len(split["yours"])
     others = len(split["others"])
@@ -145,7 +144,7 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
         jobs_status, _what = headline(split)
         # only jobs wait: the board's words for what to do; anything else besides: the count
         status = jobs_status if lit == his else f"{lit} need{'s' if lit == 1 else ''} you"
-        st = "waiting"  # what waits for the person (the owner's rule, 2026-11-18)
+        st = "waiting"  # what waits for the person
         parts = []
         if waiting:
             parts.append(f"{waiting} session{'s' if waiting != 1 else ''} wait{'s' if waiting == 1 else ''} for you")

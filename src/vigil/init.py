@@ -24,8 +24,8 @@ TEMPLATE = '''\
 #                                 # also day, month) | keepalive = true (restarted when it exits) |
 #                                 # once = true with at = "2026-12-24 18:00" (runs one time, then removes itself)
 # host    = "mac"                 # required: mac, any, or a machine name (the job file is a commit: name none lightly); or a list
-# owner   = "role:dev"            # required: a label for who answers for the job (a role:, session: or human: of
-#                                 # AXOS, or any text); today vigil only shows it, failure messages to owners come later
+# owner   = "role:ann"            # required: free text for who answers for the job; an AXOS address (a role:, session:
+#                                 # or human:) also gets a Tell button on the board when axos is installed
 # why     = "the board stays current"   # required: one line a stranger understands
 # timeout = "2m"                  # stops the run's whole process group; the heartbeat records "timeout"
 # cwd     = "."                   # working directory, relative to the repo (default: the repo)
@@ -35,22 +35,22 @@ TEMPLATE = '''\
 # restart_delay = "10s"           # keepalive jobs: launchd's minimum time between restarts
 
 # ---- an agent job: a run is a Claude Code background session -------------------------------------------------
-# [job.daily-round]
+# [job.example]
 # kind       = "agent"
-# brief      = "docs/ROUND.md"    # required: a file in the repo the session reads, committed like this file
+# brief      = "docs/brief.md"    # required: a file in the repo the session reads, committed like this file
 # profile    = "default"          # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>); the
 #                                 # folder must be trusted by it: run `claude` there once under that profile
 # model      = "sonnet"
 # permission = "acceptEdits"      # required: acceptEdits, plan, manual; auto, bypassPermissions and dontAsk only
 #                                 # for repos whose folder the local config lists in trusted_roots
-# at         = "07:30"
+# every      = "6h"
 # timeout    = "90m"              # default 2h
 # host       = "mac"
-# owner      = "role:maintainer"
-# why        = "daily round: health, inbox, open questions"
+# owner      = "role:ann"
+# why        = "read the brief and report what changed"
 # max_usage  = 90                 # skip the run when the profile's 5-hour, 7-day or this model's 7-day window is above this percent
 # linger     = "30m"              # keep the session open after its turn, so you can answer it (default: closed at once)
-# role       = "maintainer"       # AXOS only: the role the session claims. AXOS is optional: agent jobs run without it
+# role       = "ann"              # AXOS only: the role the session claims. AXOS is optional: agent jobs run without it
 '''
 
 

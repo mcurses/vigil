@@ -51,13 +51,12 @@ _TONE = {"late": "warn", "held": "warn", "failing": "bad", "down": "bad", "unrea
 
 
 def default_board_id(kind: str = "board") -> str:
-    """<user>/<host>/vigil (or /fleet): a board of this machine, not of a repo (the owner's naming, 2026-11-04)."""
+    """<user>/<host>/vigil (or /fleet): a board of this machine, not of a repo."""
     return f"{getpass.getuser()}/{this_host()}/{KINDS[kind]['suffix']}"
 
 
 def vinea_bin(spec: dict | None = None) -> str:
-    """The vinea command: for a feed's run, the path its apply recorded (the security critic's second run, 2026-11-17,
-    finding 6); otherwise, and for a feed recorded before 0.7.15, looked up as before."""
+    """The vinea command: for a feed's run, the path its apply recorded; otherwise, and for a feed recorded before 0.7.15, looked up as before."""
     from vigil.jobfile import recorded_tool
 
     found = recorded_tool(spec, "vinea") or os.environ.get("VIGIL_VINEA") or shutil.which("vinea")
@@ -181,7 +180,7 @@ def disconnect(kind: str = "board") -> str:
 
 def connected(kind: str = "board") -> dict | None:
     """The installed feed, under this-mac or the name from before 0.6.0; only a builtin spec counts, as in connect, so
-    a repo's job of the same name under project vigil is never taken for the feed (the security critic, 2026-11-10)."""
+    a repo's job of the same name under project vigil is never taken for the feed."""
     for project in (PROJECT, OLD_PROJECT):
         spec = state.read_spec(project, KINDS[kind]["job"])
         if spec and spec.get("builtin"):
@@ -205,8 +204,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
     split = failures(jobs, data.get("sync"))
     for_you, others = len(split["clear"]) + len(split["yours"]), len(split["others"])
 
-    # one state for whatever waits for him, `waiting`; nothing waiting is ok, a quiet headline (the owner's rule,
-    # 2026-11-18: the headline speaks only when the person has something to do)
+    # one state for whatever waits for him, `waiting`; nothing waiting is ok, a quiet headline: the headline speaks only when the person has something to do
     status, what = headline(split)
     if for_you:
         st, line = "waiting", "; ".join(what)
@@ -271,9 +269,9 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
               "sub": (f"output {cost.fmt_tokens(t['output'])}, cache read {cost.fmt_tokens(t['cache_read'])}, "
                       f"{summ['total']['runs']} runs" + (f", {unknown} uncounted" if unknown else ""))}
     made: dict[str, tuple] = {"summary": ("Summary", summary), LIST_KEY: fixes}
-    made["week"] = week_card(jobs, runs, now, week_limit)  # the week grid above the cards (the reader's word, 2026-11-07)
+    made["week"] = week_card(jobs, runs, now, week_limit)  # the week grid above the cards
     made.update(job_cards(jobs, now))
-    # the table stays as the fallback view, folded at the bottom of the Jobs tab (the reader's word, 2026-11-07)
+    # the table stays as the fallback view, folded at the bottom of the Jobs tab
     made["jobs"] = ("Table", table, {"title": "All jobs as a table", "section": "jobs", "size": "full", "order": 1000,
                                      "details": True,
                                      "why": "the fallback view: every job in one table, when the cards above are not enough"})
@@ -283,7 +281,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
 
 def job_cards(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
     """One small card per job on the Jobs tab, four to a row, ordered by project so a project's cards sit together
-    (the reader's word, 2026-11-07: cards, not rows). The label names project and job, the value is the state, the
+    (cards, not rows). The label names project and job, the value is the state, the
     line below gives last and next run, and a warn or bad card says why. Keys are `card_key`, so the feed can retire
     the card of a job that is gone."""
     made = {}
@@ -298,7 +296,7 @@ def job_cards(jobs: list[dict], now: dt.datetime) -> dict[str, tuple]:
 
 def card_key(j: dict) -> str:
     """A job's card key: `job-` and a short sha of its folder, then the job's name. A project's name and a job's may
-    both hold `-`, so `job-<project>-<job>` let two projects write one card (the fifth run of 2026-11-17, finding 6);
+    both hold `-`, so `job-<project>-<job>` let two projects write one card;
     the folder holds one project, and the sha has a fixed length. A card under the old key is retired on the next
     feed (`_retire_cards`), so none shows twice."""
     where = j.get("root") or f"project:{j['project']}"
@@ -482,14 +480,13 @@ BLOCK_MIN_S = 10 * 60  # the shortest block the week draws: a one-second run is 
 
 
 def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime, limit: int | None = None) -> tuple:
-    """The Jobs tab's "This week": this Mac's runs as a calendar week, Monday to Sunday (the reader's word,
-    2026-11-07). Blocks are only what a person would look at: runs still to come at their time with the job's last
+    """The Jobs tab's "This week": this Mac's runs as a calendar week, Monday to Sunday. Blocks are only what a person would look at: runs still to come at their time with the job's last
     duration, the run in progress, runs that happened as long as they took (a run by hand says so), and every run
     that failed, timed out or was skipped. A frequent job (scheduled more often than every six hours, or more than
     six runs on one day by the records, which also catches a job under an old name) and an always-on job are one
     line on top with the week's counts; their ok runs are not drawn, their exceptions are. limit is the most entries the board
     takes (read from the component's schema at the push): the lines, the plan and the exceptions come first, then ok
-    runs newest first, so a busy day never hides the week ("the Friday column is not useful", 2026-11-07)."""
+    runs newest first, so a busy day never hides the week."""
     monday = now.date() - dt.timedelta(days=now.weekday())
     week_start = dt.datetime.combine(monday, dt.time(0, 0), tzinfo=now.tzinfo)
     week_end = week_start + dt.timedelta(days=7)

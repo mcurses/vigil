@@ -83,7 +83,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     if not running and sched.keepalive and is_loaded and hb.get("wrapper_pid") and loaded[spec["label"]] == hb["wrapper_pid"]:
         running, crashed = True, False  # launchd runs the very wrapper the heartbeat recorded: running, whatever it says
     # late counts from the last fire's end, a skip too: a job held by its usage gate fires on time and reads "held"
-    # (the owner's verdict on the leanness critic, 2026-11-16); late means launchd stopped firing it
+    # late means launchd stopped firing it
     late = None if running else sched.late_since(now, last_end, applied_at, sched.default_grace(spec.get("timeout_s")))
     failures = hb.get("consecutive_failures", 0)
     healthy = healthy_life_s(spec)
@@ -143,7 +143,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "last_turns": hb.get("last_turns"),
         "brief_changed": _brief_changed(spec),  # the brief on disk differs from the one apply recorded
         # a protected job's script hash taken from the commit by its first run or tick after the upgrade, until a
-        # person's `vigil status` has shown it once (the security critic's third run, 2026-11-17, finding 2)
+        # person's `vigil status` has shown it once
         "recorded": (f"script recorded from the commit {rc['commit']} on {rc['at'][:10]}, without a person: the commit "
                      "was the gate" if (rc := spec.get("programs_from_commit")) and not rc.get("shown") else None),
         # an unattended job's files drifted since apply: what its next run does, and the approve command; next_refused
@@ -209,10 +209,9 @@ def mark_recorded_shown(project: str, job: str) -> None:
 
 def _launcher(spec: dict) -> dict:
     """"launcher": a note when the job's launcher is not what this vigil writes for it today (written by an older vigil:
-    the no-site flag of 0.7.14 reached only the jobs applied since, the security review of 2026-11-17, fourth run,
-    finding 4), compared as if it imported from where it does, so a checkout's status does not mark every job;
-    "launcher_source": where it imports vigil from when that is not an installed vigil (finding 2); "unhashed": a job
-    whose script behind an interpreter or a wrapper is not recorded (finding 6)."""
+    the no-site flag of 0.7.14 reached only the jobs applied since), compared as if it imported from where it does, so a checkout's status does not mark every job;
+    "launcher_source": where it imports vigil from when that is not an installed vigil; "unhashed": a job
+    whose script behind an interpreter or a wrapper is not recorded."""
     from vigil.jobfile import unhashed_script
 
     out = {"launcher": None, "launcher_source": None, "unhashed": None if spec.get("builtin") else unhashed_script(spec)}

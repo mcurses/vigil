@@ -9,8 +9,7 @@ What vigil reads besides Claude's CLI, checked against Claude Code 2.1.332:
 - the session's transcript (`projects/<folder slug>/<uuid>.jsonl`): records of type user, assistant and system.
 
 Each reader returns its value and, when the file is there but not of the shape expected, a note "Claude's files
-changed shape: <which file>" that `vigil status` shows (the owner's conditions on the architecture critic, 2026-11-25,
-finding 8). A reader that cannot tell says so (None), never the harsher answer: a trust key it cannot find reads as
+changed shape: <which file>" that `vigil status` shows. A reader that cannot tell says so (None), never the harsher answer: a trust key it cannot find reads as
 "cannot tell", never as untrusted.
 """
 

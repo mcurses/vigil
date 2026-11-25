@@ -43,7 +43,7 @@ def private_open(path: Path, mode: str, fresh: bool = False):
 def ensure_dir(path: Path) -> Path:
     """mkdir -p with 0700 for what it creates (the state root and job directories); the state root, when it is there
     already and the person's own, is made 0700 too: an older vigil or a hand mkdir may have left it readable by every
-    account, and its listing names the projects and jobs (the security review of 2026-11-17, fourth run, finding 7)."""
+    account, and its listing names the projects and jobs."""
     missing = []
     p = path
     while not p.exists():
@@ -114,7 +114,7 @@ def read_json(path: Path) -> dict | None:
 def _spec_is_its_own(spec: dict, project: str, job: str) -> bool:
     """Whether a spec read from a job's folder belongs to it: its project, job and label are that folder's
     (`vigil.<project>.<job>`). A spec with another label is no job of vigil's: nothing runs, unloads or removes the
-    launch agent it names (the security review of 2026-11-17, sixth run, finding 3)."""
+    launch agent it names."""
     return (isinstance(spec, dict) and spec.get("project") == project and spec.get("job") == job
             and spec.get("label") == f"vigil.{project}.{job}")
 
@@ -149,7 +149,7 @@ def remove_spec(project: str, job: str) -> None:
 
 def read_heartbeat(project: str, job: str) -> dict:
     """The job's heartbeat; {} when missing, unreadable, or JSON that is not an object (a list or a number in the file
-    would stop status and both feeds; the security critic, 2026-11-17, eighth run, finding 3)."""
+    would stop status and both feeds)."""
     hb = read_json(job_dir(project, job) / "heartbeat.json")
     return hb if isinstance(hb, dict) else {}
 

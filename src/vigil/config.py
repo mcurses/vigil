@@ -1,9 +1,9 @@
 """Machine-local settings, outside any repo: $VIGIL_CONFIG, else ~/.config/vigil/config.toml.
 
-    usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile>/usage/last-usage.json
-    trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk)
-    code_root           = "~/code"                           # the person's code folder: the tick reports a new repository with a job file there
-    board_ask_to        = "role:<owner>/vigil/maintainer"    # who answers questions typed on vigil's boards (connect's default)
+    usage_command       = ["<your usage reader>", "--json"]                   # refreshes <profile>/usage/last-usage.json
+    trusted_roots       = ["<folder of repos you trust>"]                     # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk)
+    code_root           = "<folder that holds your repos>"                    # the person's code folder: the tick reports a new repository with a job file there
+    board_ask_to        = "role:ann/shop/lead"                                # who answers questions typed on vigil's boards (connect's default)
 
 `vigil setup` and `vigil trust` write trusted_roots and code_root, one line each, and leave every other line as it is.
 
@@ -42,7 +42,7 @@ def path() -> Path:
 
 def load() -> dict:
     """The config. A file others may read (one written by hand) is made the owner's alone as it is read: it names every
-    consented folder (the security critic's third run, 2026-11-17, finding 6)."""
+    consented folder."""
     return _load_file(path())
 
 
@@ -74,7 +74,7 @@ def board_ask_to() -> str | None:
     if v is None or v == "":
         return None
     if not isinstance(v, str) or len(v) > 200 or any(c.isspace() or ord(c) < 32 for c in v):
-        raise ConfigError(f"{path()}: board_ask_to must be one address such as role:<owner>/vigil/maintainer")
+        raise ConfigError(f"{path()}: board_ask_to must be one address such as role:ann/shop/lead")
     return v
 
 
@@ -98,8 +98,7 @@ def _real(p) -> str:
     return os.path.realpath(os.path.expanduser(str(p)))
 
 
-# Claude Code runs a `!` command without a terminal on stdin: the person typed it, but vigil cannot ask there (the
-# owner's go, 2026-11-18)
+# Claude Code runs a `!` command without a terminal on stdin: the person typed it, but vigil cannot ask there 
 NOT_A_TERMINAL = "a `!` command in Claude Code is not a terminal: run it in a terminal tab"
 
 _provisional: list[str] = []  # folders consented in this process only, while `vigil trust` applies before it writes
@@ -108,7 +107,7 @@ _provisional: list[str] = []  # folders consented in this process only, while `v
 def sandboxed() -> bool:
     """Whether vigil writes its state and launch agents into folders the caller named (a test): only then may
     $VIGIL_CONFIG choose the trusted folders. Otherwise one variable would move consent for an apply that writes
-    launchers into the person's launchd (the security critic, 2026-11-17, eighth run, finding 1)."""
+    launchers into the person's launchd."""
     state, agents = os.environ.get("VIGIL_STATE_DIR"), os.environ.get("VIGIL_LAUNCH_AGENTS_DIR")
     ctl = os.environ.get("VIGIL_LAUNCHCTL")
     if not (state and agents and ctl):
@@ -135,8 +134,7 @@ def _account_home() -> Path:
 
 def consent_path() -> Path:
     """The one config whose trusted_roots count outside a test sandbox, and the one `vigil trust` writes: the file
-    under the account's home, whatever $VIGIL_CONFIG, $XDG_CONFIG_HOME or $HOME say (the security critic's second
-    read, 2026-11-18, finding 1). In a sandbox it is the config path() names."""
+    under the account's home, whatever $VIGIL_CONFIG, $XDG_CONFIG_HOME or $HOME say. In a sandbox it is the config path() names."""
     return path() if sandboxed() else _account_home() / ".config" / "vigil" / "config.toml"
 
 
@@ -178,14 +176,13 @@ def under_claude() -> bool:
 
 def person_at_terminal() -> bool:
     """The one test for "a person typed this on a terminal": a terminal on stdin, and not inside a Claude Code session
-    (a pseudo-terminal from `script` gives the first; the second is what a session cannot shed by asking for a pty;
-    the security critic, 2026-11-17, eighth run, finding 1)."""
+    (a pseudo-terminal from `script` gives the first; the second is what a session cannot shed by asking for a pty)."""
     return sys.stdin.isatty() and not under_claude()
 
 
 class provisional:
     """Consent for one folder inside this process only: `vigil trust` applies the file under it and writes the
-    folder into trusted_roots afterwards, so a failed apply consents nothing (the security critic, 2026-11-08)."""
+    folder into trusted_roots afterwards, so a failed apply consents nothing."""
 
     def __init__(self, folder):
         self.real = _real(folder)
@@ -216,8 +213,7 @@ def short(folder) -> str:
 
 
 def short_paths(text: str) -> str:
-    """Every path under the home folder in a sentence as ~/…: a board item names folders without the account's name
-    (the security critic's third run, 2026-11-17, finding 5)."""
+    """Every path under the home folder in a sentence as ~/…: a board item names folders without the account's name."""
     home = os.path.expanduser("~")
     return text.replace(home + "/", "~/") if home not in ("", "/") else text
 

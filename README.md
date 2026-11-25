@@ -42,12 +42,11 @@ vigil, a skill (`plugin/skills/vigil/SKILL.md`) on how to give it one instead of
 line or a nohup loop by hand, and a guard (`plugin/hooks/guard.sh`, a hook on Bash) that refuses a command loading or
 writing a launchd agent (`launchctl load`, a plist copied, written, `plutil`ed or `defaults write`n into
 `~/Library/LaunchAgents`) or editing a crontab with that sentence at the moment of the act; reading commands pass, and
-`VIGIL_GUARD=off` in a profile's environment turns the guard off for that install ("opt-out per install", the owner's
-word, 2026-11-07). The guard is a reminder, not a wall: it matches the plain spelling of the command, and a quoted or
+`VIGIL_GUARD=off` in a profile's environment turns the guard off for that install (opt-out per install). The guard is a reminder, not a wall: it matches the plain spelling of the command, and a quoted or
 variable one passes it; what keeps a session from a hand-made job is the sentence, not the regex. No MCP server, no token, no state. Once per machine (per Claude profile):
 
 ```sh
-claude plugin marketplace add ~/code/vigil && claude plugin install vigil@vigil
+claude plugin marketplace add <path to this repo> && claude plugin install vigil@vigil
 ```
 
 ## The job file
@@ -64,8 +63,8 @@ kind    = "script"
 run     = "bin/feed.py --once"   # a path relative to the repo becomes absolute
 every   = "5m"
 host    = "mac"                  # mac, linux, any, or a host name; or a list
-owner   = "role:po"
-why     = "the PO board stays current"
+owner   = "role:ann"
+why     = "the shop dashboard stays current"
 timeout = "2m"
 
 [job.nightly-backup]
@@ -76,25 +75,25 @@ host    = "mac"
 owner   = "session:ops"
 why     = "a copy of the data off the working tree"
 
-[job.daily-round]
+[job.example]
 kind       = "agent"                # a run is a Claude Code background session
-brief      = "docs/OWNER.md"        # required: a file in the repo the session reads
+brief      = "docs/brief.md"        # required: a file in the repo the session reads
 profile    = "default"              # the Claude profile: "default" (~/.claude) or a name (~/.claude-<name>)
 model      = "sonnet"
 permission = "acceptEdits"
-role       = "maintainer"           # the AXOS role the session claims
-at         = "07:30"
+role       = "ann"                  # the AXOS role the session claims
+every      = "6h"
 timeout    = "90m"
 host       = "mac"
-owner      = "role:maintainer"
-why        = "daily round: health, inbox, open questions"
+owner      = "role:ann"
+why        = "read the brief and report what changed"
 
 [job.bridge]
 kind      = "script"
 run       = ["bin/bridge", "--serve"]
 keepalive = true                 # launchd restarts it when it exits
 host      = "mac"
-owner     = "role:dev"
+owner     = "role:ann"
 why       = "keeps the bridge to the app running"
 ```
 
@@ -109,7 +108,7 @@ why       = "keeps the bridge to the app running"
 | `protected` | `true` when the job reads macOS-protected data (the Calendar, Mail or Messages databases, Desktop, Documents, Downloads, …): it then runs on vigil's granted interpreter, the one program you allow once under System Settings > Privacy & Security (see "macOS privacy grants"). Refused for an agent job: vigil never starts a Claude session on the granted interpreter. Shown on the apply line as PROTECTED DATA. The mark says which job the grant is for; it keeps nothing from the folder's other jobs, since any job can start the granted interpreter itself. |
 | `cwd` | the working directory, relative to the job file's root, or absolute (default: the root). An agent job whose `cwd` leaves its repo is a conflict at apply until `--force` says once that it is meant: the session edits and runs there, and `acceptEdits` accepts edits under it unasked. Such a session gets the job's own root as an additional working directory (`--add-dir`; the spec records it as `add_dirs`, the plan and `status -v` show it), because its brief, settings and reports live there and a session that must ask about every read and write in its own repo is half a job. Only the root, nothing else. |
 | `timeout` | stops the run's whole process group: SIGTERM, then SIGKILL after 10 s. The heartbeat records `timeout`. |
-| retired | `grace`, `env`, `overlap` (and for agent jobs `account`, `channel`, `when_done`) were retired in 0.6.0, and `shell`, `prompt` and `bell` in 0.7.4, on the leanness critic's finding that no job used them and they carried most of the security findings; a file that names one is refused with the reason. Late is the timeout plus the interval; a run that finds the previous one going is skipped; a script reads its settings itself; a command with a pipe is a script file; a job's instructions live in a brief file, committed and gated like the job. |
+| retired | `grace`, `env`, `overlap` (and for agent jobs `account`, `channel`, `when_done`) were retired in 0.6.0, and `shell`, `prompt` and `bell` in 0.7.4, because no job used them and they carried most of the security risk; a file that names one is refused with the reason. Late is the timeout plus the interval; a run that finds the previous one going is skipped; a script reads its settings itself; a command with a pipe is a script file; a job's instructions live in a brief file, committed and gated like the job. |
 | `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (`1970-01-01T00:00:00+00:00` before the first, together with `VIGIL_FIRST_RUN=1`), so "only when something changed" is a short script, e.g. one running `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"` (a string with `$(...)`, a pipe, `&&`, `;` or `$VAR` is refused: no shell runs it, and as one literal argument such a test would always pass). A manual `vigil run` skips the precheck. Not for keepalive jobs. |
 | `run_at_load` | also run when the agent is loaded |
 | `restart_delay` | for keepalive jobs: launchd's minimum time between restarts (default 10 s). A keepalive run never ends ok, so a run that lived past its restart delay, and at least a minute, counts as healthy: its end clears the failure streak (a failure then counts as the first), and `status` shows a streak of 0 while such a run is going. |
@@ -126,11 +125,11 @@ Durations look like `30s`, `5m`, `1h30m` or `2d`.
 [job.resume-plan]
 kind  = "agent"
 brief = "docs/plan.md"
-role  = "planner"
+role  = "ann"
 once  = true
 at    = "2026-11-04 18:00"
 host  = "mac"
-owner = "role:planner"
+owner = "role:ann"
 why   = "pick the plan up again tomorrow evening"
 ```
 
@@ -146,8 +145,8 @@ says what happened.
 `vigil once` writes such an entry into the job file and applies it:
 
 ```sh
-vigil once "2026-11-04 18:00" --agent --brief docs/plan.md --role planner
-vigil once "2026-11-04 18:00" --run "bin/report.py" --owner role:dev --why "the monthly numbers"
+vigil once "2026-11-04 18:00" --agent --brief docs/plan.md --role ann
+vigil once "2026-11-04 18:00" --run "bin/report.py" --owner role:ann --why "the monthly numbers"
 ```
 
 An agent one-off takes `--brief`, and the agent fields as options (`--profile`, `--model`,
@@ -242,7 +241,7 @@ counts for your own jobs only.
 
 ```sh
 vigil board connect --board ann/mac/vigil     # default id: <user>/<host>/vigil; --every 5m
-vigil board connect --ask-to role:ann/vigil/maintainer   # the board takes typed questions; that AXOS address answers on its Answers tab
+vigil board connect --ask-to role:ann/shop/lead   # the board takes typed questions; that AXOS address answers on its Answers tab
                                                          # (or set board_ask_to in the config: both boards take it)
 vigil board                                   # connected? which board, last feed, and how to open it
 vigil board feed                              # push once, by hand
@@ -495,12 +494,12 @@ it the owner's alone (0600, also a file written by hand, as vigil reads it): it 
 it is optional:
 
 ```toml
-usage_command       = ["~/bin/usage-reader", "--show"]   # refreshes <profile dir>/usage/last-usage.json
-trusted_roots       = ["~/code/sandbox"]                 # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk),
-                                                         # and whose committed job files the tick applies by itself (vigil sync on)
-code_root           = "~/code"                           # the person's code folder: the tick reports a new repository with a job
-                                                         # file there (never loads it; `vigil trust` does)
-board_ask_to        = "role:ann/vigil/maintainer"        # who answers questions typed on vigil's board and fleet board (`connect` without --ask-to)
+usage_command       = ["<your usage reader>", "--json"]                   # refreshes <profile dir>/usage/last-usage.json
+trusted_roots       = ["<folder of repos you trust>"]                     # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk),
+                                                                              # and whose committed job files the tick applies by itself (vigil sync on)
+code_root           = "<folder that holds your repos>"                    # the person's code folder: the tick reports a new repository with a job
+                                                                              # file there (never loads it; `vigil trust` does)
+board_ask_to        = "role:ann/shop/lead"                                # who answers questions typed on vigil's board and fleet board (`connect` without --ask-to)
 ```
 
 `vigil setup` and `vigil trust` write `trusted_roots` and `code_root`, one line each, and leave every other line as it

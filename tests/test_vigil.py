@@ -429,12 +429,12 @@ class JobFileTests(unittest.TestCase):
                                             and not l[2:].lstrip().startswith("#")):
                     lines.append(l[2:])
             (root / "docs").mkdir()
-            (root / "docs" / "ROUND.md").write_text("round")
+            (root / "docs" / "brief.md").write_text("round")
             (root / "bin").mkdir()
             (root / "bin" / "feed.py").write_text("")
             (root / "vigil" / "jobs.toml").write_text("\n".join(lines) + "\n")
             proj = load(root / "vigil" / "jobs.toml")
-            self.assertEqual([j.name for j in proj.jobs], ["feed", "daily-round"])
+            self.assertEqual([j.name for j in proj.jobs], ["feed", "example"])
             self.assertEqual(proj.jobs[1].agent["account"], "default")
         finally:
             os.chdir(old)

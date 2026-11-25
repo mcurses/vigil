@@ -2,14 +2,12 @@
 
 `vigil sync on` installs one builtin job, this-mac/sync, that runs `vigil sync run` every five minutes. A pass looks
 in every folder of `trusted_roots` (the machine's config) for vigil/jobs.toml, and applies it as `vigil apply` would,
-without the terminal question: a committed job in a consented folder runs without anyone typing apply (the owner's word,
-2026-11-07: the whole purpose of vigil is to start unattended jobs; consent by folder). The gate is the commit: a
+without the terminal question: a committed job in a consented folder runs without anyone typing apply (the whole purpose of vigil is to start unattended jobs; consent by folder). The gate is the commit: a
 file, or a brief it names, that differs from HEAD is left alone until committed. Nothing is ever forced: a conflict
 is reported (vigil sync, vigil status, the board's "Needs a look"), and a person resolves it with vigil apply there.
 Two things a commit alone does not load, because consent by folder never named them: a job turning `protected = true`
 (the Full Disk Access interpreter) and a folder's Claude files that run commands (a hook, an `also` key, an MCP
-server) when they are new or changed; the tick reports them as conflicts and a terminal `vigil apply` loads them (the
-security critic's findings 1 and 2, 2026-11-08).
+server) when they are new or changed; the tick reports them as conflicts and a terminal `vigil apply` loads them.
 """
 
 from __future__ import annotations
@@ -119,9 +117,8 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
         return
     if _git_marker(root) is None:
         # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
-        # bytes `vigil trust` saw, and only those; a changed file waits for `vigil trust` again (the security review
-        # of 2026-11-16, second run, finding 3). No repository means no .git from the folder up: with one there, a
-        # git that fails is "uncommitted" (the same review's first run, finding 2)
+        # bytes `vigil trust` saw, and only those; a changed file waits for `vigil trust` again. No repository means no .git from the folder up: with one there, a
+        # git that fails is "uncommitted"
         changed = changed_since_trust(root, project)
         if changed:
             entry.update(state="held", detail=changed[:300])
@@ -135,9 +132,9 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     conflicts = [c for c in plan.changes if c.action == "conflict"]
     if conflicts:
         # the folder's untracked CLAUDE.local.md or local settings changed: the folder waits for the person's
-        # `vigil apply`, and nothing of it is recorded (the security critic, 2026-11-17, finding 1)
+        # `vigil apply`, and nothing of it is recorded
         # a conflict that waits for the person's yes on a terminal (a job turning protected, Claude files that run
-        # commands) is held too: nothing is wrong with the folder (the owner's go, 2026-11-17)
+        # commands) is held too: nothing is wrong with the folder
         waits = all(c.local or c.held for c in conflicts)
         entry.update(state="held" if waits else "conflict",
                       detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
@@ -347,13 +344,13 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
             out.append(f"{_name(p, root)}: git failed: {why}" if _git_marker(p.parent)
                        else f"{p}: outside any git repository, so nothing counts as committed")
             continue
-        if not p.is_relative_to(repo):  # a folder on the way is a link into another repository (finding 5, 2026-11-17 run 4)
+        if not p.is_relative_to(repo):  # a folder on the way is a link into another repository
             out.append(f"{_name(p, root)}: lies in {repo} through a link, so it does not count as committed")
             continue
         rel = str(p.relative_to(repo))
         try:
             # the bytes HEAD holds against the bytes on disk: the index is not asked, so a skip-worktree or
-            # assume-unchanged flag cannot make an edited file read as committed (the security critic, 2026-11-14); a
+            # assume-unchanged flag cannot make an edited file read as committed; a
             # file under a clean filter or line-ending conversion reads as uncommitted, the safe side
             blob = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"HEAD:{rel}"], capture_output=True, timeout=30)
             in_head = blob.returncode == 0
@@ -386,8 +383,7 @@ def not_committed(p: Path, root: Path) -> str | None:
 
 def record_from_commit(spec: dict) -> tuple[bool, str]:
     """A protected job recorded by an older vigil, without program hashes: its scripts' hashes taken from what the
-    commit holds, once, without a person (the owner's verdict on the security critic's third run, 2026-11-17, finding
-    2). Recorded only when every script it starts is a file in a repository, byte for byte the one at HEAD; the spec
+    commit holds, once, without a person. Recorded only when every script it starts is a file in a repository, byte for byte the one at HEAD; the spec
     then names that commit (`programs_from_commit`). Exactly once per spec: a spec with hashes is never re-recorded
     here, only by apply or by the tick's commit gate. (True, the line to log) when recorded; (False, the refusal with
     its command) when not."""

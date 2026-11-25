@@ -59,7 +59,7 @@ def _comparable(spec: dict | None) -> dict | None:
 
 def _resolved(spec: dict) -> dict:
     """A spec with the bare program names an older vigil recorded made absolute as apply resolves them now: recording
-    the path is a quiet settings change, not new code (the security review of 2026-11-16, second run, finding 6)."""
+    the path is a quiet settings change, not new code."""
     from vigil.jobfile import resolve_program
 
     return {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
@@ -67,8 +67,7 @@ def _resolved(spec: dict) -> dict:
 
 def _as_recorded(old, new):
     """`new` with each full sha that an older vigil's 12-character record matches by its prefix written as that
-    record, and a tree's sha as recorded when its files are: storing the full sha is no change (the security review of
-    2026-11-17, fifth run, finding 5)."""
+    record, and a tree's sha as recorded when its files are: storing the full sha is no change."""
     if isinstance(old, dict) and isinstance(new, dict):
         out = {k: _as_recorded(old[k], v) if k in old else v for k, v in new.items()}
         if "tree" in out and "each" in out and out["each"] == old.get("each"):
@@ -191,11 +190,11 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
             if problem and not profile_dir(job.agent["account"]).is_dir():
                 if state.read_spec(job.project, job.name) is None:
                     # a profile this Mac does not have, for a job not installed here: another person's (or another
-                    # Mac's) profile, like a host that is not this machine (the owner's go, 2026-11-17)
+                    # Mac's) profile, like a host that is not this machine
                     p.changes.append(Change("skip", job.project, job.name, job.label,
                                             f"profile {job.agent['account']} is not this person's profile: none on this Mac"))
                     continue
-                # installed here, and its profile's folder is gone: loud, and the job stays (the coordinator's correction)
+                # installed here, and its profile's folder is gone: loud, and the job stays
                 problem = f"profile {job.agent['account']} not found on this Mac ({profile_dir(job.agent['account'])} is gone)"
             if problem:
                 p.changes.append(Change("conflict", job.project, job.name, job.label, problem))
@@ -352,13 +351,13 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
 
 
 # the one rule for what only the person's yes on a terminal loads: the tick, an apply without a terminal, `vigil apply
-# --yes` and `vigil trust --yes` all hold it (the security review of 2026-11-16, second run, finding 1)
+# --yes` and `vigil trust --yes` all hold it
 HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a terminal or with --yes; `vigil apply` on "
                "a terminal does (a `!` command in Claude Code is not a terminal: run it in a terminal tab)")
 
 
 def _held(spec: dict, old_spec: dict | None) -> str | None:
-    """Why only the person's yes on a terminal loads a job, or None (the security critic's findings 1 and 2, 2026-11-08): a job that
+    """Why only the person's yes on a terminal loads a job, or None: a job that
     turns protected (it would run on the Full Disk Access interpreter), an agent turning unattended, and a folder's
     Claude files that run commands (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil
     apply` without --yes loads them: the person reads the plan there. A job already protected, or settings already
@@ -370,7 +369,7 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
     mode = (spec.get("agent") or {}).get("permission")
     if mode in config.UNATTENDED_MODES and ((old_spec or {}).get("agent") or {}).get("permission") not in config.UNATTENDED_MODES:
         # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt
-        # (the security critic's third run, 2026-11-08): a mode turning unattended is the person's apply
+        # a mode turning unattended is the person's apply
         return f"would act as you without a prompt ({mode})"
     # every folder the session loads Claude files from, by the same reading a run refuses on; a folder the old spec
     # did not record (new, or an older vigil's) holds only for what gives a reason
@@ -385,7 +384,7 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
 def _local_held(spec: dict, old_spec: dict | None) -> str | None:
     """The folder's CLAUDE.local.md or local settings file changed since apply, in words; None when neither did. No
     commit gates them, so the tick never records them, in any mode, and an apply without a terminal holds them; the
-    person's `vigil apply` on a terminal does (the security critic, 2026-11-17, finding 1)."""
+    person's `vigil apply` on a terminal does."""
     from vigil.jobfile import local_files_changed, recorded_folders
 
     if spec.get("kind") != "agent":
@@ -403,7 +402,7 @@ def _within(path: str, root: str) -> bool:
 
 
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
-# firing at load, is asked about like a new command (the security critic's third run, 2026-11-08)
+# firing at load, is asked about like a new command
 _WHAT_RUNS = {"run", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
 
 
@@ -490,7 +489,7 @@ def execute(p: Plan) -> list[str]:
             launcher = launchd.launcher_path(c.project, c.job)
             text = launchd.launcher_script(c.spec)
             differed = launcher.exists() and launcher.read_text() != text
-            # unchanged but for a sha an older vigil cut to 12 characters: the full one is stored now (finding 5)
+            # unchanged but for a sha an older vigil cut to 12 characters: the full one is stored now
             full = {k: c.spec[k] for k in ("agent", "programs") if k in c.spec and old.get(k) != c.spec[k]}
             # and a spec of a shape this vigil does not run (another vigil's): recorded again as this vigil writes it
             from vigil.runner import spec_unreadable
@@ -617,8 +616,7 @@ def describe(spec: dict, key: str) -> str:
         a = v
         out = [f"profile {a.get('account', 'default')}"]
         perm = a.get("permission")
-        # every mode that acts as you without a person carries a tag, dontAsk too (the security review of 2026-11-17,
-        # sixth run, finding 5); a mode added to UNATTENDED_MODES without its own words still gets one
+        # every mode that acts as you without a person carries a tag, dontAsk too; a mode added to UNATTENDED_MODES without its own words still gets one
         tag = (f" ({_MODE_TAGS.get(perm, 'ACTS WITHOUT A PROMPT')})" if perm in config.UNATTENDED_MODES else "")
         out.append(f"permission {perm}{tag}" if perm else "permission from the profile's default")
         if a.get("brief"):

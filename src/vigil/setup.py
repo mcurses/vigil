@@ -1,5 +1,4 @@
-"""`vigil setup` and `vigil trust`: the person's two commands on a machine (the owner's verdict on the setup design,
-2026-11-07; the reader's yes the same evening).
+"""`vigil setup` and `vigil trust`: the person's two commands on a machine.
 
 - `vigil trust <folder>` is the one consent command: it reads the folder's job file, asks once with the jobs named and
   the modes in words, writes the folder into trusted_roots and applies the file now; from then on the tick keeps it
@@ -61,7 +60,6 @@ def preview(file: Path) -> list[dict]:
         else:
             when = "unscheduled"
         # plain text like a name or a why: one line, cut, so a schedule cannot write the question's own lines
-        # (the security review of 2026-11-17, sixth run, finding 2)
         when = _CONTROL.sub(" ", when)[:WHEN_MAX]
         mode = j.get("permission") if j.get("kind") == "agent" else None
         if mode is not None and not isinstance(mode, str):
@@ -97,8 +95,7 @@ def _runs_here(host) -> bool:
 def question(folder: Path, jobs: list[dict]) -> str:
     """The trust question, the words a tool shows when it asks in its own window (`vigil trust --print`). The project
     and job names and the kind are the ones load() accepts, and a `why` and the schedule are one line cut short, so the
-    job file cannot write or push out the question's own lines (the security critic's third run, 2026-11-17, finding 1;
-    its sixth run, finding 2)."""
+    job file cannot write or push out the question's own lines."""
     file = folder / JOB_FILE
     try:
         name = name_of(file.resolve(), tomllib.loads(file.read_text()))
@@ -135,8 +132,7 @@ def question(folder: Path, jobs: list[dict]) -> str:
 
 
 def commit_words(where: str) -> str:
-    """What a folder's consent covers, plainly (the owner's verdict on the security critic's second run, 2026-11-17,
-    finding 1): any later commit runs code as the person, and with the granted interpreter installed, with access to
+    """What a folder's consent covers, plainly: any later commit runs code as the person, and with the granted interpreter installed, with access to
     their protected data, since any job can start that interpreter itself."""
     from vigil import interp
 
@@ -187,7 +183,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
 def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None) -> list[str]:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
-    load minutes later what nobody saw applied (the security critic's second run, 2026-11-08). A conflict is not a
+    load minutes later what nobody saw applied. A conflict is not a
     failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there."""
     with config.provisional(folder):
         try:
@@ -264,7 +260,7 @@ def repositories_with_jobs(code: Path) -> list[Path]:
 
 def _has_job_here(file: Path) -> bool:
     """A job file with a job for this machine, or one that cannot be read (the tick reports that). A folder whose
-    every job names another host waits for nobody's consent here (the owner's go, 2026-11-17)."""
+    every job names another host waits for nobody's consent here."""
     try:
         jobs = preview(file)
     except SetupError:
@@ -278,7 +274,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     repositories under the code folder that hold a job file are the candidates, named in one question (plus any
     `--trust` folder). With `--yes` (an installer, nobody reads the output first) only the `--trust` folders are
     trusted, and only when no job there needs the person's own word; every other repository stays "new" in the
-    tick's report (the security critic's finding 4, 2026-11-08: a cloned stranger's job file must not ride on
+    tick's report (a cloned stranger's job file must not ride on
     another tool's installer)."""
     from vigil import interp, sync
 
@@ -403,7 +399,7 @@ def plugin_step(code: Path, tty: bool, ask=input) -> list[str]:
 def plugin_source() -> Path | None:
     """The plugin of the vigil that runs: the checkout this package lies in. Never a folder named vigil under the code
     folder: any repository can be cloned there, and its plugin would install a guard and session-start text of its
-    own (the fifth run of 2026-11-17, finding 7)."""
+    own."""
     here = Path(__file__).resolve().parents[2]
     return here if (here / ".claude-plugin" / "marketplace.json").is_file() else None
 

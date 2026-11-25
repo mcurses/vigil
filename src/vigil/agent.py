@@ -40,8 +40,7 @@ class AgentError(RuntimeError):
 
 
 def claude_bin(spec: dict | None = None) -> str:
-    """The claude command: for a job's run, the path its apply recorded (the owner's verdict on the security critic's
-    second run, 2026-11-17, finding 6); otherwise, and for a spec recorded before 0.7.15, looked up as before."""
+    """The claude command: for a job's run, the path its apply recorded; otherwise, and for a spec recorded before 0.7.15, looked up as before."""
     from vigil.jobfile import recorded_tool
 
     recorded = recorded_tool(spec, "claude")
@@ -137,7 +136,7 @@ def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
         brief = Path(spec["root"]) / a["brief"]
         where = a["brief"] if os.path.realpath(spec["root"]) == os.path.realpath(spec["cwd"]) else str(brief)
         # quoted as a path (JSON's quoting): a file name is the job file's words, not vigil's, so a name that reads as a
-        # sentence stays inside the quotes (the security review of 2026-11-17, sixth run, finding 4)
+        # sentence stays inside the quotes
         lines.append(f"Your brief is the file {json.dumps(where, ensure_ascii=True)}. Read it and do what it asks for this run.")
     lines.append(
         "Nobody is watching this terminal. "
@@ -167,8 +166,7 @@ def claude_local_changed(spec: dict) -> list[tuple[str, Path]]:
     """The Claude files no commit holds that changed since apply (added, changed or removed): each session folder's
     CLAUDE.local.md and the parents' files of its `untracked` set (above the repository's top, or a parent's
     CLAUDE.local.md); (where, file). No commit gates them, so a bypassPermissions or dontAsk run is refused on them, a
-    run in any other mode reads them and says so, and only the person's `vigil apply` records them (the owner's
-    verdict on the security review of 2026-11-17, fifth run, finding 1b)."""
+    run in any other mode reads them and says so, and only the person's `vigil apply` records them."""
     from vigil.jobfile import folder_settings, session_folders, sha_matches
 
     out = []
@@ -213,7 +211,7 @@ def local_left_out(spec: dict) -> bool:
 def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
     """When the folder's Claude files drifted since apply only in ways an unattended run can go ahead with, what the
     run does about it; None when anything else drifted (the run is then refused), with the reason added to `why`. Two
-    drifts are tolerated (the owner's verdicts, 2026-11-14): a new or changed `.claude/settings.local.json`, which the
+    drifts are tolerated: a new or changed `.claude/settings.local.json`, which the
     run leaves out (claude starts with `--setting-sources user,project`), in every unattended mode; and, in `auto`
     only, new, changed or removed skill and command files that each pass the strict rule (`carries_command`), which
     run as they are. Any other changed file of the tree (the settings, .mcp.json, an agent, a script, CLAUDE.md, a
@@ -311,7 +309,7 @@ def _instruction_files(spec: dict) -> list[tuple[Path, str | None, str | None]]:
     """The brief and the CLAUDE.md and rule files a commit can hold (inside the repository) that differ from what apply
     recorded: (file, `where` of its folder (see session_folders) or None for the brief, its key in that recording).
     Used only to refuse a scheduled run on such a file left uncommitted (`instruction_drift`); what a fire records is
-    the tick's judgement (`_committed_recording`), never this list (the seventh run, finding 1)."""
+    the tick's judgement (`_committed_recording`), never this list."""
     from vigil.jobfile import folder_settings, session_folders, tree_changes
 
     files: list[tuple[Path, str | None, str | None]] = []
@@ -330,8 +328,7 @@ def _instruction_files(spec: dict) -> list[tuple[Path, str | None, str | None]]:
 def instruction_drift(spec: dict) -> list[str]:
     """For a scheduled run: the brief and the CLAUDE.md and rule files inside the repository that differ from what
     apply recorded and that no commit holds, each with what clears it, in words. Such a run reads committed
-    instructions only, in every mode: an uncommitted change refuses it until it is committed (the owner's verdict on
-    the security review of 2026-11-17, fifth run, finding 1a); a committed one is recorded at the fire
+    instructions only, in every mode: an uncommitted change refuses it until it is committed; a committed one is recorded at the fire
     (`_committed_recording`, as the tick would) and the run goes on. A `vigil run` typed at a terminal reads them as they are."""
     from vigil.sync import not_committed
 
@@ -349,8 +346,7 @@ _RECORDING_KEYS = ("brief_sha", "brief_lines", "folder_settings", "dir_settings"
 
 def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None]:
     """What the tick would record quietly for this job's folder now, judged by the tick's own code (its commit gate on
-    `gated_paths`, then `apply.plan` without a terminal), not by a path test of its own (the security review of
-    2026-11-17, seventh run, finding 1: a hook's script under .claude/rules/ was recorded as an instruction).
+    `gated_paths`, then `apply.plan` without a terminal), not by a path test of its own (a hook's script under .claude/rules/ was once recorded as an instruction).
     Returns (the agent recording to run with, the changed files in words, None) when the tick would record this job's
     drift; (None, [], the tick's reason with the `vigil apply` that clears it) when the tick holds this job for a
     person; (None, [], None) when there is no drift or nothing to record (an uncommitted file, another job of the
@@ -399,7 +395,7 @@ def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None
 def store_committed_recording(spec: dict, agent: dict, names: list[str]) -> str | None:
     """After a scheduled run was let go on: store the recording `_committed_recording` computed, as the tick would,
     and return the line to log ("recorded from commit <sha>: <files>"); None when the stored spec moved under the
-    run (an apply, the tick), which then stands. A refused run stores nothing (the seventh run, finding 2)."""
+    run (an apply, the tick), which then stands. A refused run stores nothing."""
     from vigil.sync import _git, _repository_of
 
     stored = state.read_spec(spec["project"], spec["job"])
@@ -421,8 +417,7 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
     the fleet strip: {"drift": [sentences], "unattended": bool, "tolerated": tolerable_drift or None, "refused": bool,
     "why": [why it is refused, beyond the drift]}; None when nothing drifted. A run is refused when it drifted and
     either the job is unattended and the drift is not tolerated, or a changed part of the folder's Claude files gives
-    a consent reason (`changed_holds`, the reading the tick holds on), in any mode (the security critic, 2026-11-14,
-    finding 3), or, for a scheduled run (not `typed` at a terminal), the brief, a CLAUDE.md or a rule file changed
+    a consent reason (`changed_holds`, the reading the tick holds on), in any mode, or, for a scheduled run (not `typed` at a terminal), the brief, a CLAUDE.md or a rule file changed
     and not committed (`instruction_drift`), in any mode; a committed one is judged as recorded, since the fire records
     it first. Read from the files as they are now; nothing is stored."""
     from vigil.jobfile import changed_holds, folder_settings, session_folders
@@ -433,8 +428,8 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
     if not typed:
         # a scheduled run records what the tick would record quietly (`_committed_recording`), after this verdict lets
         # it go on: it and status and the fleet strip judge the recording it would leave, so a change the run accepts
-        # reads as cleared (the owner's verdict on the sixth run, item 6), and one the tick holds is refused with the
-        # tick's reason (the seventh run, finding 1)
+        # reads as cleared, and one the tick holds is refused with the
+        # tick's reason
         agent, names, tick_held = _committed_recording(spec)
         if tick_held:
             return {"drift": [], "unattended": spec["agent"].get("permission") in config.UNATTENDED_MODES,
@@ -472,7 +467,7 @@ def drift_note(spec: dict, out: dict | None = None) -> str | None:
     """One sentence for a person: a job whose folder drifted since apply and whose next run is refused, or an
     unattended one that goes ahead (saying what it leaves out and what runs unapproved), with the command that approves
     it. A job whose folders an older vigil recorded (before 0.7.9: not compared, so its runs go on) says so, since
-    only the person's `vigil apply` records them (the security review of 2026-11-16, finding 3). None for an attended
+    only the person's `vigil apply` records them. None for an attended
     job whose drift holds nothing: its run reads the files as they are, and its log says so."""
     from vigil.jobfile import session_folders
 
@@ -517,7 +512,7 @@ def local_allows(cwd: str, tools: set[str], blocked: bool = False) -> list[str]:
 def start_argv(spec: dict, prompt: str) -> list[str]:
     """`claude --bg` with the job's options and the prompt last. `--add-dir` takes a list of directories and eats
     every argument up to the next option, so it comes first and `-n` closes it: with it last, the prompt became a
-    directory and the session started idle with nothing to do (the critics working in their tool's repository, 2026-11-07)."""
+    directory and the session started idle with nothing to do."""
     a = spec["agent"]
     argv = [claude_bin(spec), "--bg"]
     for d in a.get("add_dirs") or []:  # the job's own root, when the session works elsewhere
@@ -786,8 +781,7 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 last_state = st
             if tp is not None:
                 # a last reply that says the API could not be reached, and a session gone quiet after it (or whose
-                # turn ended on it): no work comes, so the run ends now instead of at the timeout (the owner's go,
-                # 2026-11-18)
+                # turn ended on it): no work comes, so the run ends now instead of at the timeout
                 try:
                     size = tp.stat().st_size
                 except OSError:

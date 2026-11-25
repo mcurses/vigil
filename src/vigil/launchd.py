@@ -51,7 +51,7 @@ def checkout_of(root: str) -> str | None:
 
 def source_note(root: str) -> str | None:
     """A sentence naming where a launcher imports vigil from when that is not an installed vigil (a `site-packages`
-    folder), or None (the security review of 2026-11-17, fourth run, finding 2)."""
+    folder), or None."""
     if Path(root).name == "site-packages":
         return None
     tree = checkout_of(root)

@@ -74,8 +74,7 @@ ONCE_EARLY_S = 60
 SPEC_KEYS = ("project", "job", "label", "kind", "schedule", "host", "owner", "why", "root", "run", "cwd",
              "timeout_s", "run_at_load", "restart_delay_s", "agent", "precheck")
 
-# The shape of an installed spec.json, written into it at apply as `spec_shape` (the owner's conditions on the
-# architecture critic, 2026-11-25, finding 5). The wrapper runs every shape from SPEC_SHAPE_MIN to SPEC_SHAPE, so an
+# The shape of an installed spec.json, written into it at apply as `spec_shape`. The wrapper runs every shape from SPEC_SHAPE_MIN to SPEC_SHAPE, so an
 # ordinary upgrade of vigil never stops the jobs until a terminal `vigil apply`.
 # - Raise SPEC_SHAPE only when a field of the spec changes meaning or type (a rename counts). A field added with a
 #   default that an older spec can do without is no new shape.
@@ -132,8 +131,7 @@ def run_job(spec: dict, trigger: str) -> int:
     # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
     spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
     if spec.get("protected") and spec.get("programs") is None:
-        # an older vigil's recording without the script's hash: taken once from the commit, or the run refuses (the
-        # owner's verdict on the security critic's third run, 2026-11-17, finding 2)
+        # an older vigil's recording without the script's hash: taken once from the commit, or the run refuses
         from vigil.sync import record_from_commit
 
         ok, line = record_from_commit(spec)
@@ -142,7 +140,7 @@ def run_job(spec: dict, trigger: str) -> int:
         print(f"vigil: {line}", file=sys.stderr)
         spec = {**spec, "programs": (state.read_spec(project, job) or {}).get("programs")}
     changed = changed_programs(spec)
-    if changed:  # only what apply saw runs, for every job (the security critic's second run, 2026-11-17, finding 2)
+    if changed:  # only what apply saw runs, for every job
         return _refuse(spec, trigger, changed)
     bad = interp.tree_changed(sys.executable)
     if bad:
@@ -184,7 +182,7 @@ def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, deta
     """A run that does not start: a log that says why, and a failed result with the reason.
 
     Not while a wrapper of this job is alive: the refusal comes before the job's lock, and its "failed" would
-    overwrite the live run's heartbeat and clear its wrapper pid (the owner's go, 2026-11-17). It writes nothing then
+    overwrite the live run's heartbeat and clear its wrapper pid. It writes nothing then
     and says the job is already running."""
     project, job = spec["project"], spec["job"]
     if live_wrapper(state.read_heartbeat(project, job)):
@@ -248,8 +246,7 @@ def live_wrapper(hb: dict) -> int | None:
 
 def _same_process(pid: int | None, start: str | None) -> bool:
     """Alive, and the process whose start was recorded. A heartbeat without a start time (one an older vigil wrote,
-    or one edited by hand) is never this job's process: a reused pid would be signalled otherwise (the security
-    critic, 2026-11-05 and 2026-11-08)."""
+    or one edited by hand) is never this job's process: a reused pid would be signalled otherwise."""
     if not pid or not start or not _alive(pid):
         return False
     return _proc_start(pid) == start
@@ -305,8 +302,7 @@ def _precheck(spec: dict, trigger: str, jdir: Path) -> int | None:
     env["VIGIL_LAST_RAN"] = hb.get("last_ran") or NEVER_RAN
     env["VIGIL_FIRST_RUN"] = "" if hb.get("last_ran") else "1"
     try:
-        # its own process group, so a timeout kills what the shell started too, not the shell alone (the security
-        # critic, 2026-11-09: a hung `curl &` outlived every tick)
+        # its own process group, so a timeout kills what the shell started too, not the shell alone (a hung `curl &` would outlive every tick)
         proc = subprocess.Popen(spec["precheck"], cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     except OSError as e:
@@ -464,8 +460,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         drift, tolerated, refused = verdict["drift"], verdict["tolerated"], verdict["refused"]
         if verdict.get("record") and not refused:
             # a commit clears it: what the tick would record quietly for the folder is recorded here, once the verdict
-            # lets the run go on (finding 1a, 2026-11-17 run 5, with the coordinator's correction; a refused run
-            # leaves the recording as it was, the seventh run, finding 2)
+            # lets the run go on (a refused run
+            # leaves the recording as it was)
             before, new_agent, names = verdict["record"]
             line = agent.store_committed_recording(before, new_agent, names)
             spec = dict(spec, agent=new_agent)
@@ -489,12 +485,12 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 if tolerated["leave_out_local"]:
                     run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
             if not tolerated and drift and (note := agent.claude_local_note(spec)):
-                # an attended mode reads the changed files no commit holds and says so (finding 1b, 2026-11-17 run 5)
+                # an attended mode reads the changed files no commit holds and says so
                 extra["unapproved"] = note
                 log.write(f"# vigil: {note}\n")
             if run_spec is spec and agent.local_left_out(spec):
                 # an attended mode too: neither an allow rule nor an env block of an unapproved local settings file
-                # reaches a session (the security critic, 2026-11-17, finding 1)
+                # reaches a session
                 log.write(f"# vigil: left out the folder's local Claude settings (.claude/settings.local.json changed "
                           f"since apply); approve them with `vigil apply` in {spec['root']}\n")
                 run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
@@ -597,8 +593,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
 
 KEEPALIVE_HEALTHY_FLOOR_S = 60
 
-# the two feed jobs write no run record for an ok run, only for one that did not end ok (the owner's conditions on the
-# architecture critic, 2026-11-25, finding 10a); their heartbeat is written as for every job
+# the two feed jobs write no run record for an ok run, only for one that did not end ok; their heartbeat is written as for every job
 QUIET_OK = frozenset({(RESERVED_PROJECT, "board-feed"), (RESERVED_PROJECT, "fleet-feed")})
 
 
@@ -617,7 +612,7 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     streak = int(hb.get("consecutive_failures", 0))
     if healthy_after_s is not None and (end - start).total_seconds() >= healthy_after_s:
         # a keepalive run never ends ok: one that lived past its restart delay was healthy, and the failures before
-        # it are history (the leanness critic, 2026-11-09: two bridges showed 3 and 4 while running fine for days)
+        # it are history (two bridges once showed 3 and 4 while running fine for days)
         streak = 0
     if result == "ok":
         failures = 0
@@ -737,8 +732,7 @@ def _stop_wrapper(spec: dict) -> str:
 
 
 def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) -> bool:
-    """Is this pid this job's process, to be signalled? One check for the wrapper and for the script it started (the
-    security critic, 2026-11-17, finding 4, and the owner's verdict on its second run, finding 5: a heartbeat's pid and
+    """Is this pid this job's process, to be signalled? One check for the wrapper and for the script it started (a heartbeat's pid and
     start time alone can be forged). Always: alive, and the process whose start was recorded.
 
     The wrapper (`child_of` None): its command line is this job's launcher, `vigil _run <project> <job>`, or `vigil run`
@@ -762,7 +756,7 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
     if child_of is None:
         # an interpreter, its flags, then the first script argument: exactly this job's launcher, or vigil (its console
         # script, or `-m vigil`) given `_run <project> <job>` or `run <job>`; a process that only names the launcher
-        # somewhere (an editor, `tail -f`) is not the wrapper (the security critic's third run, 2026-11-17, finding 3)
+        # somewhere (an editor, `tail -f`) is not the wrapper
         rest = words[1:]
         while rest and rest[0].startswith("-") and rest[0] != "-m":
             rest = rest[1:]
