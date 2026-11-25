@@ -219,7 +219,7 @@ fails with that reason. What vigil relies on in the Claude CLI is written down i
 
 ## vigil's board in vinea
 
-vigil can show itself on a vinea board: what needs a look; the week as a calendar grid (runs to come
+vigil can show itself on a vinea board; the board feature requires vinea, and the fleet feed also needs the `claude` command. axos and meum are optional: without them the board only loses its Tell and Open in terminal buttons. The board shows what needs a look; the week as a calendar grid (runs to come
 at their time with the job's last duration, runs that happened as long as they took, every run that failed or was
 skipped; always-on jobs and frequent ones, scheduled under six hours apart or more than six runs on one day, as one
 line on top with the week's counts, their ok runs not drawn); every job on this Mac as a
