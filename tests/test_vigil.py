@@ -3087,6 +3087,30 @@ class PressTests(unittest.TestCase):
         self.assertIn("Yours to fix", it["detail"])
         self.assertEqual([a["id"] for a in it["actions"]], ["run"])  # no Tell for one's own job
 
+    def test_tell_is_offered_only_for_an_axos_address_and_an_installed_axos(self):
+        from vigil import press
+
+        self._connect()
+        row = statusmod.job_status(state.read_spec("demo", "j"), {"vigil.demo.j": None}, state.now())
+        ctx = {"tools": {"axos": "/x/axos"}}
+
+        def buttons(owner, ctx=ctx):
+            it = press.fix_items([dict(row, owner=owner)], None, ctx)[0][0]
+            return [(a["id"], a["label"]) for a in it["actions"]], it["detail"]
+
+        # a role: owner as before: Run now and Tell, labelled with the last part of the address
+        self.assertEqual(buttons("role:ann/demo/dev")[0], [("run", "Run now"), ("tell", "Tell dev")])
+        # the other AXOS addresses, and the same label rule
+        self.assertEqual([i for i, _ in buttons("human:bob")[0]], ["run", "tell"])
+        self.assertEqual(buttons("session:cid")[0][1], ("tell", "Tell cid"))
+        # plain text, or a bare prefix: no Tell; the item keeps its other button and its text
+        for owner in ("the shop team", "bob", "role:", "ann@shop"):
+            acts, detail = buttons(owner)
+            self.assertEqual([i for i, _ in acts], ["run"], owner)
+            self.assertIn(f"Its owner {owner} fixes it", detail)
+        # an address without axos installed: no Tell either
+        self.assertEqual([i for i, _ in buttons("role:ann/demo/dev", {"tools": {}})[0]], ["run"])
+
     def test_run_now_tell_and_open_act_once_from_vigils_records(self):
         items = self._connect()
         j, k = items["demo/j"]["id"], items["demo/k"]["id"]

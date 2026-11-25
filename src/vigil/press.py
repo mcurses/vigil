@@ -128,8 +128,16 @@ def _whose(j: dict, me: str | None) -> str:
     return f"Its owner {owner} fixes it" if owner else "Its owner fixes it"
 
 
+AXOS_PREFIXES = ("role:", "human:", "session:")
+
+
+def axos_address(owner: str) -> bool:
+    """A job's owner is free text; only an AXOS address (a role:, human: or session: with a name after it) can be told."""
+    return any(owner.startswith(p) and len(owner) > len(p) for p in AXOS_PREFIXES)
+
+
 def _tell_label(owner: str) -> str:
-    return _cut("Tell " + owner.removeprefix("role:").split("/")[-1], 40)
+    return _cut("Tell " + owner.split(":", 1)[1].split("/")[-1], 40)
 
 
 def _result_line(r: dict, row: dict | None) -> str:
@@ -184,7 +192,7 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
             if j["state"] in ("failing", "late", "down") and not keepalive and spec and not spec.get("builtin"):
                 buttons.append({"id": "run", "label": LABELS["run"], "guests": False})
             owner = (j.get("owner") or "").strip()
-            if (j["state"] in ("failing", "down") and owner.startswith("role:") and not mine(j, me)
+            if (j["state"] in ("failing", "down") and axos_address(owner) and not mine(j, me)
                     and tools.get("axos")):
                 buttons.append({"id": "tell", "label": _tell_label(owner), "guests": False,
                                 "confirm": _cut(f"vigil sends {owner} the failure over AXOS, in vigil's words", 120)})
@@ -432,7 +440,7 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
         owner = (job_spec.get("owner") or "").strip()
         from vigil.board import mine
 
-        if not owner.startswith("role:") or mine(row) or row["state"] not in ("failing", "down"):
+        if not axos_address(owner) or mine(row) or row["state"] not in ("failing", "down"):
             return "not carried out: nothing to tell its owner now", None
         return _tell(owner, row, job_spec, recorded_tool(spec, "axos"), seq, device), None
     if button == "open":
