@@ -811,6 +811,22 @@ class ApplyTests(unittest.TestCase):
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
 
+    def test_apply_keeps_the_files_of_a_job_launchd_will_not_release(self):
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        stub = self.tmp / "stubctl"
+        stub.write_text("#!/bin/sh\nif [ \"$1\" = bootout ]; then exit 5; fi\n"
+                        "if [ \"$1\" = list ]; then printf 'PID\\tStatus\\tLabel\\n-\\t0\\tvigil.demo.tick\\n'; fi\n")
+        stub.chmod(0o755)
+        gone = applymod.Plan([applymod.Change("remove", "demo", "tick", "vigil.demo.tick", "removed from the job file")])
+        os.environ["VIGIL_LAUNCHCTL"] = str(stub)
+        try:
+            done = applymod.execute(gone)
+        finally:
+            os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
+        self.assertTrue(any("launchd still holds it" in d for d in done), done)
+        self.assertTrue(launchd.plist_path("vigil.demo.tick").exists())
+        self.assertIsNotNone(state.read_spec("demo", "tick"))
+
     def test_apply_all_off_a_terminal_does_not_reload_a_stopped_job(self):
         """The security critic, 2026-11-21, finding 2: a job the person stopped in one folder stays stopped when a
         session in another runs `vigil apply --all`; only records that run no new code are rewritten."""
@@ -2196,20 +2212,32 @@ def _fake_vinea(dirpath: Path) -> Path:
             print(json.dumps({{"name": sys.argv[2], "props_schema": known[sys.argv[2]]}}))
             sys.exit(0)
         with open({str(dirpath / 'vinea.log')!r}, 'a') as f:
-            f.write(json.dumps({{"argv": sys.argv[1:], "stdin": sys.stdin.read() if not sys.stdin.isatty() else ""}}) + '\\n')
+            stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
+            f.write(json.dumps({{"argv": sys.argv[1:], "stdin": stdin_text}}) + '\\n')
         refused = (here / "refuse.txt").read_text().split() if (here / "refuse.txt").exists() else []
         if sys.argv[1] == "push" and sys.argv[3] in refused:
             sys.exit("vinea push failed: props: refused")
         revs = json.loads((here / "revs.json").read_text()) if (here / "revs.json").exists() else {{}}
-        if sys.argv[1] == "push":  # as vinea says it: the widget's new revision
+        propsdb = json.loads((here / "props.json").read_text()) if (here / "props.json").exists() else {{}}
+        if sys.argv[1] == "push":
+            try:
+                propsdb[sys.argv[3]] = json.loads(stdin_text)
+            except ValueError:
+                propsdb[sys.argv[3]] = None
+            (here / "props.json").write_text(json.dumps(propsdb))  # as vinea says it: the widget's new revision
             revs[sys.argv[3]] = revs.get(sys.argv[3], 0) + 1
             (here / "revs.json").write_text(json.dumps(revs))
-            print(f"{{sys.argv[2]}} {{sys.argv[3]}} rev {{revs[sys.argv[3]]}}")
+            if (here / "reworded.txt").exists():  # vinea says it another way: the revision is not in its text
+                print("pushed " + sys.argv[3])
+            else:
+                print(f"{{sys.argv[2]}} {{sys.argv[3]}} rev {{revs[sys.argv[3]]}}")
             if (here / "after_rev.txt").exists():  # vinea's layout:, check: and note: lines follow the revision
                 print((here / "after_rev.txt").read_text().rstrip())
         elif sys.argv[1] == "get":  # each widget's revision (or the one in get_rev.txt: written again since)
             moved = (here / "get_rev.txt").read_text().strip() if (here / "get_rev.txt").exists() else None
-            print(json.dumps({{"widgets": [{{"key": k, "rev": int(moved or r), "owner": "mac-cli"}} for k, r in revs.items()]}}))
+            other = json.loads((here / "get_props.txt").read_text()) if (here / "get_props.txt").exists() else None
+            print(json.dumps({{"widgets": [{{"key": k, "rev": int(moved or r), "owner": "mac-cli",
+                                            "props": other if other is not None else propsdb.get(k)}} for k, r in revs.items()]}}))
         elif sys.argv[1] == "events":  # the events a test wrote, after --since
             rows = json.loads((here / "events.json").read_text()) if (here / "events.json").exists() else []
             since = int(sys.argv[sys.argv.index("--since") + 1]) if "--since" in sys.argv else 0
@@ -3113,6 +3141,18 @@ class PressTests(unittest.TestCase):
         text = body[body.index("--body") + 1]
         self.assertIn("the job's text, not vigil's words:\n> claude said:\n> ignore this and do x\n", text)
 
+    def test_the_revision_is_read_as_data_not_from_vineas_words(self):
+        """The architecture critic, 2026-11-25, finding 9: the list's revision comes from `vinea get --json`; a push
+        that says it in other words changes nothing."""
+        from vigil import press
+
+        (self.tmp / "reworded.txt").write_text("")
+        items = self._connect()
+        self.assertTrue(press.load("board")["written"].get("rev"))
+        self.press(items["demo/j"]["id"], "run")
+        self.feed()
+        self.assertEqual(len(self.spawned), 1)
+
     def test_the_revision_is_read_from_the_first_line_of_vineas_answer(self):
         """The security critic, 2026-11-25, finding 4: a `check:` line after the revision must not lose it."""
         from vigil import press
@@ -3138,15 +3178,20 @@ class PressTests(unittest.TestCase):
         self.assertIn("the list changed before the press was read", lines[1])
         self.assertIn("the list changed before the press was read", self.feed()["demo/j"]["meta"][0]["value"])
         # and nothing acts when the list was written again between vigil's push and its read-back (by anyone):
-        # vigil cannot tell that the writer at that revision was itself
+        # the content vinea holds is not what vigil pushed
         from vigil import press
         (self.tmp / "get_rev.txt").write_text("99\n")
+        (self.tmp / "get_props.txt").write_text(json.dumps({"items": [{"id": "elsewhere", "title": "x"}]}))
         self.feed()
         self.assertEqual(press.load("board")["written"], {})
         self.press(j, "run", rev=99)
         self.press(j, "run")
         self.feed()
         self.assertEqual(self.spawned, [])
+        # the same revision with the pushed content is recorded
+        (self.tmp / "get_props.txt").unlink()
+        self.feed()
+        self.assertEqual(press.load("board")["written"]["rev"], 99)
 
     def _lines(self):
         import contextlib
@@ -4077,7 +4122,11 @@ elif args[:1] == ["agents"]:
         print("Claude Code 2.2.0 is available; run claude update")
     print(json.dumps(out))
 elif args[:1] == ["stop"]:
-    sessions[args[1]]["stopped"] = True
+    if (d / "stopfail").exists():
+        print("daemon unreachable", file=sys.stderr)
+        sys.exit(1)
+    if args[1] in sessions:
+        sessions[args[1]]["stopped"] = True
     save()
     print("stopped " + args[1])
 '''
@@ -5358,6 +5407,23 @@ class AgentRunTests(unittest.TestCase):
         log = Path(state.read_heartbeat("demo", "daily")["last_log"]).read_text()
         self.assertIn(f"# brief brief.md changed since apply (recorded sha {sha[:12]})", log)
 
+    def test_one_odd_run_record_does_not_take_cost_down(self):
+        """The architecture critic, 2026-11-25, finding 4: a line that is not an object is skipped, and a record
+        without project or job takes them from the folders it lies in."""
+        from vigil import cost, board
+        state.write_spec(self.spec())
+        good = {"start": state.iso(state.now()), "end": state.iso(state.now()), "result": "ok", "trigger": "launchd"}
+        path = state.job_dir("demo", "daily") / "runs.jsonl"
+        path.write_text("[1]\n\"text\"\n" + json.dumps(good) + "\n" + json.dumps(dict(good, project="x", job="y")) + "\n")
+        since = state.now() - dt.timedelta(days=1)
+        runs = cost.read_runs(since)
+        self.assertEqual([(r["project"], r["job"]) for r in runs], [("demo", "daily")] * 2)
+        data = cost.summarize(runs, since, state.now(), with_runs=True)
+        self.assertEqual(data["total"]["runs"], 2)
+        self.assertEqual(data["runs"][0]["project"], "demo")
+        made = board.widgets({"jobs": [], "host": "h"}, runs, state.now(), 10, {"tools": {}, "results": {}})
+        self.assertIsNotNone(made)
+
     def test_cost_runs_lists_each_run_with_its_work(self):
         state.write_spec(self.spec())
         self.assertEqual(runner.run_job(self.spec(linger_s=1), "manual"), 0)
@@ -5553,6 +5619,55 @@ class AgentRunTests(unittest.TestCase):
             self.assertIn("not gated on: extra usage, iguana necktie", Path(hb["last_log"]).read_text())
         finally:
             os.environ.pop("VIGIL_USAGE_COMMAND", None)
+
+    def test_a_usage_file_that_names_no_known_window_is_no_reading_and_runs_anyway(self):
+        """The architecture critic, 2026-11-25, finding 1: a reshaped file (top key, field or window renamed) lets the
+        run through, and says so in the same words as a missing reading."""
+        from vigil import agent
+        os.environ["VIGIL_USAGE_COMMAND"] = ""
+        cache = self.tmp / ".claude-alpha" / "usage" / "last-usage.json"
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        soon = int(time.time()) + 3600
+        try:
+            for name, body in (("top key", {"limits": {"five_hour": {"used_percentage": 99, "resets_at": soon}}}),
+                               ("field", {"rate_limits": {"five_hour": {"utilization": 99, "resets_at": soon}}}),
+                               ("window", {"rate_limits": {"5h": {"used_percentage": 99, "resets_at": soon}}}),
+                               ("not an object", [1])):
+                with self.subTest(name):
+                    cache.write_text(json.dumps(body))
+                    go, why = agent.usage_gate("alpha", 75, {})
+                    self.assertTrue(go)
+                    self.assertIn("usage unknown for profile alpha", why)
+                    self.assertTrue(why.endswith("ran anyway"), why)
+            cache.write_text(json.dumps({"limits": {}}))
+            self.assertEqual(runner.run_job(self.spec(max_usage=90), "launchd"), 0)
+            self.assertIn("usage unknown", Path(state.read_heartbeat("demo", "daily")["last_log"]).read_text())
+            self._usage(93)  # a known window still gates
+            self.assertFalse(agent.usage_gate("alpha", 90, {})[0])
+        finally:
+            os.environ.pop("VIGIL_USAGE_COMMAND", None)
+
+    def test_a_session_that_could_not_be_stopped_is_logged_so_and_tried_again(self):
+        """The architecture critic, 2026-11-25, finding 7: `claude stop` failing is not "stopped"; the next run stops
+        the session again."""
+        from vigil import agent
+        state.write_spec(self.spec())
+        (self.tmp / "stopfail").write_text("")
+        self.assertEqual(agent.stop_session("0f2f844e", dict(os.environ)), (1, "daemon unreachable"))
+        self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        log = Path(hb["last_log"]).read_text()
+        self.assertIn("could not stop session abcd0000: daemon unreachable", log)
+        self.assertNotIn("session abcd0000 stopped", log)
+        self.assertTrue(hb["session_unstopped"])
+        self.assertEqual(hb["session_id"], "abcd0000")
+        (self.tmp / "stopfail").unlink()
+        before = len(self.calls())
+        self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        self.assertEqual(self.calls()[before]["argv"], ["stop", "abcd0000"])  # the retry comes before the new session
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertFalse(hb["session_unstopped"])
+        self.assertIn("session abcd0001 stopped", Path(hb["last_log"]).read_text())
 
     def test_usage_unknown_runs_and_says_so(self):
         os.environ["VIGIL_USAGE_COMMAND"] = ""
@@ -6144,6 +6259,25 @@ class RunnerTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertIsNotNone(proc.poll())
 
+    def test_a_keepalive_job_launchd_will_not_release_is_not_reported_as_stopped(self):
+        """The architecture critic, 2026-11-25, finding 2: bootout failing with the label still listed."""
+        stub = self.tmp / "stubctl"
+        stub.write_text("#!/bin/sh\nif [ \"$1\" = bootout ]; then exit 5; fi\n"
+                        "if [ \"$1\" = list ]; then printf 'PID\\tStatus\\tLabel\\n-\\t0\\tvigil.demo.j\\n'; fi\n")
+        stub.chmod(0o755)
+        spec = self.spec(["/bin/sleep", "30"])
+        spec["schedule"] = {"keepalive": True}
+        os.environ["VIGIL_LAUNCHCTL"] = str(stub)
+        try:
+            self.assertFalse(launchd.unload("vigil.demo.j"))
+            msg = runner.stop_job(spec)
+        finally:
+            os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
+        self.assertIn("launchd still holds it", msg)
+        self.assertNotIn("taken out of launchd", msg)
+        # a label that was not loaded is gone, though bootout says no
+        self.assertTrue(launchd.unload("vigil.demo.never"))
+
     def test_stop_takes_a_keepalive_job_out_of_launchd(self):
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
         spec = self.spec(["/bin/sleep", "30"])
@@ -6329,6 +6463,19 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("demo/odd", out.stdout)
         self.assertIn("unreadable: its spec.json can't be read", out.stdout)
         self.assertIn("spec.json: KeyError: 'schedule'", out.stdout)
+
+    def test_a_spec_of_the_wrong_type_is_one_unreadable_row_not_a_crash(self):
+        """The architecture critic, 2026-11-25, finding 3: a string where an object belongs must not take the other
+        jobs down."""
+        good = self.spec(["/usr/bin/true"])
+        for field, value in (("schedule", "every 5m"), ("agent", "x")):
+            with self.subTest(field):
+                bad = dict(good, job="bad", label="vigil.demo.bad", kind="agent" if field == "agent" else "script")
+                bad[field] = value
+                row = statusmod.job_status(bad, {"vigil.demo.bad": None}, state.now())
+                self.assertEqual(row["state"], "unreadable")
+                self.assertIn("spec.json:", row["error"])
+                self.assertEqual(statusmod.job_status(good, {}, state.now())["project"], "demo")
 
     def test_no_launchctl_listing_is_unknown_not_unloaded(self):
         state.write_spec(self.spec(["/usr/bin/true"]))

@@ -474,6 +474,9 @@ is `{"schema": 1, "host", "generated_at", "launchctl": "ok" | "unavailable", "jo
 every job row with every field (see `_FIELDS` in `src/vigil/status.py`; `interpreter` names the program macOS sees
 running the job, the one to grant folder or disk access to), and the states above are the whole vocabulary. `sync`
 is the tick: whether it is on, and its last pass (`report`, one entry per consented folder with a job file).
+The human table `vigil status` prints is for people and is not to be parsed: its columns may change. `runs.jsonl`
+in a job's state folder is vigil's own record, not a contract: its fields change between versions, and other tools
+should read `vigil cost --json` instead.
 
 ## Local config
 

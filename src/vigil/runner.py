@@ -180,12 +180,14 @@ def _complete_once(spec: dict) -> None:
     sys.stderr.flush()
     old = signal.signal(signal.SIGTERM, signal.SIG_IGN)
     try:
-        launchd.unload(spec["label"])
-        for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(project, job)):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
+        if launchd.unload(spec["label"]):
+            for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(project, job)):
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+        else:
+            print(f"vigil: {project}/{job}: launchd still holds it; its files are kept", file=sys.stderr)
     finally:
         signal.signal(signal.SIGTERM, old)
 
@@ -230,6 +232,11 @@ def _reap_orphan(spec: dict) -> None:
     """
     hb = state.read_heartbeat(spec["project"], spec["job"])
     pid, wpid = hb.get("pid"), hb.get("wrapper_pid")
+    if spec["kind"] == "agent" and hb.get("session_unstopped") and hb.get("state") != "running":
+        what = _stop_agent_leftovers(spec, hb)  # the last run could not stop its session: try again
+        if what and what.startswith("stopped"):
+            state.update_heartbeat(spec["project"], spec["job"], session_unstopped=False)
+        return
     if hb.get("state") != "running":
         return
     if wpid and wpid != os.getpid() and _same_process(wpid, hb.get("wrapper_start")):
@@ -499,8 +506,13 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             elif error and error.startswith("the session could not reach the API"):
                 log.write("# vigil: the session's last reply is an API connection error and it has gone quiet, "
                           "stopping it\n")
-            agent.stop_session(info["claude_id"], env, spec)
-            log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
+            stopped, said = agent.stop_session(info["claude_id"], env, spec)
+            if stopped == 0:
+                log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
+            else:
+                log.write(f"# vigil: could not stop session {info['claude_id']}: {said or 'exit ' + str(stopped)}; "
+                          "the next run tries again\n")
+                extra["session_unstopped"] = True
             extra["session_id"] = info["claude_id"]
             if info.get("session_uuid"):
                 tpath = agent.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
@@ -603,6 +615,8 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     if "tokens" in extra:
         fields["last_tokens"] = extra["tokens"]["total"] if extra["tokens"] else None
         fields["last_tokens_error"] = extra.get("tokens_error")
+    if extra.get("kind") == "agent":
+        fields["session_unstopped"] = bool(extra.get("session_unstopped"))  # the next run asks Claude to stop it again
     if extra.get("kind") == "agent":  # every agent run sets both, a refused one to None: TOOK is never the run before's
         fields["last_work_s"] = extra.get("work_s")
         fields["last_turns"] = extra.get("turns")
@@ -622,8 +636,9 @@ def stop_job(spec: dict) -> str:
     if spec["schedule"].get("keepalive"):
         from vigil import launchd
 
-        launchd.unload(spec["label"])
-        return _stop_wrapper(spec) + "; taken out of launchd, which would restart it: `vigil apply` brings it back"
+        gone = launchd.unload(spec["label"])
+        return _stop_wrapper(spec) + ("; taken out of launchd, which would restart it: `vigil apply` brings it back"
+                                      if gone else "; launchd still holds it and will restart it")
     return _stop_wrapper(spec)
 
 
@@ -637,8 +652,9 @@ def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
     if session:
         try:
             env = agent.profile_env(spec["agent"].get("account", "default"), _session_env())
-            agent.stop_session(session, env, spec)
-            done.append(f"stopped its session {session}")
+            status, said = agent.stop_session(session, env, spec)
+            done.append(f"stopped its session {session}" if status == 0
+                        else f"could not stop its session {session}: {said or 'exit ' + str(status)}")
         except (agent.AgentError, OSError, subprocess.SubprocessError) as e:
             done.append(f"could not stop its session {session}: {e}")
     return " and ".join(done) if done else None

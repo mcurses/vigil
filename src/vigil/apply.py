@@ -493,7 +493,9 @@ def execute(p: Plan) -> list[str]:
                 if differed:
                     done.append(f"{'launcher':9} {c.project}/{c.job}  rewritten: it differed from what vigil writes")
         elif c.action == "remove":
-            launchd.unload(c.label)
+            if not launchd.unload(c.label):  # keep the files: launchd would fire a launcher that is gone
+                done.append(f"{'not removed':9} {c.project}/{c.job}  launchd still holds it; its files are kept")
+                continue
             for path in (launchd.plist_path(c.label), launchd.launcher_path(c.project, c.job)):
                 if path.exists():
                     path.unlink()

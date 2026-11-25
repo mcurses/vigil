@@ -64,7 +64,8 @@ def off() -> str:
     spec = connected()
     if not spec:
         return "not on"
-    launchd.unload(spec["label"])
+    if not launchd.unload(spec["label"]):
+        return f"{PROJECT}/{JOB}: launchd still holds it; its files are kept"
     for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(PROJECT, JOB)):
         if path.exists():
             path.unlink()

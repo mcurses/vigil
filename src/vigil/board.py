@@ -13,7 +13,6 @@ import getpass
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -143,8 +142,10 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
     lines = [l for l in out.strip().splitlines() if l]
     old = state.read_spec(OLD_PROJECT, KINDS[kind]["job"])
     if old and old.get("builtin"):  # the feed from before 0.6.0, under the project name vigil: retired here
-        _remove(old)
-        lines.append(f"retired {OLD_PROJECT}/{KINDS[kind]['job']}: the feeds now live under {PROJECT}")
+        if _remove(old):
+            lines.append(f"retired {OLD_PROJECT}/{KINDS[kind]['job']}: the feeds now live under {PROJECT}")
+        else:
+            lines.append(f"{OLD_PROJECT}/{KINDS[kind]['job']}: launchd still holds it; its files are kept")
     here = state.read_spec(PROJECT, KINDS[kind]["job"])
     if here and not here.get("builtin"):
         raise RuntimeError(f"{PROJECT}/{KINDS[kind]['job']} is installed from {here.get('root')} and is not vigil's feed; "
@@ -156,22 +157,25 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
     return lines
 
 
-def _remove(spec: dict) -> None:
+def _remove(spec: dict) -> bool:
     """Take a feed out: its launch agent, launcher, spec, and the definition rendered beside it (which names the board
     and the address questions go to; one left by a feed from before 0.6.0 may be readable by others)."""
-    launchd.unload(spec["label"])
+    if not launchd.unload(spec["label"]):
+        return False  # launchd still holds it: the files stay, so it can be found and removed again
     for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(spec["project"], spec["job"]),
                  state.job_dir(spec["project"], spec["job"]) / "board.json"):
         if path.exists():
             path.unlink()
     state.remove_spec(spec["project"], spec["job"])
+    return True
 
 
 def disconnect(kind: str = "board") -> str:
     spec = connected(kind)
     if not spec:
         return "not connected"
-    _remove(spec)
+    if not _remove(spec):
+        return f"{spec['project']}/{spec['job']}: launchd still holds it; its files are kept"
     return f"removed {spec['project']}/{spec['job']}; the board {spec.get('board', '')} stays in vinea until deleted there".replace("  ", " ")
 
 
@@ -641,14 +645,14 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
         if component not in schemas:
             schemas[component] = _props_schema(component, spec)
         try:  # one widget vinea refuses must not keep the others off the board
-            said = _vinea(args, stdin=json.dumps(fit(props, schemas[component])), spec=spec)
+            pushed = fit(props, schemas[component])
+            _vinea(args, stdin=json.dumps(pushed), spec=spec)
         except RuntimeError as e:
             failed.append(f"{key}: {e}")
             continue
         out.append(key)
         if key == press.LIST_KEY:  # the revision a press must carry, and the item keys it may name
-            rev = re.search(r"\brev (\d+)\s*$", (said.strip().splitlines() or [""])[0])
-            press.record_write(kind, board_id, int(rev.group(1)) if rev else None, rest[0].get("refs") or {}, spec)
+            press.record_write(kind, board_id, pushed, rest[0].get("refs") or {}, spec)
             press.retire_old(kind, board_id, spec)
     if kind == "board":
         _retire_cards(board_id, [k for k in made if k.startswith("job-")], spec)

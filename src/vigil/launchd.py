@@ -205,8 +205,14 @@ def load(label: str, path: Path) -> None:
     raise RuntimeError(f"launchctl bootstrap {label} failed: {err}")
 
 
-def unload(label: str) -> None:
-    subprocess.run([_launchctl(), "bootout", f"{_domain()}/{label}"], capture_output=True, text=True)
+def unload(label: str) -> bool:
+    """Take a label out of launchd. Returns whether it is gone: bootout's status, or else one look at the listing
+    (bootout also fails for a label that was not loaded). False when launchd still holds it or cannot be asked."""
+    res = subprocess.run([_launchctl(), "bootout", f"{_domain()}/{label}"], capture_output=True, text=True)
+    if res.returncode == 0:
+        return True
+    loaded = loaded_labels()
+    return loaded is not None and label not in loaded
 
 
 def kickstart(label: str) -> None:

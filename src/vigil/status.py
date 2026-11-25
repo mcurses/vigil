@@ -45,7 +45,7 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
         row["interpreter"] = interpreter(project, job)
         row["add_dirs"] = (spec.get("agent") or {}).get("add_dirs") if isinstance(spec.get("agent"), dict) else None
         return row
-    except (KeyError, TypeError, ValueError) as e:
+    except Exception as e:  # one spec of a shape vigil cannot read must not take the other jobs down
         return _blank(project, job, "unreadable", label=spec.get("label"), kind=spec.get("kind"),
                       error=f"spec.json: {type(e).__name__}: {e}")
 

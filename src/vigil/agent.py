@@ -1,6 +1,6 @@
 """Agent jobs: a run is a Claude Code background session (`claude --bg`) under a fixed profile.
 
-Facts this relies on, checked against Claude Code 2.1.318 (docs/claude-background-sessions.md):
+Facts this relies on, checked against Claude Code 2.1.332 (docs/claude-background-sessions.md):
 - `claude --bg ... <prompt>` returns at once and prints "backgrounded · <id> · <name>".
 - CLAUDE_CONFIG_DIR picks the profile: the session runs under a per-profile daemon. The session does not get the
   caller's environment beyond that (it gets the daemon's), so everything it must know is in the prompt.
@@ -654,11 +654,13 @@ def find_session(claude_id: str, cwd: str, env: dict, claude: str | None = None)
 SESSION_ID = re.compile(r"[0-9a-f-]{8,36}")  # the id form Claude prints; never an option or another word
 
 
-def stop_session(claude_id: str, env: dict, spec: dict | None = None) -> None:
+def stop_session(claude_id: str, env: dict, spec: dict | None = None) -> tuple[int, str]:
+    """Ask Claude to stop a session. Returns (exit status, its text); the caller says so when it is not 0."""
     if not isinstance(claude_id, str) or not SESSION_ID.fullmatch(claude_id) or claude_id.startswith("-"):
         raise AgentError(f"not a session id: {str(claude_id)[:40]!r}; refused to pass it to claude stop")
-    subprocess.run([claude_bin(spec), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
-                   stdin=subprocess.DEVNULL)
+    res = subprocess.run([claude_bin(spec), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
+                         stdin=subprocess.DEVNULL)
+    return res.returncode, (res.stderr.strip() or res.stdout.strip())
 
 
 def transcript_path(account: str, cwd: str, session_uuid: str) -> Path:
@@ -765,14 +767,14 @@ def read_usage(account: str, env: dict) -> tuple[dict | None, str]:
     cache = profile_dir(account) / "usage" / "last-usage.json"
     try:
         age = time.time() - cache.stat().st_mtime
-        limits = json.loads(cache.read_text()).get("rate_limits") or {}
-    except (OSError, json.JSONDecodeError):
+        limits = json.loads(cache.read_text())["rate_limits"]
+    except (OSError, ValueError, KeyError, TypeError):
         return None, f"usage unknown for profile {account} (no reading)"
     if age > USAGE_FRESH_S:
         return None, f"usage unknown for profile {account} (last reading {int(age // 60)} min old)"
     now = time.time()
     live = {k: {"used_percentage": w["used_percentage"], "resets_at": w.get("resets_at")}
-            for k, w in limits.items()
+            for k, w in (limits.items() if isinstance(limits, dict) else ())
             if isinstance(w, dict) and w.get("used_percentage") is not None and (w.get("resets_at") or now + 1) > now}
     return live, ""
 
@@ -823,6 +825,9 @@ def usage_gate(account: str, limit: float, env: dict, reading: tuple[dict | None
     live, why = reading if reading is not None else read_usage(account, env)
     if live is None:
         return True, f"{why}; ran anyway"
+    if not any(k in ("five_hour", "seven_day") or k.startswith("seven_day_") for k in live):
+        # a file that names no window vigil knows (renamed keys, an empty set) is no reading: one path, one sentence
+        return True, f"usage unknown for profile {account} (no window vigil knows: {describe_usage(live)}); ran anyway"
     why_not = " (no model named, the profile sets none)" if not model else " (another model's)"
     unknown = sorted(window_name(k) + (why_not if k.startswith("seven_day_") else "")
                      for k in live if not gating_window(k, model))

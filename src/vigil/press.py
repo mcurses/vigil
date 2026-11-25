@@ -267,21 +267,33 @@ def save(kind: str, d: dict) -> None:
         f.write(json.dumps(d) + "\n")
 
 
-def record_write(kind: str, board_id: str, rev: int | None, refs: dict, spec: dict | None) -> None:
-    """After the list's push: the revision vinea gave it, and the writer as vinea records it at that revision (read
-    back from the board; if the list moved on since, by anyone, nothing is recorded and no press acts until the next
-    clean write). The refs are the item keys of that write."""
+def _shape(props) -> list | None:
+    """The list's items as a press sees them: each item's id and the ids of its buttons."""
+    items = props.get("items") if isinstance(props, dict) else None
+    if not isinstance(items, list):
+        return None
+    return [(i.get("id"), [a.get("id") for a in i.get("actions") or [] if isinstance(a, dict)])
+            for i in items if isinstance(i, dict)]
+
+
+def record_write(kind: str, board_id: str, pushed: dict, refs: dict, spec: dict | None) -> None:
+    """After the list's push: the revision and the writer as vinea records them, read back as data (`vinea get
+    --json`). Recorded only when the list vinea holds has the items vigil just pushed (ids and button sets); if it
+    differs, it was written again since, by anyone, so nothing is recorded and no press acts until the next clean
+    write. The refs are the item keys of that write."""
     from vigil.board import _vinea
 
-    owner = None
-    if rev is not None:
-        try:
-            b = json.loads(_vinea(["get", board_id, "--json"], spec=spec))
-            w = next((w for w in b.get("widgets") or [] if isinstance(w, dict) and w.get("key") == LIST_KEY), None)
-            if w and w.get("rev") == rev and isinstance(w.get("owner"), str) and w["owner"]:
-                owner = w["owner"]
-        except (RuntimeError, ValueError, AttributeError) as e:
-            print(f"vigil: could not read the list's writer back: {e}", file=sys.stderr)
+    rev = owner = None
+    try:
+        b = json.loads(_vinea(["get", board_id, "--json"], spec=spec))
+        w = next((w for w in b.get("widgets") or [] if isinstance(w, dict) and w.get("key") == LIST_KEY), None)
+        if w and isinstance(w.get("rev"), int) and isinstance(w.get("owner"), str) and w["owner"]:
+            if _shape(w.get("props")) is not None and _shape(w.get("props")) == _shape(pushed):
+                rev, owner = w["rev"], w["owner"]
+            else:
+                print("vigil: the list changed between the push and the read-back; no press will act on it", file=sys.stderr)
+    except (RuntimeError, ValueError, AttributeError) as e:
+        print(f"vigil: could not read the list's writer back: {e}", file=sys.stderr)
     d = load(kind)
     d["written"] = {"rev": rev, "owner": owner, "refs": refs} if owner else {}
     save(kind, d)

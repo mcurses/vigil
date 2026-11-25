@@ -91,9 +91,11 @@ def read_runs(since: dt.datetime, project: str | None = None) -> list[dict]:
                 r = json.loads(line)
             except json.JSONDecodeError:
                 continue
+            if not isinstance(r, dict):
+                continue
             start = state.parse_iso(r.get("start"))
             if start and start >= since:
-                out.append(r)
+                out.append(dict(r, project=f.parent.parent.name, job=f.parent.name))  # who ran is where the file is
     return out
 
 
