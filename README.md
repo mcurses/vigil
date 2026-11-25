@@ -267,15 +267,20 @@ to three buttons, never for a guest:
   nothing into it, you answer there. Only for an item that waits for that apply.
 
 A press reaches vigil as a vinea event; the feed reads them at its next run (within five minutes on this board, one on
-the fleet strip at its usual interval) and acts on a press only when the list it pressed is vigil's (the press names
-the widget's writer, and that is the writer vigil read back after its last push), pressed by an operator, at the
-revision vigil last wrote. The item id is only a key into what vigil recorded when it wrote the list: the job, folder,
+the fleet strip at its usual interval) and acts on a press only when the list it pressed is vigil's (the feed's record
+holds a clean write vigil read back), pressed by an operator, at the revision vigil last wrote (which
+proves the list was not rewritten since, not that the reader saw this content). The item id is only a key into what vigil recorded when it wrote the list: the job, folder,
 owner and command come from vigil's records, read again at the press, never from the board or the event. Each press
 acts once (a cursor, saved before the act); one read more than ten minutes after it was made is not carried out, so a
 feed that was down runs none of the presses it missed, and the first feed after connect only sets the cursor. What a
 press did shows on its item for an hour ("told role:… (message 12)", "ran 14:02: failed (exit 1)", "not carried out:
 …"). The buttons whose command the feed has not recorded at apply (axos, meum) are not offered. vigil keeps one small
 file for this, `presses.json` beside the feed's state.
+
+A device signed in to the board as an operator can re-run approved failing jobs, send Tell messages and open terminal
+tabs on the Mac, bounded by the press rules above and a spacing of one board run per job within its schedule interval
+or ten minutes, whichever is shorter (a run the board started stops with `vigil stop` like any other); sign out
+devices you don't use.
 
 After a vigil upgrade, run `vigil board connect` again (same board): the feed job then runs the new version. `vigil apply`
 in any project checks the feeds (project `this-mac`, a name no repo may take) like any job's plist, launcher and settings, and lists them as `builtin` when something is to do; it

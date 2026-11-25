@@ -675,7 +675,9 @@ def cmd_internal_run(args) -> int:
         return 2
     # a press of Run now on vigil's board (press.py) runs as a fire does, not as a run typed at a terminal: committed
     # instructions only, the precheck too
-    return runner.run_job(spec, args.trigger)
+    # a press of Run now starts the job's own launcher with VIGIL_TRIGGER=board in the environment (an argument would
+    # put it on the command line, which `vigil stop` does not take for the job's)
+    return runner.run_job(spec, "board" if os.environ.get("VIGIL_TRIGGER") == "board" else "launchd")
 
 
 def cmd_logs(args) -> int:
@@ -942,7 +944,6 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("_run", help=argparse.SUPPRESS)
     p.add_argument("project")
     p.add_argument("job")
-    p.add_argument("--trigger", choices=("launchd", "board"), default="launchd", help=argparse.SUPPRESS)
     p.set_defaults(fn=cmd_internal_run)
 
     args = ap.parse_args(argv)

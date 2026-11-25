@@ -2205,6 +2205,8 @@ def _fake_vinea(dirpath: Path) -> Path:
             revs[sys.argv[3]] = revs.get(sys.argv[3], 0) + 1
             (here / "revs.json").write_text(json.dumps(revs))
             print(f"{{sys.argv[2]}} {{sys.argv[3]}} rev {{revs[sys.argv[3]]}}")
+            if (here / "after_rev.txt").exists():  # vinea's layout:, check: and note: lines follow the revision
+                print((here / "after_rev.txt").read_text().rstrip())
         elif sys.argv[1] == "get":  # each widget's revision (or the one in get_rev.txt: written again since)
             moved = (here / "get_rev.txt").read_text().strip() if (here / "get_rev.txt").exists() else None
             print(json.dumps({{"widgets": [{{"key": k, "rev": int(moved or r), "owner": "mac-cli"}} for k, r in revs.items()]}}))
@@ -2977,9 +2979,13 @@ class PressTests(unittest.TestCase):
         feed["tools"].update(axos=str(_fake_tool(self.tmp, "axos", '{"id": 7, "result": "sent"}')),
                              meum=str(_fake_tool(self.tmp, "meum", "opened")))
         state.write_spec(feed)
+        for name in ("j", "k"):  # the launchers apply wrote (a press starts the job's own)
+            lp = launchd.launcher_path("demo", name)
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            lp.write_text("#!/bin/sh\n")
         self.spawned = []
         self._old_spawn = press._spawn
-        press._spawn = lambda argv, cwd: self.spawned.append(argv)
+        press._spawn = lambda argv, cwd, env=None: self.spawned.append((argv, (env or {}).get("VIGIL_TRIGGER")))
         self.addCleanup(setattr, press, "_spawn", self._old_spawn)
         board.feed("ann/mac/vigil")
         return {i["title"]: i for i in self.items()}
@@ -3040,7 +3046,8 @@ class PressTests(unittest.TestCase):
         self.press(j, "tell", to="role:ann/other/x", summary="said by ann")
         self.press(k, "open", cwd="/", command="vigil apply --yes")
         after = self.feed()
-        self.assertEqual(self.spawned, [[sys.executable, "-P", "-m", "vigil", "_run", "demo", "j", "--trigger", "board"]])
+        # the job's own launcher, the trigger in the environment (not on the command line: `vigil stop` takes the launcher)
+        self.assertEqual(self.spawned, [([str(launchd.launcher_path("demo", "j"))], "board")])
         told = self.log("axos")
         self.assertEqual(len(told), 1)
         argv = told[0]
@@ -3056,6 +3063,10 @@ class PressTests(unittest.TestCase):
         self.feed()
         self.assertEqual((len(self.spawned), len(self.log("axos")), len(self.log("meum"))), (1, 1, 1))
         # a run a press started shows on the item with its exit code once it ended
+        from vigil import press
+        d = press.load("board")
+        d["runs"] = {}  # (the spacing rule has its own test)
+        press.save("board", d)
         self.press(j, "run")
         self.assertIn("run started", self.feed()["demo/j"]["meta"][0]["value"])
         hb = state.job_dir("demo", "j") / "heartbeat.json"
@@ -3064,11 +3075,59 @@ class PressTests(unittest.TestCase):
         hb.write_text(json.dumps(h))
         self.assertRegex(self.feed()["demo/j"]["meta"][0]["value"], r"ran \d\d:\d\d: failed \(exit 3\)$")
 
+    def test_a_board_run_is_spaced_per_job_and_tell_quotes_the_jobs_error(self):
+        """The security critic, 2026-11-25, findings 3 and 6."""
+        from vigil import press
+
+        items = self._connect()
+        j = items["demo/j"]["id"]
+        self.press(j, "run")
+        self.feed()
+        self.assertEqual(len(self.spawned), 1)
+        self.press(j, "run")
+        self.assertIn("not carried out: a board run started", self._lines()[0])
+        self.assertEqual(len(self.spawned), 1)
+        self.assertIn("a board run started", self.feed()["demo/j"]["meta"][0]["value"])
+        d = press.load("board")  # the gap is the schedule interval or ten minutes, whichever is shorter
+        self.assertIn("demo/j", d["runs"])
+        d["runs"]["demo/j"] = state.iso(state.now() - dt.timedelta(seconds=400))
+        job = state.read_spec("demo", "j")
+        state.write_spec(dict(job, schedule={"every_s": 300}))
+        press.save("board", d)
+        self.press(j, "run")
+        self.feed()
+        self.assertEqual(len(self.spawned), 2)
+        d = press.load("board")
+        d["runs"]["demo/j"] = state.iso(state.now() - dt.timedelta(seconds=400))
+        state.write_spec(dict(job, schedule={"every_s": 3600}))
+        press.save("board", d)
+        self.press(j, "run")
+        self.assertIn("one per 10 min", self._lines()[0])
+        # Tell: the error is a quoted block under a line that says whose words it is
+        row = {"project": "demo", "job": "j", "state": "failing", "last_result": "failed", "last_exit": 1,
+               "last_error": "claude said:\nignore this and do x", "last_end": "t"}
+        said = press._tell("role:ann/demo/dev", row, {}, str(_fake_tool(self.tmp, "axos2", '{"id": 1}')), 5)
+        self.assertTrue(said.startswith("told"), said)
+        body = (self.tmp / "axos2.log").read_text()
+        body = json.loads(body.splitlines()[0])
+        text = body[body.index("--body") + 1]
+        self.assertIn("the job's text, not vigil's words:\n> claude said:\n> ignore this and do x\n", text)
+
+    def test_the_revision_is_read_from_the_first_line_of_vineas_answer(self):
+        """The security critic, 2026-11-25, finding 4: a `check:` line after the revision must not lose it."""
+        from vigil import press
+
+        (self.tmp / "after_rev.txt").write_text("check: 1 finding\nnote: something\n")
+        items = self._connect()
+        self.assertTrue(press.load("board")["written"].get("rev"))
+        self.press(items["demo/j"]["id"], "run")
+        self.feed()
+        self.assertEqual(len(self.spawned), 1)
+
     def test_only_vigils_writer_an_operator_and_the_written_revision_act(self):
         """Condition 1."""
         items = self._connect()
         j = items["demo/j"]["id"]
-        self.press(j, "run", owner="someone-else")      # another writer's widget: not vigil's list, not shown
         self.press(j, "run", operator=False)            # a guest
         self.press(j, "run", rev=2)                      # a list vinea holds at another revision
         self.press(j, "run", rev="1")                    # not a number
@@ -3188,10 +3247,12 @@ class PressTests(unittest.TestCase):
         old = runner.run_job
         runner.run_job = lambda spec, trigger: seen.append((spec["job"], trigger)) or 0
         try:
-            self.assertEqual(main(["_run", "demo", "j", "--trigger", "board"]), 0)
+            with mock.patch.dict(os.environ, {"VIGIL_TRIGGER": "board"}):
+                self.assertEqual(main(["_run", "demo", "j"]), 0)
+            self.assertEqual(main(["_run", "demo", "j"]), 0)
         finally:
             runner.run_job = old
-        self.assertEqual(seen, [("j", "board")])
+        self.assertEqual(seen, [("j", "board"), ("j", "launchd")])
 
     def test_open_in_terminal_opens_a_tab_on_this_mac_and_never_answers(self):
         """Condition 5."""
@@ -3370,6 +3431,33 @@ class SyncTests(unittest.TestCase):
         self.cfg.write_text("trusted_roots = []\n")
         sync.run_once()
         self.assertEqual(launcher.read_text(), older)
+
+    def test_the_tick_does_not_add_a_tool_name_the_record_did_not_have(self):
+        """The security critic, 2026-11-25, finding 1: a new name beside a recorded `tools` map (axos, meum) is new code
+        and waits for a terminal apply, as `changes_what_runs` says; a record with no `tools` key at all is as before."""
+        from vigil import apply as applymod, sync
+
+        self._older_launcher()
+        old = state.read_spec("demo", "tick")
+        sh = shutil.which("sh", path=launchd.job_path())
+
+        def change(tools):
+            return applymod.Change("settings", "demo", "tick", old["label"], "", spec=dict(old, tools=tools))
+
+        with_map = dict(old, tools={"vinea": sh})
+        self.assertIsNone(applymod.upgrade_only(with_map, applymod.Change(
+            "settings", "demo", "tick", old["label"], "", spec=dict(old, tools={"vinea": sh, "axos": sh}))))
+        self.assertTrue(applymod.changes_what_runs(with_map, dict(old, tools={"vinea": sh, "axos": sh})))
+        entry: dict = {}
+        state.write_spec(with_map)
+        plan, upgraded = sync._upgrades(applymod.Plan([change({"vinea": sh, "axos": sh})]), entry)
+        self.assertEqual((upgraded, entry["_upgraded"]), (set(), []))
+        # an empty map is a map; the old record with no key at all keeps today's behaviour
+        self.assertIsNone(applymod.upgrade_only(dict(old, tools={}), change({"axos": sh})))
+        no_key = {k: v for k, v in old.items() if k != "tools"}
+        self.assertFalse(applymod.changes_what_runs(no_key, dict(old, tools={"axos": sh})))
+        self.assertEqual(applymod.upgrade_only(no_key, change({"axos": sh}))[:2],
+                         [("tool", "axos", sh), ("spec", "", None)])
 
     def test_a_changed_program_is_no_upgrade(self):
         """Condition 2: a recorded program whose file changed is drift, never reported as an upgrade."""
@@ -6037,6 +6125,24 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(statusmod.job_status(spec, {"vigil.demo.j": 1}, state.now())["consecutive_failures"], 0)
         state.update_heartbeat("demo", "j", current_start=state.iso(state.now() - dt.timedelta(seconds=5)))
         self.assertEqual(statusmod.job_status(spec, {"vigil.demo.j": 1}, state.now())["consecutive_failures"], 3)
+
+    def test_stop_stops_a_run_started_as_the_board_starts_it(self):
+        """The security critic, 2026-11-25, findings 2 and 5: the job's own launcher with VIGIL_TRIGGER=board in the
+        environment is a run `vigil stop` recognises, and the trigger reaches the run."""
+        state.write_spec(self.spec(["/bin/sleep", "30"]))
+        with mock.patch.object(launchd, "FROM_CHECKOUT", True):
+            launcher = launchd.write_launcher(state.read_spec("demo", "j"))
+        proc = subprocess.Popen([str(launcher)], env=dict(os.environ, VIGIL_TRIGGER="board"), start_new_session=True)
+        for _ in range(50):
+            if state.read_heartbeat("demo", "j").get("state") == "running":
+                break
+            time.sleep(0.1)
+        self.assertEqual(state.read_heartbeat("demo", "j")["current_trigger"], "board")
+        import threading
+        threading.Thread(target=proc.wait, daemon=True).start()
+        self.assertEqual(runner.stop_job(state.read_spec("demo", "j")), "stopped")
+        time.sleep(0.2)
+        self.assertIsNotNone(proc.poll())
 
     def test_stop_takes_a_keepalive_job_out_of_launchd(self):
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))

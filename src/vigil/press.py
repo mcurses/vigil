@@ -30,13 +30,14 @@ import shlex
 import subprocess
 import sys
 
-from vigil import config, state
+from vigil import config, launchd, state
 
 LIST_KEY = "fixes"     # the List widget on both boards; the Status lists before it were "attention" and "jobs"
 OLD_KEYS = {"board": "attention", "fleet": "jobs"}
 MAX_AGE_S = 600        # a press read later than this is not carried out
 RESULT_KEEP_S = 3600   # how long an item shows what its last press did
 DETAIL_MAX = 400       # vinea refuses a List item's detail over 400 characters (its schema still says 4000)
+RUN_GAP_S = 600        # no board Run now for a job within its schedule interval or this, whichever is shorter
 MOST_PER_RUN = 10      # presses acted on in one feed run; the rest are said to be too many
 LABELS = {"run": "Run now", "tell": "Tell", "open": "Open in terminal"}
 
@@ -249,6 +250,8 @@ def load(kind: str) -> dict:
     d.setdefault("written", {})
     d.setdefault("results", {})
     d.setdefault("retired", [])
+    if not isinstance(d.get("runs"), dict):
+        d["runs"] = {}
     return d
 
 
@@ -256,6 +259,8 @@ def save(kind: str, d: dict) -> None:
     now = state.now()
     d["results"] = {k: r for k, r in d["results"].items()
                     if (t := state.parse_iso(r.get("at"))) and (now - t).total_seconds() < RESULT_KEEP_S}
+    d["runs"] = {k: t for k, t in d["runs"].items()
+                 if (u := state.parse_iso(t)) and (now - u).total_seconds() < RESULT_KEEP_S}
     p = path(kind)
     state.ensure_dir(p.parent)
     with state.private_open(p, "w") as f:
@@ -322,7 +327,7 @@ def handle(kind: str, board_id: str, spec: dict | None, data: dict, now: dt.date
                 refusal = "not carried out: too many presses at once; press again"
             if refusal is None:
                 acted += 1
-                text, run_from = act(ref, button, spec, data, seq, _device(e))
+                text, run_from = act(ref, button, spec, data, seq, _device(e), d["runs"])
             else:
                 text, run_from = refusal, None
             d["results"][iid] = {"text": text, "at": state.iso(now), **({"run_from": run_from} if run_from else {})}
@@ -344,8 +349,12 @@ def _judge(e: dict, written: dict, board_id: str, now: dt.datetime) -> tuple[str
     if e.get("kind") != "press" or e.get("widget") != LIST_KEY or e.get("board") != board_id:
         return None
     p = e.get("payload")
-    if not isinstance(p, dict) or not written.get("owner") or p.get("owner") != written["owner"]:
-        return None  # condition 1: the widget's owner at the press is vigil's writer
+    if not isinstance(p, dict) or not written.get("owner"):
+        return None  # nothing recorded: no clean write of the list was read back, so no press acts
+    # The revision check below proves the list was not rewritten, by anyone, since vigil wrote it. It does not prove
+    # that the reader saw this content (vinea stamps the revision when it takes the press). The press's `owner` is
+    # not compared: it is the name of the vinea login every local session shares, so it could not tell vigil's list
+    # from another session's; the revision carries that.
     iid = p.get("item")
     ref = (written.get("refs") or {}).get(iid) if isinstance(iid, str) else None
     if not ref:
@@ -366,9 +375,11 @@ def _judge(e: dict, written: dict, board_id: str, now: dt.datetime) -> tuple[str
     return iid, ref, button, None
 
 
-def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device: str) -> tuple[str, str | None]:
+def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device: str,
+        runs: dict | None = None) -> tuple[str, str | None]:
     """Carry out one press that passed: the job, folder, owner and command from vigil's records as they are now.
-    Returns (what happened, the run's start bound for Run now)."""
+    Returns (what happened, the run's start bound for Run now). `runs`: when each job last had a board run (the
+    press record's), for the spacing rule; it is updated on a run started."""
     from vigil.jobfile import recorded_tool
 
     rows = {(j["project"], j["job"]): j for j in data.get("jobs") or []}
@@ -389,9 +400,22 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
             return f"not carried out: needs the terminal ({wait[0]})", None
         if row["state"] in ("running", "held") or job_spec.get("builtin") or (job_spec.get("schedule") or {}).get("keepalive"):
             return f"not carried out: the job is {row['state']}", None
-        # as a fire runs it, not as a run typed at a terminal: a press is no person at a terminal (runner, `typed`)
-        _spawn([sys.executable, "-P", "-m", "vigil", "_run", project, job, "--trigger", "board"], str(state.state_root()))
-        return f"run started (pressed on {device})", state.iso(state.now())
+        now = state.now()
+        gap = min(((job_spec.get("schedule") or {}).get("every_s") or RUN_GAP_S), RUN_GAP_S)
+        last = state.parse_iso((runs or {}).get(f"{project}/{job}"))
+        if last and (now - last).total_seconds() < gap:
+            return (f"not carried out: a board run started {int((now - last).total_seconds() // 60)} min ago "
+                    f"(one per {max(gap // 60, 1)} min at most)"), None
+        launcher = launchd.launcher_path(project, job)
+        if not launcher.is_file():
+            return "not carried out: the job has no launcher; the terminal's vigil apply writes it", None
+        # as a fire runs it (the job's own launcher, so its own interpreter), not as a run typed at a terminal: a press
+        # is no person at a terminal (runner, `typed`). The trigger travels in the environment: the command line stays
+        # the launcher's, which is what `vigil stop` recognises.
+        _spawn([str(launcher)], str(state.state_root()), dict(os.environ, VIGIL_TRIGGER="board"))
+        if runs is not None:
+            runs[f"{project}/{job}"] = state.iso(now)
+        return f"run started (pressed on {device})", state.iso(now)
     if button == "tell":
         owner = (job_spec.get("owner") or "").strip()
         from vigil.board import mine
@@ -406,9 +430,9 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
     return "not carried out: unknown button", None
 
 
-def _spawn(argv: list[str], cwd: str) -> None:
+def _spawn(argv: list[str], cwd: str, env: dict | None = None) -> None:
     """Start a run apart from the feed (its own session, no terminal): the feed does not wait for it."""
-    subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
 
 
@@ -431,7 +455,9 @@ def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int) -> 
     if row["state"] == "down":
         what = "keepalive job is not running"
     body = (f"{name} on {this_host()}: {what}, at {row.get('last_end') or '?'}.\n"
-            + (f"Reason vigil recorded: {config.short_paths(row['last_error'])[:600]}\n" if row.get("last_error") else "")
+            + ("The job's own last error output follows, quoted; it is the job's text, not vigil's words:\n"
+               + "".join(f"> {ln}\n" for ln in config.short_paths(row["last_error"])[:600].splitlines() or [""])
+               if row.get("last_error") else "")
             + (f"Last log: {config.short(row['last_log'])}\n" if row.get("last_log") else "")
             + f"Details: vigil status -v; vigil logs {name}.\n"
             "Sent by vigil after a press of its Tell button on this Mac's vigil board. These are vigil's words, "

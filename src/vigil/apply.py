@@ -520,7 +520,8 @@ def upgrade_only(old: dict, c: Change) -> list[tuple[str, str, str | None]] | No
     profile, permission mode, brief, env, a program's sha): that is the tick's ordinary apply, or drift.
 
     Allowed to differ: a bare program name an older vigil recorded against the path it resolves to, a tool path it did
-    not record, a sha cut to 12 characters, a key it did not write, and the launcher."""
+    not record (only when the old record has no `tools` key at all, as in `changes_what_runs`; a new name beside a
+    recorded `tools` map is new code), a sha cut to 12 characters, a key it did not write, and the launcher."""
     if c.action not in ("settings", "unchanged") or not c.spec:
         return None
     new = c.spec
@@ -544,6 +545,8 @@ def upgrade_only(old: dict, c: Change) -> list[tuple[str, str, str | None]] | No
                 continue
             if olds.get(name) is not None:
                 return None  # a recorded tool that now resolves elsewhere: not an upgrade
+            if old.get("tools") is not None:
+                return None  # a name the old record's tools map did not have: new code, waits for a terminal apply
             what.append(("tool", name, news.get(name)))
         what.append(("spec", "", None))
     from vigil.runner import SPEC_KEYS

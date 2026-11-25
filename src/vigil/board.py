@@ -647,7 +647,7 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
             continue
         out.append(key)
         if key == press.LIST_KEY:  # the revision a press must carry, and the item keys it may name
-            rev = re.search(r"\brev (\d+)\s*$", said.strip())
+            rev = re.search(r"\brev (\d+)\s*$", (said.strip().splitlines() or [""])[0])
             press.record_write(kind, board_id, int(rev.group(1)) if rev else None, rest[0].get("refs") or {}, spec)
             press.retire_old(kind, board_id, spec)
     if kind == "board":
