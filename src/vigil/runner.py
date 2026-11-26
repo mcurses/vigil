@@ -263,7 +263,7 @@ def _reap_orphan(spec: dict) -> None:
     pid, wpid = hb.get("pid"), hb.get("wrapper_pid")
     if spec["kind"] == "agent" and hb.get("session_unstopped") and hb.get("state") != "running":
         what = _stop_agent_leftovers(spec, hb)  # the last run could not stop its session: try again
-        if what and what.startswith("stopped"):
+        if what and what.startswith(("stopped", "left")):
             state.update_heartbeat(spec["project"], spec["job"], session_unstopped=False)
         return
     if hb.get("state") != "running":
@@ -679,20 +679,30 @@ def stop_job(spec: dict) -> str:
 
 def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
     """A dead agent wrapper leaves its Claude session running until something stops it: stop the session this job's
-    heartbeat recorded, under the job's profile. Returns what was done, or None when there was nothing recorded."""
+    heartbeat recorded, under the job's profile. Returns what was done, or None when there was nothing recorded.
+
+    A heartbeat's session id alone can be forged, so it is stopped only when the profile's listing shows that id alive
+    (working, or still holding a process) in this job's folder; any other id is left alone. A listing that cannot be
+    read says nothing, so nothing is stopped and the caller keeps its retry."""
     from vigil import agent
 
-    done = []
     session = hb.get("session_id")
-    if session:
-        try:
-            env = agent.profile_env(spec["agent"].get("account", "default"), _session_env())
-            status, said = agent.stop_session(session, env, spec)
-            done.append(f"stopped its session {session}" if status == 0
-                        else f"could not stop its session {session}: {said or 'exit ' + str(status)}")
-        except (agent.AgentError, OSError, subprocess.SubprocessError) as e:
-            done.append(f"could not stop its session {session}: {e}")
-    return " and ".join(done) if done else None
+    if not session:
+        return None
+    try:
+        env = agent.profile_env(spec["agent"].get("account", "default"), _session_env())
+        item, problem = agent.find_session(session, spec["cwd"], env, agent.claude_bin(spec))
+        if item is None and problem:
+            return f"could not check its session {session}: {problem}"
+        here = item is not None and isinstance(item.get("cwd"), str) and \
+            os.path.realpath(item["cwd"]) == os.path.realpath(spec["cwd"])
+        if not here or not (item.get("state") == "working" or "pid" in item):
+            return f"left its session {session} alone: the listing shows no such session working in this job's folder"
+        status, said = agent.stop_session(session, env, spec)
+        return (f"stopped its session {session}" if status == 0
+                else f"could not stop its session {session}: {said or 'exit ' + str(status)}")
+    except (agent.AgentError, OSError, subprocess.SubprocessError) as e:
+        return f"could not stop its session {session}: {e}"
 
 
 def _stop_wrapper(spec: dict) -> str:

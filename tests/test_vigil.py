@@ -4675,10 +4675,13 @@ class AgentRunTests(unittest.TestCase):
     def test_a_dead_wrapper_leaves_no_session_behind(self):
         # the heartbeat of a run whose wrapper died: a pid that is not the wrapper any more, and a session
         state.write_spec(self.spec())
+        (self.tmp / "sessions.json").write_text(json.dumps({  # still listed, working, in the job's folder
+            sid: {"polls": 0, "stopped": False, "uuid": sid + "-0000-0000-0000-000000000000", "cwd": str(self.repo)}
+            for sid in ("dead0000", "dead0001")}))
         state.update_heartbeat("demo", "daily", state="running", wrapper_pid=os.getpid(),
                                wrapper_start="Mon Jan  1 00:00:00 2001", session_id="dead0000")
         self.assertEqual(runner.stop_job(self.spec()), "wrapper gone; stopped its session dead0000")
-        self.assertEqual([c["argv"] for c in self.calls()], [["stop", "dead0000"]])
+        self.assertEqual([c["argv"][:1] for c in self.calls()], [["agents"], ["stop"]])
         hb = state.read_heartbeat("demo", "daily")
         self.assertEqual(hb["state"], "failed")
         self.assertIn("wrapper had died; stopped its session dead0000", hb["last_error"])
@@ -4687,8 +4690,8 @@ class AgentRunTests(unittest.TestCase):
                                wrapper_start="Mon Jan  1 00:00:00 2001", session_id="dead0001")
         self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
         argvs = [c["argv"] for c in self.calls()]
-        self.assertEqual(argvs[1], ["stop", "dead0001"])
-        self.assertEqual(argvs[2][0], "--bg")
+        self.assertEqual(argvs[3], ["stop", "dead0001"])
+        self.assertEqual(argvs[4][0], "--bg")
         self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
 
     def test_a_withdrawn_bypass_consent_stops_the_run(self):
@@ -5747,10 +5750,32 @@ class AgentRunTests(unittest.TestCase):
         (self.tmp / "stopfail").unlink()
         before = len(self.calls())
         self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
-        self.assertEqual(self.calls()[before]["argv"], ["stop", "abcd0000"])  # the retry comes before the new session
+        argvs = [c["argv"] for c in self.calls()[before:]]
+        self.assertEqual(argvs[0][:1], ["agents"])  # the retry checks the listing first,
+        bg = next(i for i, a in enumerate(argvs) if "--bg" in a)
+        self.assertLess(argvs.index(["stop", "abcd0000"]), bg)  # and comes before the new session
         hb = state.read_heartbeat("demo", "daily")
         self.assertFalse(hb["session_unstopped"])
         self.assertIn("session abcd0001 stopped", Path(hb["last_log"]).read_text())
+
+    def test_a_forged_session_id_is_cleared_not_stopped(self):
+        """The security critic, 2026-11-26, finding 2: the retry stops a recorded session only when the listing shows
+        it working in this job's folder."""
+        from vigil import agent
+        state.write_spec(self.spec())
+        sessions = self.tmp / "sessions.json"
+        elsewhere = {"polls": 0, "stopped": False, "uuid": "feed0000-0000-0000-0000-000000000000", "cwd": "/elsewhere"}
+        sessions.write_text(json.dumps({"feed0000": elsewhere}))
+        state.update_heartbeat("demo", "daily", state="failed", session_unstopped=True, session_id="feed0000")
+        runner._reap_orphan(self.spec())
+        self.assertNotIn(["stop", "feed0000"], [c["argv"] for c in self.calls()])  # another folder's session: not stopped
+        self.assertFalse(state.read_heartbeat("demo", "daily")["session_unstopped"])
+        # the same id listed working in this job's folder is stopped
+        sessions.write_text(json.dumps({"feed0000": dict(elsewhere, cwd=self.spec()["cwd"])}))
+        state.update_heartbeat("demo", "daily", state="failed", session_unstopped=True, session_id="feed0000")
+        runner._reap_orphan(self.spec())
+        self.assertIn(["stop", "feed0000"], [c["argv"] for c in self.calls()])
+        self.assertFalse(state.read_heartbeat("demo", "daily")["session_unstopped"])
 
     def test_usage_unknown_runs_and_says_so(self):
         os.environ["VIGIL_USAGE_COMMAND"] = ""
