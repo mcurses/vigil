@@ -258,8 +258,7 @@ def load(kind: str) -> dict:
     d.setdefault("written", {})
     d.setdefault("results", {})
     d.setdefault("retired", [])
-    if not isinstance(d.get("runs"), dict):
-        d["runs"] = {}
+    d.pop("runs", None)  # kept here before the spacing moved into the job's heartbeat; an old file's map is ignored
     return d
 
 
@@ -267,8 +266,6 @@ def save(kind: str, d: dict) -> None:
     now = state.now()
     d["results"] = {k: r for k, r in d["results"].items()
                     if (t := state.parse_iso(r.get("at"))) and (now - t).total_seconds() < RESULT_KEEP_S}
-    d["runs"] = {k: t for k, t in d["runs"].items()
-                 if (u := state.parse_iso(t)) and (now - u).total_seconds() < RESULT_KEEP_S}
     p = path(kind)
     state.ensure_dir(p.parent)
     with state.private_open(p, "w") as f:
@@ -361,7 +358,7 @@ def handle(kind: str, board_id: str, spec: dict | None, data: dict, now: dt.date
                 refusal = "not carried out: too many presses at once; press again"
             if refusal is None:
                 acted += 1
-                text, run_from = act(ref, button, spec, data, seq, _device(e), d["runs"])
+                text, run_from = act(ref, button, spec, data, seq, _device(e))
             else:
                 text, run_from = refusal, None
             d["results"][iid] = {"text": text, "at": state.iso(now), **({"run_from": run_from} if run_from else {})}
@@ -409,11 +406,10 @@ def _judge(e: dict, written: dict, board_id: str, now: dt.datetime) -> tuple[str
     return iid, ref, button, None
 
 
-def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device: str,
-        runs: dict | None = None) -> tuple[str, str | None]:
+def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device: str) -> tuple[str, str | None]:
     """Carry out one press that passed: the job, folder, owner and command from vigil's records as they are now.
-    Returns (what happened, the run's start bound for Run now). `runs`: when each job last had a board run (the
-    press record's), for the spacing rule; it is updated on a run started."""
+    Returns (what happened, the run's start bound for Run now). The spacing rule reads the job's own heartbeat
+    (`last_board_run`), so a press on either board counts."""
     from vigil.jobfile import recorded_tool
 
     rows = {(j["project"], j["job"]): j for j in data.get("jobs") or []}
@@ -436,7 +432,7 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
             return f"not carried out: the job is {row['state']}", None
         now = state.now()
         gap = min(((job_spec.get("schedule") or {}).get("every_s") or RUN_GAP_S), RUN_GAP_S)
-        last = state.parse_iso((runs or {}).get(f"{project}/{job}"))
+        last = state.parse_iso(state.read_heartbeat(project, job).get("last_board_run"))
         if last and (now - last).total_seconds() < gap:
             return (f"not carried out: a board run started {int((now - last).total_seconds() // 60)} min ago "
                     f"(one per {max(gap // 60, 1)} min at most)"), None
@@ -446,9 +442,8 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
         # as a fire runs it (the job's own launcher, so its own interpreter), not as a run typed at a terminal: a press
         # is no person at a terminal (runner, `typed`). The trigger travels in the environment: the command line stays
         # the launcher's, which is what `vigil stop` recognises. The environment is a fire's, not the feed's.
+        state.update_heartbeat(project, job, last_board_run=state.iso(now))  # before the launch: the run may write too
         _spawn([str(launcher)], str(state.state_root()), launchd.fire_env("board"))
-        if runs is not None:
-            runs[f"{project}/{job}"] = state.iso(now)
         return f"run started (pressed on {device})", state.iso(now)
     if button == "tell":
         owner = (job_spec.get("owner") or "").strip()

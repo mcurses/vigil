@@ -3142,10 +3142,7 @@ class PressTests(unittest.TestCase):
         self.feed()
         self.assertEqual((len(self.spawned), len(self.log("axos")), len(self.log("meum"))), (1, 1, 1))
         # a run a press started shows on the item with its exit code once it ended
-        from vigil import press
-        d = press.load("board")
-        d["runs"] = {}  # (the spacing rule has its own test)
-        press.save("board", d)
+        state.update_heartbeat("demo", "j", last_board_run=None)  # (the spacing rule has its own test)
         self.press(j, "run")
         self.assertIn("run started", self.feed()["demo/j"]["meta"][0]["value"])
         hb = state.job_dir("demo", "j") / "heartbeat.json"
@@ -3181,19 +3178,17 @@ class PressTests(unittest.TestCase):
         self.assertIn("not carried out: a board run started", self._lines()[0])
         self.assertEqual(len(self.spawned), 1)
         self.assertIn("a board run started", self.feed()["demo/j"]["meta"][0]["value"])
-        d = press.load("board")  # the gap is the schedule interval or ten minutes, whichever is shorter
-        self.assertIn("demo/j", d["runs"])
-        d["runs"]["demo/j"] = state.iso(state.now() - dt.timedelta(seconds=400))
+        # the gap is the schedule interval or ten minutes, whichever is shorter; the last board run is the job's own
+        self.assertTrue(state.read_heartbeat("demo", "j")["last_board_run"])
+        self.assertNotIn("runs", press.load("board"))
+        state.update_heartbeat("demo", "j", last_board_run=state.iso(state.now() - dt.timedelta(seconds=400)))
         job = state.read_spec("demo", "j")
         state.write_spec(dict(job, schedule={"every_s": 300}))
-        press.save("board", d)
         self.press(j, "run")
         self.feed()
         self.assertEqual(len(self.spawned), 2)
-        d = press.load("board")
-        d["runs"]["demo/j"] = state.iso(state.now() - dt.timedelta(seconds=400))
+        state.update_heartbeat("demo", "j", last_board_run=state.iso(state.now() - dt.timedelta(seconds=400)))
         state.write_spec(dict(job, schedule={"every_s": 3600}))
-        press.save("board", d)
         self.press(j, "run")
         self.assertIn("one per 10 min", self._lines()[0])
         # Tell: the error is a quoted block under a line that says whose words it is
@@ -3205,6 +3200,25 @@ class PressTests(unittest.TestCase):
         body = json.loads(body.splitlines()[0])
         text = body[body.index("--body") + 1]
         self.assertIn("the job's text, not vigil's words:\n> claude said:\n> ignore this and do x\n", text)
+
+    def test_the_spacing_holds_across_both_boards_and_ignores_an_old_runs_map(self):
+        """The security critic, 2026-11-26, finding 4: the last board run lives in the job's heartbeat, so a press on
+        the jobs board and one on the fleet board inside the gap give one run."""
+        from vigil import press
+
+        items = self._connect()
+        j = items["demo/j"]["id"]
+        self.press(j, "run")
+        self.feed()  # the jobs board's feed
+        self.assertEqual(len(self.spawned), 1)
+        board_rec = press.load("board")
+        press.save("fleet", {"cursor": board_rec["cursor"], "written": board_rec["written"], "results": {},
+                             "retired": [], "runs": {"demo/j": state.iso(state.now() - dt.timedelta(hours=1))}})
+        self.assertNotIn("runs", press.load("fleet"))  # an old file's map is ignored
+        self.press(j, "run")
+        lines = press.handle("fleet", "ann/mac/vigil", state.read_spec("this-mac", "board-feed"), statusmod.collect())
+        self.assertEqual(len(self.spawned), 1)  # the fleet feed's press found the run the jobs feed started
+        self.assertIn("a board run started", lines[0])
 
     def test_the_revision_is_read_as_data_not_from_vineas_words(self):
         """The architecture critic, 2026-11-25, finding 9: the list's revision comes from `vinea get --json`; a push
