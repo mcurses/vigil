@@ -275,19 +275,33 @@ def save(kind: str, d: dict) -> None:
         f.write(json.dumps(d) + "\n")
 
 
-def _shape(props) -> list | None:
-    """The list's items as a press sees them: each item's id and the ids of its buttons."""
-    items = props.get("items") if isinstance(props, dict) else None
-    if not isinstance(items, list):
-        return None
-    return [(i.get("id"), [a.get("id") for a in i.get("actions") or [] if isinstance(a, dict)])
-            for i in items if isinstance(i, dict)]
+_ITEM_FIELDS = ("id", "title", "detail", "steps", "meta")
+_ACTION_FIELDS = ("id", "label", "confirm", "guests")
+
+
+def _same_list(read, pushed) -> bool:
+    """True when the list vinea holds says, in every field vigil writes, what vigil pushed: each item's id, title,
+    detail, steps and meta, and each button's id, label, confirm and guests. Both sides pass one JSON round trip;
+    fields vinea adds on read are not compared."""
+    def mine(props):
+        items = json.loads(json.dumps(props)).get("items") if isinstance(props, dict) else None
+        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
+            return None
+        return [({k: i.get(k) for k in _ITEM_FIELDS},
+                 [{k: a.get(k) for k in _ACTION_FIELDS} for a in i.get("actions") or [] if isinstance(a, dict)])
+                for i in items]
+
+    try:
+        got = mine(read)
+        return got is not None and got == mine(pushed)
+    except (TypeError, ValueError):
+        return False
 
 
 def record_write(kind: str, board_id: str, pushed: dict, refs: dict, spec: dict | None) -> None:
     """After the list's push: the revision and the writer as vinea records them, read back as data (`vinea get
-    --json`). Recorded only when the list vinea holds has the items vigil just pushed (ids and button sets); if it
-    differs, it was written again since, by anyone, so nothing is recorded and no press acts until the next clean
+    --json`). Recorded only when the list vinea holds says what vigil just pushed, in every field vigil writes
+    (`_same_list`); if it differs, it was written again since, by anyone, so nothing is recorded and no press acts until the next clean
     write. The refs are the item keys of that write."""
     from vigil.board import _vinea
 
@@ -296,7 +310,7 @@ def record_write(kind: str, board_id: str, pushed: dict, refs: dict, spec: dict 
         b = json.loads(_vinea(["get", board_id, "--json"], spec=spec))
         w = next((w for w in b.get("widgets") or [] if isinstance(w, dict) and w.get("key") == LIST_KEY), None)
         if w and isinstance(w.get("rev"), int) and isinstance(w.get("owner"), str) and w["owner"]:
-            if _shape(w.get("props")) is not None and _shape(w.get("props")) == _shape(pushed):
+            if _same_list(w.get("props"), pushed):
                 rev, owner = w["rev"], w["owner"]
             else:
                 print("vigil: the list changed between the push and the read-back; no press will act on it", file=sys.stderr)

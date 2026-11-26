@@ -3242,6 +3242,38 @@ class PressTests(unittest.TestCase):
         self.feed()
         self.assertEqual(press.load("board")["written"]["rev"], 99)
 
+    def test_a_list_with_the_same_ids_but_other_words_records_no_revision(self):
+        """The security critic, 2026-11-26, finding 1: the read-back must say what vigil pushed in every field vigil
+        writes, not only the ids."""
+        from vigil import press
+
+        items = self._connect()
+        j = items["demo/j"]["id"]
+        pushed = json.loads(json.dumps(json.loads((self.tmp / "props.json").read_text())["fixes"]))
+        self.assertEqual(press.load("board")["written"]["rev"], 1)
+        for change in ("title", "label", "confirm", "detail"):
+            other = json.loads(json.dumps(pushed))
+            item = next(i for i in other["items"] if i["id"] == j)
+            if change == "label":
+                item["actions"][0]["label"] = "Dismiss"
+            elif change == "confirm":
+                item["actions"][0]["confirm"] = "nothing"
+            else:
+                item[change] = "Board notice"
+            (self.tmp / "get_rev.txt").write_text("99\n")
+            (self.tmp / "get_props.txt").write_text(json.dumps(other))
+            self.feed()
+            self.assertEqual(press.load("board")["written"], {}, change)
+            self.press(j, "run", rev=99)
+            self.feed()
+            self.assertEqual(self.spawned, [], change)
+        # a field vinea adds on read does not matter
+        extra = json.loads(json.dumps(pushed))
+        extra["items"][0]["added_by_vinea"] = 1
+        (self.tmp / "get_props.txt").write_text(json.dumps(extra))
+        self.feed()
+        self.assertEqual(press.load("board")["written"]["rev"], 99)
+
     def _lines(self):
         import contextlib
         import io
