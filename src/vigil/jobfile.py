@@ -31,6 +31,8 @@ _KNOWN_FIELDS = {
 _AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage", "linger")
 # retired fields: no job used them, and they carried most of the security risk; a file that names one is refused with the reason, so
 # it can be brought back with a use
+# Kept on purpose: an old job file gets a refusal that says what to write instead, rather than a bare "unknown field" and a
+# search; the rows cost less than that search. Not dead code.
 _RETIRED_FIELDS = {
     "account": ("0.6.0", "say profile; it is the same field"),
     "env": ("0.6.0", "a value there was a commit in the repo; a script reads its settings itself, and a session learns "
