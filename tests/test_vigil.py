@@ -3034,7 +3034,9 @@ class PressTests(unittest.TestCase):
             lp.write_text("#!/bin/sh\n")
         self.spawned = []
         self._old_spawn = press._spawn
-        press._spawn = lambda argv, cwd, env=None: self.spawned.append((argv, (env or {}).get("VIGIL_TRIGGER")))
+        self.spawn_env = []
+        press._spawn = lambda argv, cwd, env=None: (self.spawned.append((argv, (env or {}).get("VIGIL_TRIGGER"))),
+                                                    self.spawn_env.append(env))
         self.addCleanup(setattr, press, "_spawn", self._old_spawn)
         board.feed("ann/mac/vigil")
         return {i["title"]: i for i in self.items()}
@@ -3151,6 +3153,20 @@ class PressTests(unittest.TestCase):
         h.update(last_start=state.iso(state.now() + dt.timedelta(seconds=1)), last_result="failed", last_exit=3)
         hb.write_text(json.dumps(h))
         self.assertRegex(self.feed()["demo/j"]["meta"][0]["value"], r"ran \d\d:\d\d: failed \(exit 3\)$")
+
+    def test_a_board_run_gets_the_environment_of_a_fire_not_the_feeds(self):
+        """The security critic, 2026-11-26, finding 3."""
+        items = self._connect()
+        os.environ["SOME_API_TOKEN"] = "secret"
+        self.addCleanup(os.environ.pop, "SOME_API_TOKEN", None)
+        self.press(items["demo/j"]["id"], "run")
+        self.feed()
+        (env,) = self.spawn_env
+        self.assertNotIn("SOME_API_TOKEN", env)
+        self.assertEqual(env, {"PATH": launchd.job_path(), "VIGIL_STATE_DIR": str(state.state_root()),
+                               "HOME": os.path.expanduser("~"), "VIGIL_TRIGGER": "board"})
+        plist = plistlib.loads(launchd.render(state.read_spec("demo", "j")))
+        self.assertEqual(plist["EnvironmentVariables"], {k: env[k] for k in ("PATH", "VIGIL_STATE_DIR")})
 
     def test_a_board_run_is_spaced_per_job_and_tell_quotes_the_jobs_error(self):
         """The security critic, 2026-11-25, findings 3 and 6."""

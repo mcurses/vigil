@@ -445,8 +445,8 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
             return "not carried out: the job has no launcher; the terminal's vigil apply writes it", None
         # as a fire runs it (the job's own launcher, so its own interpreter), not as a run typed at a terminal: a press
         # is no person at a terminal (runner, `typed`). The trigger travels in the environment: the command line stays
-        # the launcher's, which is what `vigil stop` recognises.
-        _spawn([str(launcher)], str(state.state_root()), dict(os.environ, VIGIL_TRIGGER="board"))
+        # the launcher's, which is what `vigil stop` recognises. The environment is a fire's, not the feed's.
+        _spawn([str(launcher)], str(state.state_root()), launchd.fire_env("board"))
         if runs is not None:
             runs[f"{project}/{job}"] = state.iso(now)
         return f"run started (pressed on {device})", state.iso(now)

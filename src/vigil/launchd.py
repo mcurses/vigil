@@ -114,6 +114,16 @@ def job_path() -> str:
     return f"{os.path.expanduser('~')}/.local/bin:{DEFAULT_PATH}"
 
 
+def fire_env(trigger: str | None = None) -> dict:
+    """The environment a launchd fire gives a job's launcher: PATH and the state folder. The plist writes it, and a run
+    vigil starts itself (a board's Run now) gets the same, not the environment of whoever ran the feed. Given a
+    trigger, it also carries what launchd would supply to a process it started: HOME, and VIGIL_TRIGGER."""
+    env = {"PATH": job_path(), "VIGIL_STATE_DIR": str(state.state_root())}
+    if trigger:
+        env.update(HOME=os.path.expanduser("~"), VIGIL_TRIGGER=trigger)
+    return env
+
+
 def wrapper_argv(project: str, job: str) -> list[str]:
     return [str(launcher_path(project, job))]
 
@@ -126,10 +136,7 @@ def render(spec: dict) -> bytes:
         "Label": spec["label"],
         "ProgramArguments": wrapper_argv(spec["project"], spec["job"]),
         "WorkingDirectory": spec["cwd"],
-        "EnvironmentVariables": {
-            "PATH": job_path(),
-            "VIGIL_STATE_DIR": str(state.state_root()),
-        },
+        "EnvironmentVariables": fire_env(),
         "StandardOutPath": str(jdir / "launchd.log"),
         "StandardErrorPath": str(jdir / "launchd.log"),
         "ProcessType": "Background",
