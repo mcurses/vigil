@@ -364,8 +364,9 @@ def _session_env() -> dict:
 
     PYTHONDONTWRITEBYTECODE: a Python helper a skill runs writes no __pycache__ into the skill's folder, which would
     otherwise drift from what apply recorded after the first run (it reaches a profile's daemon this call starts)."""
-    keep = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "TERM")
-    env = {k: v for k, v in os.environ.items() if k in keep}
+    from vigil import launchd
+
+    env = {k: v for k, v in os.environ.items() if k in launchd.ENV_KEEP}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 

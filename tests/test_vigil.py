@@ -3156,14 +3156,29 @@ class PressTests(unittest.TestCase):
         items = self._connect()
         os.environ["SOME_API_TOKEN"] = "secret"
         self.addCleanup(os.environ.pop, "SOME_API_TOKEN", None)
+        for k, v in (("USER", "ann"), ("LOGNAME", "ann"), ("SHELL", "/bin/zsh"), ("TMPDIR", "/var/folders/x/T/")):
+            self.addCleanup(lambda k=k, old=os.environ.get(k): os.environ.pop(k, None) if old is None
+                            else os.environ.__setitem__(k, old))
+            os.environ[k] = v
+        before = launchd.render(state.read_spec("demo", "j"))
         self.press(items["demo/j"]["id"], "run")
         self.feed()
         (env,) = self.spawn_env
         self.assertNotIn("SOME_API_TOKEN", env)
-        self.assertEqual(env, {"PATH": launchd.job_path(), "VIGIL_STATE_DIR": str(state.state_root()),
-                               "HOME": os.path.expanduser("~"), "VIGIL_TRIGGER": "board"})
-        plist = plistlib.loads(launchd.render(state.read_spec("demo", "j")))
-        self.assertEqual(plist["EnvironmentVariables"], {k: env[k] for k in ("PATH", "VIGIL_STATE_DIR")})
+        # the security critic, 2026-11-27, finding 4: what launchd supplies to a user agent is there too, from the
+        # one list of names a session keeps
+        for k in ("USER", "LOGNAME", "SHELL", "TMPDIR", "HOME"):
+            self.assertEqual(env[k], os.environ[k], k)
+        self.assertEqual(env["PATH"], launchd.job_path())
+        self.assertEqual(env["VIGIL_STATE_DIR"], str(state.state_root()))
+        self.assertEqual(env["VIGIL_TRIGGER"], "board")
+        self.assertEqual(set(env) - set(launchd.ENV_KEEP), {"VIGIL_STATE_DIR", "VIGIL_TRIGGER"})
+        # the installed plists are unchanged: the same bytes, with only PATH and the state folder
+        after = launchd.render(state.read_spec("demo", "j"))
+        self.assertEqual(after, before)
+        self.assertEqual(plistlib.loads(after)["EnvironmentVariables"],
+                         {"PATH": launchd.job_path(), "VIGIL_STATE_DIR": str(state.state_root())})
+        self.assertEqual(after, plistlib.dumps(dict(plistlib.loads(after)), sort_keys=True))
 
     def test_a_board_run_is_spaced_per_job_and_tell_quotes_the_jobs_error(self):
         """The security critic, 2026-11-25, findings 3 and 6."""

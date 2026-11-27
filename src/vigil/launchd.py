@@ -114,13 +114,20 @@ def job_path() -> str:
     return f"{os.path.expanduser('~')}/.local/bin:{DEFAULT_PATH}"
 
 
+# The names a process of the job's user keeps from the environment it was started in: a session's allowlist
+# (runner._session_env) and, for a run vigil starts itself, what launchd would have supplied.
+ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "TERM")
+
+
 def fire_env(trigger: str | None = None) -> dict:
     """The environment a launchd fire gives a job's launcher: PATH and the state folder. The plist writes it, and a run
     vigil starts itself (a board's Run now) gets the same, not the environment of whoever ran the feed. Given a
-    trigger, it also carries what launchd would supply to a process it started: HOME, and VIGIL_TRIGGER."""
+    trigger, it also carries what launchd would supply to a process it started: the names of ENV_KEEP the feed has
+    (HOME, USER, LOGNAME, SHELL, TMPDIR ...), and VIGIL_TRIGGER. Nothing else of the feed's goes in."""
     env = {"PATH": job_path(), "VIGIL_STATE_DIR": str(state.state_root())}
     if trigger:
-        env.update(HOME=os.path.expanduser("~"), VIGIL_TRIGGER=trigger)
+        env.update({k: v for k, v in os.environ.items() if k in ENV_KEEP and k != "PATH"})
+        env["VIGIL_TRIGGER"] = trigger
     return env
 
 
