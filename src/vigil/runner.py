@@ -682,8 +682,10 @@ def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
     heartbeat recorded, under the job's profile. Returns what was done, or None when there was nothing recorded.
 
     A heartbeat's session id alone can be forged, so it is stopped only when the profile's listing shows that id alive
-    (working, or still holding a process) in this job's folder; any other id is left alone. A listing that cannot be
-    read says nothing, so nothing is stopped and the caller keeps its retry."""
+    (working, or still holding a process) as this job's own: kind background and the name vigil gave it at start
+    ("vigil <project>/<job>"). Its folder does not count: a session that moved into a worktree is still this job's,
+    and a person's interactive session in the job's folder never is. Any other id is left alone. A listing that cannot
+    be read says nothing, so nothing is stopped and the caller keeps its retry."""
     from vigil import agent
 
     session = hb.get("session_id")
@@ -691,13 +693,16 @@ def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
         return None
     try:
         env = agent.profile_env(spec["agent"].get("account", "default"), _session_env())
-        item, problem = agent.find_session(session, spec["cwd"], env, agent.claude_bin(spec))
+        items, problem = agent.list_sessions(env, None, agent.claude_bin(spec))  # not one folder: it may have moved
+        if items is None:
+            return f"could not check its session {session}: {problem}"
+        item = next((i for i in items if isinstance(i, dict) and i.get("id") == session), None)
         if item is None and problem:
             return f"could not check its session {session}: {problem}"
-        here = item is not None and isinstance(item.get("cwd"), str) and \
-            os.path.realpath(item["cwd"]) == os.path.realpath(spec["cwd"])
-        if not here or not (item.get("state") == "working" or "pid" in item):
-            return f"left its session {session} alone: the listing shows no such session working in this job's folder"
+        mine = item is not None and item.get("kind") == "background" and \
+            item.get("name") == f"vigil {spec['project']}/{spec['job']}"
+        if not mine or not (item.get("state") == "working" or "pid" in item):
+            return f"left its session {session} alone: the listing shows no such session of this job working"
         status, said = agent.stop_session(session, env, spec)
         return (f"stopped its session {session}" if status == 0
                 else f"could not stop its session {session}: {said or 'exit ' + str(status)}")

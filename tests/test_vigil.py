@@ -4151,7 +4151,8 @@ if "--bg" in args:
         sys.exit(1)
     sid = "abcd%04d" % len(sessions)
     uuid = sid + "-0000-0000-0000-000000000000"
-    sessions[sid] = {{"polls": 0, "stopped": False, "uuid": uuid, "cwd": os.getcwd()}}
+    sessions[sid] = {{"polls": 0, "stopped": False, "uuid": uuid, "cwd": os.getcwd(),
+                     "name": args[args.index("-n") + 1] if "-n" in args else None}}
     save()
     cfg = pathlib.Path(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.environ["CLAUDE_PROFILE_HOME"], ".claude"))
     import re
@@ -4250,6 +4251,11 @@ elif args[:1] == ["agents"]:
         if not s["stopped"]:
             item["pid"] = 4242
         out.append(item)
+    for it in out if mode != "phase" else []:
+        if sessions.get(it["id"], {{}}).get("name"):
+            it["name"] = sessions[it["id"]]["name"]
+        if sessions.get(it["id"], {{}}).get("kind"):
+            it["kind"] = sessions[it["id"]]["kind"]
     save()
     if mode == "broken":  # no usable listing: the daemon is away
         print("Error: daemon unreachable")
@@ -4731,7 +4737,8 @@ class AgentRunTests(unittest.TestCase):
         # the heartbeat of a run whose wrapper died: a pid that is not the wrapper any more, and a session
         state.write_spec(self.spec())
         (self.tmp / "sessions.json").write_text(json.dumps({  # still listed, working, in the job's folder
-            sid: {"polls": 0, "stopped": False, "uuid": sid + "-0000-0000-0000-000000000000", "cwd": str(self.repo)}
+            sid: {"polls": 0, "stopped": False, "uuid": sid + "-0000-0000-0000-000000000000", "cwd": str(self.repo),
+                  "name": "vigil demo/daily"}
             for sid in ("dead0000", "dead0001")}))
         state.update_heartbeat("demo", "daily", state="running", wrapper_pid=os.getpid(),
                                wrapper_start="Mon Jan  1 00:00:00 2001", session_id="dead0000")
@@ -5814,23 +5821,28 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("session abcd0001 stopped", Path(hb["last_log"]).read_text())
 
     def test_a_forged_session_id_is_cleared_not_stopped(self):
-        """The security critic, 2026-11-26, finding 2: the retry stops a recorded session only when the listing shows
-        it working in this job's folder."""
-        from vigil import agent
+        """The security critic, 2026-11-26, finding 2, and 2026-11-27, findings 2 and 3: the retry stops a recorded
+        session only when the listing shows it as this job's own (background, named "vigil demo/daily"), working;
+        its folder does not decide: a worktree is still this job's, a person's session in the job's folder is not."""
         state.write_spec(self.spec())
         sessions = self.tmp / "sessions.json"
-        elsewhere = {"polls": 0, "stopped": False, "uuid": "feed0000-0000-0000-0000-000000000000", "cwd": "/elsewhere"}
-        sessions.write_text(json.dumps({"feed0000": elsewhere}))
-        state.update_heartbeat("demo", "daily", state="failed", session_unstopped=True, session_id="feed0000")
-        runner._reap_orphan(self.spec())
-        self.assertNotIn(["stop", "feed0000"], [c["argv"] for c in self.calls()])  # another folder's session: not stopped
-        self.assertFalse(state.read_heartbeat("demo", "daily")["session_unstopped"])
-        # the same id listed working in this job's folder is stopped
-        sessions.write_text(json.dumps({"feed0000": dict(elsewhere, cwd=self.spec()["cwd"])}))
-        state.update_heartbeat("demo", "daily", state="failed", session_unstopped=True, session_id="feed0000")
-        runner._reap_orphan(self.spec())
-        self.assertIn(["stop", "feed0000"], [c["argv"] for c in self.calls()])
-        self.assertFalse(state.read_heartbeat("demo", "daily")["session_unstopped"])
+        base = {"polls": 0, "stopped": False, "uuid": "feed0000-0000-0000-0000-000000000000",
+                "cwd": self.spec()["cwd"], "name": "vigil demo/daily"}
+
+        def retry(**over):
+            sessions.write_text(json.dumps({"feed0000": dict(base, **over)}))
+            state.update_heartbeat("demo", "daily", state="failed", session_unstopped=True, session_id="feed0000")
+            before = len(self.calls()) if (self.tmp / "calls.log").exists() else 0
+            runner._reap_orphan(self.spec())
+            self.assertFalse(state.read_heartbeat("demo", "daily")["session_unstopped"])
+            return ["stop", "feed0000"] in [c["argv"] for c in self.calls()[before:]]
+
+        self.assertFalse(retry(name="another job's name"))
+        self.assertFalse(retry(name="my own work", kind="interactive"))  # a person's session, in this job's folder
+        self.assertFalse(retry(name="vigil demo/daily", kind="interactive"))
+        self.assertTrue(retry())
+        self.assertTrue(retry(cwd=self.spec()["cwd"] + "/.claude/worktrees/x"))  # moved into a worktree
+        self.assertTrue(retry(cwd="/elsewhere"))
 
     def test_usage_unknown_runs_and_says_so(self):
         os.environ["VIGIL_USAGE_COMMAND"] = ""
