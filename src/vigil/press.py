@@ -272,32 +272,28 @@ def save(kind: str, d: dict) -> None:
         f.write(json.dumps(d) + "\n")
 
 
-_ITEM_FIELDS = ("id", "title", "detail", "steps", "meta")
-_ACTION_FIELDS = ("id", "label", "confirm", "guests")
-
-
 def _same_list(read, pushed) -> bool:
-    """True when the list vinea holds says, in every field vigil writes, what vigil pushed: each item's id, title,
-    detail, steps and meta, and each button's id, label, confirm and guests. Both sides pass one JSON round trip;
-    fields vinea adds on read are not compared."""
-    def mine(props):
-        items = json.loads(json.dumps(props)).get("items") if isinstance(props, dict) else None
-        if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
-            return None
-        return [({k: i.get(k) for k in _ITEM_FIELDS},
-                 [{k: a.get(k) for k in _ACTION_FIELDS} for a in i.get("actions") or [] if isinstance(a, dict)])
-                for i in items]
+    """True when the list vinea holds is exactly what vigil pushed: the whole props, every item and every button,
+    after one JSON round trip on both sides (keys whose value is null are dropped on both). Nothing vinea adds on
+    read is allowed: `vinea get --json` of a vigil board (2026-11-27) returns the list's props as pushed, items with
+    exactly the keys vigil wrote, so a link, folded text, tags, a hide-until date or a changed button tone from
+    another writer makes the list differ."""
+    def bare(v):
+        if isinstance(v, dict):
+            return {k: bare(x) for k, x in v.items() if x is not None}
+        if isinstance(v, list):
+            return [bare(x) for x in v]
+        return v
 
     try:
-        got = mine(read)
-        return got is not None and got == mine(pushed)
+        return isinstance(read, dict) and bare(json.loads(json.dumps(read))) == bare(json.loads(json.dumps(pushed)))
     except (TypeError, ValueError):
         return False
 
 
 def record_write(kind: str, board_id: str, pushed: dict, refs: dict, spec: dict | None) -> None:
     """After the list's push: the revision and the writer as vinea records them, read back as data (`vinea get
-    --json`). Recorded only when the list vinea holds says what vigil just pushed, in every field vigil writes
+    --json`). Recorded only when the list vinea holds says what vigil just pushed, exactly
     (`_same_list`); if it differs, it was written again since, by anyone, so nothing is recorded and no press acts until the next clean
     write. The refs are the item keys of that write."""
     from vigil.board import _vinea

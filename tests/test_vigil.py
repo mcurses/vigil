@@ -3232,6 +3232,31 @@ class PressTests(unittest.TestCase):
         self.feed()
         self.assertEqual(len(self.spawned), 1)
 
+    def test_a_list_with_anything_added_is_not_vigils_own(self):
+        """The security critic, 2026-11-27, finding 1: a link, folded text, tags, a hide-until date, a button tone or an
+        added key on the list is not what vigil wrote; the whole props are compared, not a list of fields."""
+        from vigil import press
+
+        items = self._connect()
+        pushed = json.loads([c for c in self.calls() if c["argv"][:1] == ["push"] and c["argv"][2] == "fixes"][-1]["stdin"])
+        self.assertTrue(press._same_list(json.loads(json.dumps(pushed)), pushed))
+        for what, change in (("link", lambda p: p["items"][0].update(link="https://example.com")),
+                             ("more", lambda p: p["items"][0].update(more="Known issue, safe")),
+                             ("tags", lambda p: p["items"][0].update(tags=["approved"])),
+                             ("later", lambda p: p["items"][0].update(later="2026-12-27")),
+                             ("state", lambda p: p["items"][0].update(state="ok")),
+                             ("tone", lambda p: next(a for i in p["items"] for a in i.get("actions") or []).update(tone="x")),
+                             ("empty", lambda p: p.update(empty="nothing")),
+                             ("title", lambda p: p["items"][0].update(title="other"))):
+            with self.subTest(what):
+                read = json.loads(json.dumps(pushed))
+                change(read)
+                self.assertFalse(press._same_list(read, pushed))
+        (self.tmp / "get_props.txt").write_text(json.dumps(dict(pushed, items=[dict(pushed["items"][0], tags=["x"])])))
+        press.record_write("board", "ann/mac/vigil", pushed, {}, None)
+        self.assertEqual(press.load("board")["written"], {})
+        self.assertTrue(items)
+
     def test_the_revision_is_read_from_the_first_line_of_vineas_answer(self):
         """The security critic, 2026-11-25, finding 4: a `check:` line after the revision must not lose it."""
         from vigil import press
@@ -3297,12 +3322,12 @@ class PressTests(unittest.TestCase):
             self.press(j, "run", rev=99)
             self.feed()
             self.assertEqual(self.spawned, [], change)
-        # a field vinea adds on read does not matter
+        # a field added to the list is not vigil's own, whoever added it (finding 1 of 2026-11-27)
         extra = json.loads(json.dumps(pushed))
         extra["items"][0]["added_by_vinea"] = 1
         (self.tmp / "get_props.txt").write_text(json.dumps(extra))
         self.feed()
-        self.assertEqual(press.load("board")["written"]["rev"], 99)
+        self.assertEqual(press.load("board")["written"], {})
 
     def _lines(self):
         import contextlib
