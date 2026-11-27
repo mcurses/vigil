@@ -429,6 +429,8 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
         now = state.now()
         gap = min(((job_spec.get("schedule") or {}).get("every_s") or RUN_GAP_S), RUN_GAP_S)
         last = state.parse_iso(state.read_heartbeat(project, job).get("last_board_run"))
+        if last and last > now:
+            last = None  # a time in the future is no time: it would block the button for good; it is overwritten below
         if last and (now - last).total_seconds() < gap:
             return (f"not carried out: a board run started {int((now - last).total_seconds() // 60)} min ago "
                     f"(one per {max(gap // 60, 1)} min at most)"), None

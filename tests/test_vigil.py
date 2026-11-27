@@ -3180,6 +3180,17 @@ class PressTests(unittest.TestCase):
                          {"PATH": launchd.job_path(), "VIGIL_STATE_DIR": str(state.state_root())})
         self.assertEqual(after, plistlib.dumps(dict(plistlib.loads(after)), sort_keys=True))
 
+    def test_a_last_board_run_in_the_future_does_not_block_run_now(self):
+        """The security critic, 2026-11-27, finding 5: a time later than now counts as none, and is overwritten."""
+        items = self._connect()
+        j = items["demo/j"]["id"]
+        future = state.iso(state.now() + dt.timedelta(days=365))
+        state.update_heartbeat("demo", "j", last_board_run=future)
+        self.press(j, "run")
+        self.feed()
+        self.assertEqual(len(self.spawned), 1)
+        self.assertLess(state.parse_iso(state.read_heartbeat("demo", "j")["last_board_run"]), state.now() + dt.timedelta(minutes=1))
+
     def test_a_board_run_is_spaced_per_job_and_tell_quotes_the_jobs_error(self):
         """The security critic, 2026-11-25, findings 3 and 6."""
         from vigil import press
