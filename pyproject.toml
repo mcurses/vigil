@@ -1,6 +1,6 @@
 [project]
 name = "vigil"
-version = "0.7.30"
+version = "0.7.31"
 description = "Per-project background jobs: one job file, rendered into launchd units, every run wrapped with a lock, a timeout, a log and a heartbeat."
 readme = "README.md"
 requires-python = ">=3.11"
