@@ -122,11 +122,19 @@ ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CT
 def fire_env(trigger: str | None = None) -> dict:
     """The environment a launchd fire gives a job's launcher: PATH and the state folder. The plist writes it, and a run
     vigil starts itself (a board's Run now) gets the same, not the environment of whoever ran the feed. Given a
-    trigger, it also carries what launchd would supply to a process it started: the names of ENV_KEEP the feed has
-    (HOME, USER, LOGNAME, SHELL, TMPDIR ...), and VIGIL_TRIGGER. Nothing else of the feed's goes in."""
+    trigger, it also carries what launchd supplies to a process it starts, taken from the account record and the
+    system, never from the feed's environment (a feed typed in a shell would hand over that shell's settings), and
+    VIGIL_TRIGGER."""
     env = {"PATH": job_path(), "VIGIL_STATE_DIR": str(state.state_root())}
     if trigger:
-        env.update({k: v for k, v in os.environ.items() if k in ENV_KEEP and k != "PATH"})
+        import pwd
+
+        me = pwd.getpwuid(os.getuid())
+        env.update({"HOME": me.pw_dir, "USER": me.pw_name, "LOGNAME": me.pw_name, "SHELL": me.pw_shell})
+        try:
+            env["TMPDIR"] = os.confstr(65537)  # _CS_DARWIN_USER_TEMP_DIR, the folder launchd gives as TMPDIR
+        except (OSError, ValueError):
+            pass
         env["VIGIL_TRIGGER"] = trigger
     return env
 

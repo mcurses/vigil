@@ -3167,8 +3167,11 @@ class PressTests(unittest.TestCase):
         self.assertNotIn("SOME_API_TOKEN", env)
         # the security critic, 2026-11-27, finding 4: what launchd supplies to a user agent is there too, from the
         # one list of names a session keeps
-        for k in ("USER", "LOGNAME", "SHELL", "TMPDIR", "HOME"):
-            self.assertEqual(env[k], os.environ[k], k)
+        import pwd
+
+        me = pwd.getpwuid(os.getuid())  # launchd's values from the account record, not the shell's that ran the feed
+        self.assertEqual((env["USER"], env["LOGNAME"], env["HOME"], env["SHELL"]), (me.pw_name, me.pw_name, me.pw_dir, me.pw_shell))
+        self.assertNotEqual(env.get("TMPDIR"), "/var/folders/x/T/")
         self.assertEqual(env["PATH"], launchd.job_path())
         self.assertEqual(env["VIGIL_STATE_DIR"], str(state.state_root()))
         self.assertEqual(env["VIGIL_TRIGGER"], "board")
@@ -6057,6 +6060,11 @@ class NeedsTests(unittest.TestCase):
 
         row = dict(statusmod.collect()["jobs"][0], state="failing")
         self.assertEqual(board.failures([row])["clear"], [])
+
+    def test_an_empty_session_listing_is_no_listing(self):
+        from vigil.claudefiles import parse_listing
+        self.assertIsNone(parse_listing(""))  # not "no sessions": the leftover-session retry must keep its flag
+        self.assertEqual(parse_listing("[]"), [])
 
     def test_a_heartbeat_that_is_not_an_object_reads_as_empty(self):
         """The security critic, 2026-11-17, eighth run, finding 3: status and both feeds keep working."""
