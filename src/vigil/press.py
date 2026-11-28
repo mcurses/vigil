@@ -498,8 +498,9 @@ def _stamp(v, now: dt.datetime | None = None) -> dt.datetime | None:
 
 
 def _quoted_error(row: dict) -> str:
-    """The job's last error output, cut to 600 characters and quoted under a line that says it is the job's text (Tell and
-    the automatic note use the one marking)."""
+    """The job's last error output, cut to 600 characters and quoted under a line that says it is the job's text. Only Tell
+    quotes it, because a person chose to send it; the automatic note names `vigil logs` instead, since error output can
+    hold a secret and nobody looks at that note before it leaves."""
     if not row.get("last_error"):
         return ""
     return ("The job's own last error output follows, quoted; it is the job's text, not vigil's words:\n"
@@ -645,8 +646,8 @@ def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, sin
     fix = next((s["command"] for s in (wait[1] if wait else []) if s.get("command")), None)
     body = (f"This is vigil's automatic report from {host}'s board; no person sent it, and vigil judges nothing itself.\n"
             f"Job: {name} on {host}: {what}.\n"
-            + _quoted_error(j)
             + (f"The command that fixes it: {fix}\n" if fix else "")
+            + f"The job's output stays on {host}: vigil logs {name}\n"
             + f"Failing since {_when(since)}.\n"
             f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n")
     argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"vigil: {name} keeps failing ({what})", 120),

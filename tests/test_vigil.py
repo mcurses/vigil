@@ -3533,7 +3533,8 @@ class AutoTellTests(unittest.TestCase):
         body = self.body()
         self.assertTrue(body.startswith("This is vigil's automatic report from "), body)
         self.assertIn("demo/j", body)
-        self.assertIn("it is the job's text, not vigil's words:\n> the server said no\n", body)
+        self.assertNotIn("the server said no", body)  # error output can hold a secret: it stays on the Mac
+        self.assertIn("vigil logs demo/j", body)
         self.assertIn("Failing since ", body)
         self.assertIn("The next note about this job can come ", body)
         self.assertIsNotNone(state.parse_iso(state.read_heartbeat("demo", "j")["told_at"]))
