@@ -3492,6 +3492,148 @@ class PressTests(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+class AutoTellTests(unittest.TestCase):
+    """The jobs board's feed tells a failing job's AXOS owner on its own (2026-11-28): when, how often, and who is never
+    told. The feed's own pass is `press.tell_owners`, driven here with the real status rows and the fake axos."""
+
+    tearDown, calls = BoardTests.tearDown, BoardTests.calls
+    _job, _connect, items = PressTests._job, PressTests._connect, PressTests.items
+    log = PressTests.log
+
+    def setUp(self):
+        BoardTests.setUp(self)
+        self.seq = 0
+        self._connect()
+        state.update_heartbeat("demo", "j", failing_since=None, fail_seen=0, told_at=None)
+        (self.tmp / "axos.log").unlink(missing_ok=True)
+
+    def go(self, kind="board", now=None, every=300, **over):
+        """One feed pass over the real rows, demo/j changed by `over` (and its spec's interval set to `every`)."""
+        from vigil import press
+
+        state.write_spec(dict(state.read_spec("demo", "j"), schedule={"every_s": every}))
+        data = statusmod.collect()
+        for j in data["jobs"]:
+            if (j["project"], j["job"]) == ("demo", "j"):
+                j.update(over)
+        return press.tell_owners(kind, data, now or state.now(), state.read_spec("this-mac", "board-feed"))
+
+    def body(self, n=0):
+        argv = self.log("axos")[n]
+        return argv[argv.index("--body") + 1]
+
+    def test_two_failures_of_a_five_minute_job_are_told_once(self):
+        self.assertEqual(self.go(consecutive_failures=1), [])
+        lines = self.go(consecutive_failures=2)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("told role:ann/demo/dev that demo/j keeps failing"), lines)
+        self.assertEqual(self.go(consecutive_failures=3), [])
+        self.assertEqual(len(self.log("axos")), 1)
+        self.assertEqual(self.log("axos")[0][:5], ["send", "--name", "vigil", "--to", "role:ann/demo/dev"])
+        body = self.body()
+        self.assertTrue(body.startswith("This is vigil's automatic report from "), body)
+        self.assertIn("demo/j", body)
+        self.assertIn("it is the job's text, not vigil's words:\n> the server said no\n", body)
+        self.assertIn("Failing since ", body)
+        self.assertIn("The next note about this job can come ", body)
+        self.assertIsNotNone(state.parse_iso(state.read_heartbeat("demo", "j")["told_at"]))
+
+    def test_a_single_failure_of_a_five_minute_job_is_not_told(self):
+        self.assertEqual(self.go(consecutive_failures=1), [])
+        self.assertEqual(self.log("axos"), [])
+
+    def test_a_drift_refusal_is_told_at_once(self):
+        lines = self.go(every=3600, consecutive_failures=1, next_refused=True)
+        self.assertEqual(len(lines), 1, lines)
+        self.assertIn("The command that fixes it: ", self.body())
+        self.assertIn("vigil apply", self.body())
+
+    def test_a_weekly_job_is_told_after_enough_feed_observations(self):
+        for _ in range(5):  # 5 feeds of 5 minutes: 25 minutes
+            self.assertEqual(self.go(every=604800, consecutive_failures=9), [])
+        self.assertEqual(state.read_heartbeat("demo", "j")["fail_seen"], 5)
+        self.assertEqual(len(self.go(every=604800, consecutive_failures=9)), 1)  # the sixth: 30 minutes
+        self.assertEqual(len(self.log("axos")), 1)
+
+    def test_a_second_spell_inside_a_day_waits_and_a_job_still_failing_after_a_day_is_told_again(self):
+        t0 = state.now()
+        self.assertEqual(len(self.go(now=t0, consecutive_failures=2)), 1)
+        self.go(now=t0 + dt.timedelta(minutes=5), state="ok", consecutive_failures=0)  # the spell ends
+        self.assertIsNone(state.read_heartbeat("demo", "j")["failing_since"])
+        lines = self.go(now=t0 + dt.timedelta(hours=2), consecutive_failures=2)  # a new spell, inside 24 h
+        self.assertEqual(len(lines), 1)
+        self.assertIn("the next note waits until", lines[0])
+        self.assertFalse(lines[0].startswith("told"))
+        self.assertEqual(len(self.log("axos")), 1)
+        lines = self.go(now=t0 + dt.timedelta(hours=25), consecutive_failures=40)
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("told"), lines)
+        self.assertEqual(len(self.log("axos")), 2)
+        self.assertIn("Failing since ", self.body(1))
+
+    def test_the_config_and_the_job_field_can_turn_it_off(self):
+        from unittest import mock
+
+        from vigil import config
+
+        with mock.patch.object(config, "tell_owner_on_failure", return_value=False):
+            self.assertEqual(self.go(consecutive_failures=5), [])
+        self.assertEqual(self.log("axos"), [])
+        cfg = self.tmp / "config.toml"
+        old = os.environ.get("VIGIL_CONFIG")
+        os.environ["VIGIL_CONFIG"] = str(cfg)
+        self.addCleanup(lambda: os.environ.pop("VIGIL_CONFIG") if old is None else os.environ.update(VIGIL_CONFIG=old))
+        self.assertTrue(config.tell_owner_on_failure())
+        cfg.write_text("tell_owner_on_failure = false\n")
+        self.assertFalse(config.tell_owner_on_failure())
+        self.assertEqual(self.go(consecutive_failures=5), [])
+        cfg.write_text('tell_owner_on_failure = "no"\n')
+        with self.assertRaises(config.ConfigError):
+            config.tell_owner_on_failure()
+        cfg.unlink()
+        state.write_spec(dict(state.read_spec("demo", "j"), tell_on_failure=False))
+        self.assertEqual(self.go(consecutive_failures=5), [])
+        self.assertEqual(self.log("axos"), [])
+
+    def test_the_job_field_is_read_from_the_job_file_and_recorded_only_when_off(self):
+        d = self.tmp / "jf"
+        (d / "vigil").mkdir(parents=True)
+
+        def spec(extra):
+            (d / "vigil" / "jobs.toml").write_text('project = "p"\n[job.a]\nkind = "script"\nhost = "any"\n'
+                                                   'run = ["/bin/echo"]\nevery = "1h"\nowner = "role:ann"\nwhy = "w"\n' + extra)
+            return load(d / "vigil" / "jobs.toml").jobs[0].to_spec()
+
+        self.assertNotIn("tell_on_failure", spec(""))
+        self.assertIs(spec("tell_on_failure = false\n")["tell_on_failure"], False)
+        with self.assertRaisesRegex(JobFileError, "tell_on_failure must be true or false"):
+            spec('tell_on_failure = "false"\n')
+
+    def test_a_non_axos_owner_and_a_job_of_the_persons_own_send_nothing(self):
+        import getpass
+
+        for owner in ("the shop team", "role:", "", f"human:{getpass.getuser()}"):
+            with self.subTest(owner=owner):
+                self.assertEqual(self.go(owner=owner, consecutive_failures=5), [])
+        self.assertEqual(self.log("axos"), [])
+
+    def test_no_recorded_axos_sends_nothing(self):
+        feed = state.read_spec("this-mac", "board-feed")
+        feed["tools"].pop("axos")
+        state.write_spec(feed)
+        self.assertEqual(self.go(consecutive_failures=5), [])
+
+    def test_the_fleet_feed_never_sends(self):
+        self.assertEqual(self.go(kind="fleet", consecutive_failures=5), [])
+        self.assertEqual(self.log("axos"), [])
+
+    def test_a_late_job_is_never_told(self):
+        for _ in range(8):
+            self.assertEqual(self.go(every=604800, state="late", consecutive_failures=9), [])
+        self.assertEqual(self.log("axos"), [])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
 class SyncTests(unittest.TestCase):
     """The tick: committed job files in trusted_roots are applied without a question; nothing else is."""
 

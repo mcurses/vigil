@@ -4,6 +4,7 @@
     trusted_roots       = ["<folder of repos you trust>"]                     # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk)
     code_root           = "<folder that holds your repos>"                    # the person's code folder: the tick reports a new repository with a job file there
     board_ask_to        = "role:ann/shop/lead"                                # who answers questions typed on vigil's boards (connect's default)
+    tell_owner_on_failure = true                                              # vigil tells a failing job's AXOS owner on its own (default true; false: never)
 
 `vigil setup` and `vigil trust` write trusted_roots and code_root, one line each, and leave every other line as it is.
 
@@ -23,7 +24,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-_KNOWN = {"usage_command", "trusted_roots", "bypass_roots", "code_root", "board_ask_to"}
+_KNOWN = {"usage_command", "trusted_roots", "bypass_roots", "code_root", "board_ask_to", "tell_owner_on_failure"}
 _RETIRED = {"bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
 UNATTENDED_MODES = ("auto", "bypassPermissions", "dontAsk")  # the modes that act as the user without a person
 
@@ -75,6 +76,14 @@ def board_ask_to() -> str | None:
         return None
     if not isinstance(v, str) or len(v) > 200 or any(c.isspace() or ord(c) < 32 for c in v):
         raise ConfigError(f"{path()}: board_ask_to must be one address such as role:ann/shop/lead")
+    return v
+
+
+def tell_owner_on_failure() -> bool:
+    """Whether the jobs board's feed tells a failing job's AXOS owner on its own; true unless the config says false."""
+    v = load().get("tell_owner_on_failure", True)
+    if not isinstance(v, bool):
+        raise ConfigError(f"{path()}: tell_owner_on_failure must be true or false")
     return v
 
 

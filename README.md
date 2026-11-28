@@ -119,6 +119,8 @@ from the folder above `vigil/` (or `project = "…"`), and `brief` is relative t
 
 Durations look like `30s`, `5m`, `1h30m` or `2d`.
 
+vigil tells a job's owner on its own when the job keeps failing (or a keepalive job is down), from the jobs board's feed and only over AXOS: a job whose `owner` is an AXOS address (`role:`, `human:` or `session:`) that is not you, with the `axos` command recorded, is your statement of who hears. A drift refusal is told at the first feed that sees it; a job that runs every 30 minutes or oftener after its second failed run in a row; any other job after the feed has seen it failing for 30 minutes (counted in feed runs, so a sleeping Mac never counts). A job gets at most one note per 24 hours; a job still failing after that is told again, and each note says when the next can come. A late job is never told. Turn it off for every job with `tell_owner_on_failure = false` in the config, or for one job with `tell_on_failure = false` in its job file.
+
 ### One-off jobs
 
 ```toml
@@ -500,6 +502,7 @@ trusted_roots       = ["<folder of repos you trust>"]                     # fold
 code_root           = "<folder that holds your repos>"                    # the person's code folder: the tick reports a new repository with a job
                                                                               # file there (never loads it; `vigil trust` does)
 board_ask_to        = "role:ann/shop/lead"                                # who answers questions typed on vigil's board and fleet board (`connect` without --ask-to)
+tell_owner_on_failure = true                                              # vigil tells a failing job's AXOS owner on its own (default true; false: never)
 ```
 
 `vigil setup` and `vigil trust` write `trusted_roots` and `code_root`, one line each, and leave every other line as it
@@ -532,7 +535,6 @@ The tests replace launchctl with a fake that records calls, so nothing gets inst
 
 ## Not yet
 
-- vigil telling a job's owner about a failure or a late run on its own. Today a message goes out only when a person presses Tell on the board.
 - systemd on Linux.
 - Choosing the account with the most usage left.
 - Keepalive agent jobs, such as a role that should always have a session.

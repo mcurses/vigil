@@ -625,6 +625,11 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
             data = statusmod.collect()  # what a press changed shows at once
     except (RuntimeError, ValueError, OSError) as e:
         print(f"vigil: presses not read: {e}", file=sys.stderr)
+    try:  # the owner of a job that keeps failing hears of it, from this feed only (press.tell_owners)
+        for line in press.tell_owners(kind, data, now, spec):
+            print(line)
+    except (RuntimeError, ValueError, OSError) as e:  # ConfigError is a ValueError
+        print(f"vigil: owners not told: {e}", file=sys.stderr)
     ctx = {"tools": {t: recorded_tool(spec, t) for t in ("axos", "meum")}, "results": press.load(kind)["results"]}
     if kind == "fleet":
         from vigil import fleet

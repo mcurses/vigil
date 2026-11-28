@@ -24,7 +24,7 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
-    "timeout", "run_at_load", "restart_delay", "precheck", "protected",
+    "timeout", "run_at_load", "restart_delay", "precheck", "protected", "tell_on_failure",
     # agent jobs
     "brief", "profile", "model", "permission", "role", "max_usage", "linger",
 }
@@ -70,6 +70,7 @@ class Job:
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
     protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
+    tell_on_failure: bool = True  # false: vigil does not tell the owner on its own when this job keeps failing
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
@@ -121,6 +122,7 @@ class Job:
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root),
             "protected": self.protected,
+            **({} if self.tell_on_failure else {"tell_on_failure": False}),  # recorded only when off: no change to other specs
             # the commands vigil itself starts for this job, by the path found at apply like run[0]: no lookup on a PATH at each fire
             **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
             **({"builtin": True, "board": self.board} if self.builtin else {}),
@@ -232,9 +234,9 @@ def _string(raw: dict, k: str) -> str | None:
     raise JobFileError(f"{k} must be a string")
 
 
-def _flag(raw: dict, k: str) -> bool:
-    """raw[k] when it is a TOML boolean, False when absent: `protected = "false"` is refused, not read as true."""
-    v = raw.get(k, False)
+def _flag(raw: dict, k: str, default: bool = False) -> bool:
+    """raw[k] when it is a TOML boolean, `default` when absent: `protected = "false"` is refused, not read as true."""
+    v = raw.get(k, default)
     if isinstance(v, bool):
         return v
     raise JobFileError(f"{k} must be true or false")
@@ -352,6 +354,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         agent=agent,
         precheck=precheck,
         protected=protected,
+        tell_on_failure=_flag(raw, "tell_on_failure", True),
         warnings=warnings,
     )
 

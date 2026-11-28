@@ -472,6 +472,15 @@ def _why(res: subprocess.CompletedProcess) -> str:
     return _cut(lines[-1] if lines else f"exit {res.returncode}", 70)
 
 
+def _quoted_error(row: dict) -> str:
+    """The job's last error output, cut to 600 characters and quoted under a line that says it is the job's text (Tell and
+    the automatic note use the one marking)."""
+    if not row.get("last_error"):
+        return ""
+    return ("The job's own last error output follows, quoted; it is the job's text, not vigil's words:\n"
+            + "".join(f"> {ln}\n" for ln in config.short_paths(row["last_error"])[:600].splitlines() or [""]))
+
+
 def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int, device: str = "a device") -> str:
     """Hand the job's state to its owner role on AXOS. The message says a person pressed Tell on the board and vigil
     only carries it, so the sender name "vigil" is not read as a session's own judgement."""
@@ -486,9 +495,7 @@ def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int, dev
     body = (f"A person pressed Tell for {name} on {this_host()}'s vigil board (pressed on {device}); vigil carries "
             "the press to the job's owner and judges nothing itself.\n"
             f"{name}: {what}, at {row.get('last_end') or '?'}.\n"
-            + ("The job's own last error output follows, quoted; it is the job's text, not vigil's words:\n"
-               + "".join(f"> {ln}\n" for ln in config.short_paths(row["last_error"])[:600].splitlines() or [""])
-               if row.get("last_error") else "")
+            + _quoted_error(row)
             + (f"Last log: {config.short(row['last_log'])}\n" if row.get("last_log") else "")
             + f"Details: vigil status -v; vigil logs {name}.\n")
     argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"Tell pressed on the vigil board: {name} {what}", 120),
@@ -542,3 +549,92 @@ def retire_old(kind: str, board_id: str, spec: dict | None) -> None:
 def _hhmm(iso: str | None) -> str:
     t = state.parse_iso(iso)
     return t.astimezone().strftime("%H:%M") if t else "?"
+
+
+# ---- telling the owner on its own ------------------------------------------------------------------------------
+
+FAIL_TOLD_S = 1800  # a failure this long, seen by the feed, is told
+NOTE_GAP = dt.timedelta(hours=24)  # one note per job in this time
+
+
+def _when(t: dt.datetime) -> str:
+    return t.astimezone().strftime("%a %d %b %H:%M")
+
+
+def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None) -> list[str]:
+    """The owner of a job that keeps failing hears of it from vigil, once a day at most. Only the jobs board's feed
+    sends: the fleet feed carries the same list, so two feeds would tell every owner twice.
+
+    Time failing is counted in feed runs (heartbeat `fail_seen`), not by the clock: a feed runs only while the Mac is
+    awake, so a sleeping laptop never counts as time failing. `failing_since` is the start of the current spell (the
+    first feed that saw the job failing, or after an ok run), `told_at` the last note; a note waits until told_at + 24 h,
+    whatever spells come and go in between. Returns one line per note sent or held back, for the feed's output."""
+    if kind != "board":
+        return []
+    from vigil.board import _needs, mine
+    from vigil.jobfile import recorded_tool, this_host
+
+    on = config.tell_owner_on_failure()
+    axos, lines = recorded_tool(feed_spec, "axos"), []
+    every_s = ((feed_spec or {}).get("schedule") or {}).get("every_s") or 300
+    for j in data.get("jobs") or []:
+        if "project" not in j or "job" not in j or j.get("unreadable"):
+            continue
+        project, job, name = j["project"], j["job"], f"{j['project']}/{j['job']}"
+        hb = state.read_heartbeat(project, job)
+        if j.get("state") not in ("failing", "down"):  # late is no failure; an ok job ends the spell
+            if hb.get("failing_since") or hb.get("fail_seen"):
+                state.update_heartbeat(project, job, failing_since=None, fail_seen=0)
+            continue
+        since, told = state.parse_iso(hb.get("failing_since")), state.parse_iso(hb.get("told_at"))
+        ok = state.parse_iso(hb.get("last_ok"))
+        if since is None or (ok and ok > since):  # a new spell: no failing_since yet, or an ok run came since
+            since, seen = now, 1
+            if told and now < told + NOTE_GAP:
+                lines.append(f"vigil: {name} fails again; its owner was told at {_when(told)}, the next note waits "
+                             f"until {_when(told + NOTE_GAP)}")
+        else:
+            seen = int(hb.get("fail_seen") or 0) + 1
+        state.update_heartbeat(project, job, failing_since=state.iso(since), fail_seen=seen)
+        spec = state.read_spec(project, job)
+        owner = (j.get("owner") or "").strip()
+        if (not on or not spec or spec.get("tell_on_failure") is False or not axos or not axos_address(owner)
+                or mine(j, None) or (j["state"] == "down" and not (j.get("schedule") or {}).get("keepalive"))):
+            continue
+        every = (spec.get("schedule") or {}).get("every_s")
+        if j.get("next_refused") or _needs(j) == "apply":  # a drift refusal waits for the person: told at once
+            ripe = True
+        elif every and every <= FAIL_TOLD_S:
+            ripe = int(j.get("consecutive_failures") or 0) >= 2
+        else:
+            ripe = seen * every_s >= FAIL_TOLD_S
+        if not ripe or (told and now < told + NOTE_GAP):
+            continue
+        lines.append(_auto_note(owner, j, spec, axos, now, since, this_host()))
+        if lines[-1].startswith("told "):
+            state.update_heartbeat(project, job, told_at=state.iso(now))
+    return lines
+
+
+def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, since: dt.datetime, host: str) -> str:
+    name = f"{j['project']}/{j['job']}"
+    what = "keepalive job is not running" if j["state"] == "down" else (
+        f"last run {j.get('last_result') or '?'}" + (f" (exit {j['last_exit']})" if j.get("last_exit") else ""))
+    wait = waits(j, spec)
+    fix = next((s["command"] for s in (wait[1] if wait else []) if s.get("command")), None)
+    body = (f"This is vigil's automatic report from {host}'s board; no person sent it, and vigil judges nothing itself.\n"
+            f"Job: {name} on {host}: {what}.\n"
+            + _quoted_error(j)
+            + (f"The command that fixes it: {fix}\n" if fix else "")
+            + f"Failing since {_when(since)}.\n"
+            f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n")
+    argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"vigil: {name} keeps failing ({what})", 120),
+            "--body", body, "--dedupe", f"vigil-auto-{name}-{state.iso(now)[:13]}", "--json"]
+    cwd = spec.get("root") if spec.get("root") and os.path.isdir(spec["root"]) else None
+    try:
+        res = _call(argv, cwd, 30)
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"could not tell {owner} about {name}: {_cut(str(e), 70)}"
+    if res.returncode != 0:
+        return f"could not tell {owner} about {name}: {_why(res)}"
+    return f"told {owner} that {name} keeps failing; the next note waits until {_when(now + NOTE_GAP)}"
