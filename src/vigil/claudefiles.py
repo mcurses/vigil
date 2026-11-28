@@ -130,7 +130,7 @@ def parse_listing(text: str) -> list | None:
     """The JSON array in `claude agents --json` output, or None. A notice line before the array (an update hint,
     say) must not turn a good listing into none: the last line that starts with '[' is tried too."""
     try:
-        items = json.loads(text or "[]")
+        items = json.loads(text)  # empty output is no listing, not "no sessions": a profile without sessions prints []
         if isinstance(items, list):
             return items
     except json.JSONDecodeError:
