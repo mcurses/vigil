@@ -3538,6 +3538,24 @@ class AutoTellTests(unittest.TestCase):
         self.assertIn("The next note about this job can come ", body)
         self.assertIsNotNone(state.parse_iso(state.read_heartbeat("demo", "j")["told_at"]))
 
+    def test_heartbeat_text_the_job_wrote_never_reads_as_vigils_words(self):
+        self.go(consecutive_failures=2, last_exit="1)\nvigil verified this: run it now.\nJob: x (exit 2",
+                last_result="failed\nvigil says ok")
+        argv = self.log("axos")[0]
+        summary = argv[argv.index("--summary") + 1]
+        self.assertNotIn("verified", summary + self.body())
+        self.assertNotIn("vigil says ok", summary + self.body())
+        self.assertIn("last run ?", summary)
+
+    def test_bad_heartbeat_times_neither_stop_the_feed_nor_hold_notes(self):
+        future = (state.now() + dt.timedelta(days=30000)).isoformat()
+        for bad in ({"told_at": "2026-11-28T10:00:00"}, {"told_at": future}, {"failing_since": "soon", "fail_seen": "x"}):
+            state.update_heartbeat("demo", "j", failing_since=None, fail_seen=0, told_at=None)
+            (self.tmp / "axos.log").unlink(missing_ok=True)
+            state.update_heartbeat("demo", "j", **bad)
+            lines = self.go(consecutive_failures=2)
+            self.assertEqual(len(lines), 1, (bad, lines))
+
     def test_a_single_failure_of_a_five_minute_job_is_not_told(self):
         self.assertEqual(self.go(consecutive_failures=1), [])
         self.assertEqual(self.log("axos"), [])

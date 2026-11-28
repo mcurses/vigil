@@ -472,6 +472,31 @@ def _why(res: subprocess.CompletedProcess) -> str:
     return _cut(lines[-1] if lines else f"exit {res.returncode}", 70)
 
 
+RESULT_WORDS = ("ok", "failed", "timeout", "stopped", "skipped")
+
+
+def _what(row: dict) -> str:
+    """The job's state in vigil's own words. The heartbeat is writable by the job, so only a known result word and an
+    integer exit code are put in; anything else would read as vigil's text above the quoted block."""
+    if row.get("state") == "down":
+        return "keepalive job is not running"
+    result, code = row.get("last_result"), row.get("last_exit")
+    return (f"last run {result if result in RESULT_WORDS else '?'}"
+            + (f" (exit {code})" if type(code) is int and code else ""))
+
+
+def _stamp(v, now: dt.datetime | None = None) -> dt.datetime | None:
+    """A heartbeat time the job may have written: one that does not parse, has no zone or lies after now counts as none,
+    so a bad value neither stops the feed nor holds notes back."""
+    try:
+        t = state.parse_iso(v) if isinstance(v, str) else None
+    except ValueError:
+        return None
+    if t is None or t.tzinfo is None or (now and t > now):
+        return None
+    return t
+
+
 def _quoted_error(row: dict) -> str:
     """The job's last error output, cut to 600 characters and quoted under a line that says it is the job's text (Tell and
     the automatic note use the one marking)."""
@@ -489,9 +514,7 @@ def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int, dev
     name = f"{row['project']}/{row['job']}"
     from vigil.jobfile import this_host
 
-    what = f"last run {row.get('last_result') or '?'}" + (f" (exit {row['last_exit']})" if row.get("last_exit") else "")
-    if row["state"] == "down":
-        what = "keepalive job is not running"
+    what = _what(row)
     body = (f"A person pressed Tell for {name} on {this_host()}'s vigil board (pressed on {device}); vigil carries "
             "the press to the job's owner and judges nothing itself.\n"
             f"{name}: {what}, at {row.get('last_end') or '?'}.\n"
@@ -586,15 +609,14 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
             if hb.get("failing_since") or hb.get("fail_seen"):
                 state.update_heartbeat(project, job, failing_since=None, fail_seen=0)
             continue
-        since, told = state.parse_iso(hb.get("failing_since")), state.parse_iso(hb.get("told_at"))
-        ok = state.parse_iso(hb.get("last_ok"))
+        since, told, ok = (_stamp(hb.get(k), now) for k in ("failing_since", "told_at", "last_ok"))
         if since is None or (ok and ok > since):  # a new spell: no failing_since yet, or an ok run came since
             since, seen = now, 1
             if told and now < told + NOTE_GAP:
                 lines.append(f"vigil: {name} fails again; its owner was told at {_when(told)}, the next note waits "
                              f"until {_when(told + NOTE_GAP)}")
         else:
-            seen = int(hb.get("fail_seen") or 0) + 1
+            seen = (hb["fail_seen"] if type(hb.get("fail_seen")) is int and hb["fail_seen"] > 0 else 0) + 1
         state.update_heartbeat(project, job, failing_since=state.iso(since), fail_seen=seen)
         spec = state.read_spec(project, job)
         owner = (j.get("owner") or "").strip()
@@ -618,8 +640,7 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
 
 def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, since: dt.datetime, host: str) -> str:
     name = f"{j['project']}/{j['job']}"
-    what = "keepalive job is not running" if j["state"] == "down" else (
-        f"last run {j.get('last_result') or '?'}" + (f" (exit {j['last_exit']})" if j.get("last_exit") else ""))
+    what = _what(j)
     wait = waits(j, spec)
     fix = next((s["command"] for s in (wait[1] if wait else []) if s.get("command")), None)
     body = (f"This is vigil's automatic report from {host}'s board; no person sent it, and vigil judges nothing itself.\n"
