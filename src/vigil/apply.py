@@ -312,7 +312,9 @@ def _owner_unresolved(job) -> str | None:
     if not isinstance(reason, str) or not reason.strip():
         lines = (res.stderr or "").strip().splitlines()
         reason = lines[-1] if lines else f"exit {res.returncode}"
-    reason = reason.strip()
+    # the hub's words may carry other people's names and bytes: one line of printable characters, so they cannot draw
+    # a plan line or move the cursor
+    reason = "".join(ch for ch in (reason.strip().splitlines() or [""])[0] if ch.isprintable()).strip()
     if len(reason) > 200:
         reason = reason[:199].rstrip() + "…"
     return f"owner {owner} does not resolve from {config.short_paths(str(job.root))}: {reason}"

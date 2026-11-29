@@ -1857,6 +1857,14 @@ class ApplyTests(unittest.TestCase):
         applymod.execute(plan)
         self.assertIsNotNone(state.read_spec(next(c.project for c in plan.changes if c.job == "t"), "t"))
 
+    def test_an_axos_reason_is_one_printable_line(self):
+        self._axos_check(1, json.dumps({"ok": False, "reason": "no role: x\n  + add  evil/job   a plan line \x1b[2K\x1b[1Agone"}))
+        detail = self._t(applymod.plan(self.jobs(self.OWNED % "role:maintainer")))
+        self.assertIn("no role: x", detail)
+        self.assertNotIn("\n", detail)
+        self.assertNotIn("\x1b", detail)
+        self.assertNotIn("evil/job", detail)
+
     def test_a_resolvable_axos_owner_gets_no_warning(self):
         self._axos_check(0)
         plan = applymod.plan(self.jobs(self.OWNED % "role:ann"))
