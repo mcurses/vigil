@@ -165,14 +165,16 @@ def _agent_field(a: dict, sub: str) -> str:
     return str(v)
 
 
-def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
+def plan(project: Project, force: bool = False, by_hand: bool = True, check_owner: bool = False) -> Plan:
     """What apply would do. `by_hand` is True only for a person at a terminal without --yes; otherwise (the tick, an
     apply without a terminal or with --yes, `vigil trust --yes`) it holds, as a conflict marked `held`, what needs the
-    person's word (`_held`), and a terminal `vigil apply` loads it."""
+    person's word (`_held`), and a terminal `vigil apply` loads it. `check_owner` asks axos whether each changed job's
+    owner resolves; only `vigil apply` and `vigil diff` set it, so the tick starts no other tool."""
     if sys.platform != "darwin":
         raise SystemExit("vigil: only launchd (macOS) is supported so far; systemd comes later")
     p = Plan()
     wanted: set[str] = set()
+    owners: dict | None = {} if check_owner else None  # (owner, folder) -> the warning or None: one question each
     try:
         loaded = launchd.require_loaded_labels()
     except RuntimeError as e:
@@ -214,7 +216,7 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
             # a one-off that has had its run: the entry may stay in the file; a changed entry is a new one-off
             p.changes.append(Change("done", job.project, job.name, job.label, f"ran once, {old_spec['done_at']}"))
             continue
-        p.changes.append(_plan_job(job, old_spec, loaded, force, warnings, by_hand))
+        p.changes.append(_plan_job(job, old_spec, loaded, force, warnings, by_hand, owners))
 
     from vigil.board import OLD_PROJECT, PROJECT as BUILTIN_PROJECT
 
@@ -320,7 +322,8 @@ def _owner_unresolved(job) -> str | None:
     return f"owner {owner} does not resolve from {config.short_paths(str(job.root))}: {reason}"
 
 
-def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str], by_hand: bool = True) -> Change:
+def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str], by_hand: bool = True,
+              owners: dict | None = None) -> Change:
     """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
     spec = job.to_spec()
     for key in ("run", "precheck"):
@@ -399,8 +402,11 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     c.runs_new_code = c.action in ("add", "update", "settings") and runs_new
     if c.runs_new_code and old_spec:
         c.prompt_keys = prompt_only_keys(old_spec, spec)
-    if c.action != "unchanged":  # an unchanged job is not checked
-        unresolved = _owner_unresolved(job)
+    if c.action != "unchanged" and owners is not None:  # an unchanged job is not checked
+        key = (job.owner, str(job.root))
+        if key not in owners:
+            owners[key] = _owner_unresolved(job)
+        unresolved = owners[key]
         if unresolved:
             warnings = [*warnings, unresolved]
     if warnings and c.action != "unchanged":

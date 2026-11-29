@@ -1848,7 +1848,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_an_axos_owner_that_does_not_resolve_is_a_warning_and_the_job_applies(self):
         self._axos_check(1, '{"ok":false,"reason":"no role \'maintainer\' in \'ann/shop\'"}')
-        plan = applymod.plan(self.jobs(self.OWNED % "role:maintainer"))
+        plan = applymod.plan(self.jobs(self.OWNED % "role:maintainer"), check_owner=True)
         self.assertEqual([c.action for c in plan.changes if c.job == "t"], ["add"])
         self.assertIn("WARNING owner role:maintainer does not resolve from", self._t(plan))
         self.assertIn("no role 'maintainer' in 'ann/shop'", self._t(plan))
@@ -1859,39 +1859,52 @@ class ApplyTests(unittest.TestCase):
 
     def test_an_axos_reason_is_one_printable_line(self):
         self._axos_check(1, json.dumps({"ok": False, "reason": "no role: x\n  + add  evil/job   a plan line \x1b[2K\x1b[1Agone"}))
-        detail = self._t(applymod.plan(self.jobs(self.OWNED % "role:maintainer")))
+        detail = self._t(applymod.plan(self.jobs(self.OWNED % "role:maintainer"), check_owner=True))
         self.assertIn("no role: x", detail)
         self.assertNotIn("\n", detail)
         self.assertNotIn("\x1b", detail)
         self.assertNotIn("evil/job", detail)
 
+    def test_a_plan_without_check_owner_starts_no_axos(self):
+        self._axos_check(1, '{"ok":false,"reason":"nope"}')
+        plan = applymod.plan(self.jobs(self.OWNED % "role:maintainer"), by_hand=False)  # the tick's call
+        self.assertNotIn("does not resolve", self._t(plan))
+        self.assertEqual(self._calls(), [])
+
+    def test_two_jobs_with_the_same_owner_and_folder_make_one_axos_call(self):
+        self._axos_check(1, '{"ok":false,"reason":"nope"}')
+        body = self.OWNED % "role:maintainer" + (self.OWNED % "role:maintainer").replace("[job.t]", "[job.u]")
+        plan = applymod.plan(self.jobs(body), check_owner=True)
+        self.assertEqual(len(self._calls()), 1)
+        self.assertEqual(sum("does not resolve" in c.detail for c in plan.changes), 2)
+
     def test_a_resolvable_axos_owner_gets_no_warning(self):
         self._axos_check(0)
-        plan = applymod.plan(self.jobs(self.OWNED % "role:ann"))
+        plan = applymod.plan(self.jobs(self.OWNED % "role:ann"), check_owner=True)
         self.assertNotIn("does not resolve", self._t(plan))
         self.assertEqual(len(self._calls()), 1)
 
     def test_an_owner_that_is_no_axos_address_never_calls_axos(self):
         self._axos_check(1, '{"ok":false,"reason":"x"}')
-        plan = applymod.plan(self.jobs(self.OWNED % "ann"))
+        plan = applymod.plan(self.jobs(self.OWNED % "ann"), check_owner=True)
         self.assertNotIn("does not resolve", self._t(plan))
         self.assertEqual(self._calls(), [])
 
     def test_an_axos_check_that_cannot_run_adds_nothing(self):
         for code in (2, 127):  # an older axos without the flag, or any other exit
             self._axos_check(code, "unknown flag")
-            self.assertNotIn("does not resolve", self._t(applymod.plan(self.jobs(self.OWNED % "role:ann"))))
+            self.assertNotIn("does not resolve", self._t(applymod.plan(self.jobs(self.OWNED % "role:ann"), check_owner=True)))
         feed = state.read_spec("this-mac", "board-feed")
         feed["tools"]["axos"] = str(self.tmp / "gone")  # OSError
         state.write_spec(feed)
-        self.assertNotIn("does not resolve", self._t(applymod.plan(self.jobs(self.OWNED % "role:ann"))))
+        self.assertNotIn("does not resolve", self._t(applymod.plan(self.jobs(self.OWNED % "role:ann"), check_owner=True)))
 
     def test_an_unchanged_job_is_not_checked(self):
         self._axos_check(1, '{"ok":false,"reason":"nope"}')
         body = self.OWNED % "role:ann"
         applymod.execute(applymod.plan(self.jobs(body)))
         (self.tmp / "axoscheck.log").unlink(missing_ok=True)
-        plan = applymod.plan(self.jobs(body))
+        plan = applymod.plan(self.jobs(body), check_owner=True)
         self.assertEqual([c.action for c in plan.changes if c.job == "t"], ["unchanged"])
         self.assertEqual(self._calls(), [])
 

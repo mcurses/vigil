@@ -49,7 +49,7 @@ def _retired_settings() -> None:
 
 def cmd_diff(args) -> int:
     _retired_settings()
-    plan = applymod.plan(_project(args), force=args.force)
+    plan = applymod.plan(_project(args), force=args.force, check_owner=True)
     _print_plan(plan, verbose=True)
     if plan.conflicts:
         print("\nconflicts: vigil apply would stop; resolve them or pass --force")
@@ -86,7 +86,7 @@ def cmd_apply(args) -> int:
               "would import that code at each fire: apply with the installed vigil, or pass --from-checkout to mean it",
               file=sys.stderr)
         return 1
-    plan = applymod.plan(project, force=args.force, by_hand=tty and not yes)
+    plan = applymod.plan(project, force=args.force, by_hand=tty and not yes, check_owner=True)
     if plan.conflicts:
         _print_plan(plan, verbose=True)
         sys.stdout.flush()
@@ -178,7 +178,7 @@ def cmd_apply_all(args) -> int:
             print(f"\n{where}: refused: {str(e)[:300]}")
             refused.append((where, "its job file is gone or does not load"))
             continue
-        plan = applymod.plan(project, by_hand=tty and not yes)
+        plan = applymod.plan(project, by_hand=tty and not yes, check_owner=True)
         for c in plan.changes:
             if own(c):
                 own_changes.setdefault((c.project, c.job), c)
