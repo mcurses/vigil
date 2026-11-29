@@ -382,7 +382,11 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
             out.append(f"{_name(p, root)}: git failed: {_short_error(str(e))}")
             continue
         if not in_head:
-            out.append(f"{_name(p, root)}: not in the last commit")
+            # a file git ignores can never be committed, so "commit it" would be no way out: say so and name the one
+            ignored = _git(repo, "check-ignore", "-q", "--", rel).returncode == 0
+            out.append(f"{_name(p, root)}: ignored by git, so no commit can hold it; only `vigil apply` in {root} "
+                       f"on a terminal records it, or move it out of the folder" if ignored
+                       else f"{_name(p, root)}: not in the last commit")
         elif not same:
             out.append(f"{_name(p, root)}: differs from the last commit")
     return out

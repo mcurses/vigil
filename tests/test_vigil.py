@@ -4187,6 +4187,17 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(rep["folders"][0]["state"], "uncommitted")
         self.assertIn(".claude/settings.json: not in the last commit", rep["folders"][0]["detail"])
         self.assertIsNone(state.read_spec("demo", "critic"))
+        # a file git ignores can never be committed: the detail says so and names the way out instead
+        (self.proj / ".gitignore").write_text(".claude/settings.json\n")
+        self.git("add", ".gitignore")
+        self.git("commit", "-q", "-m", "ignore")
+        detail = sync.run_once()["folders"][0]["detail"]
+        self.assertIn(".claude/settings.json: ignored by git, so no commit can hold it", detail)
+        self.assertIn("`vigil apply` in", detail)
+        self.assertNotIn("not in the last commit", detail)
+        (self.proj / ".gitignore").unlink()
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "unignore")
         (self.proj / ".claude" / "settings.json").unlink()
         (self.proj / ".claude").rmdir()
         # an agent job working in another repository: that folder's settings are gated against that repository
