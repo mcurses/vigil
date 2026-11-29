@@ -600,7 +600,9 @@ def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
         if trouble:
             items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0],
                           "detail": trouble})
-        if j.get("drift"):  # its folder drifted since apply: it waits for the person's `vigil apply`, whatever its state
+        if j.get("stopped"):  # refused until the person's `vigil apply`, whatever its state: the one item says it all
+            items.insert(0, {"label": f"{j['project']}/{j['job']}", "state": "warn", "detail": j["stopped"]})
+        elif j.get("drift"):  # drifted since apply, the next run going ahead
             items.append({"label": f"{j['project']}/{j['job']}", "state": "warn",
                           "detail": config.short_paths(f"drift: {j['drift']}")})
     if sync and sync.get("on"):

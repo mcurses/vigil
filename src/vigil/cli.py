@@ -319,6 +319,9 @@ def cmd_status(args) -> int:
         print()
         return 0
     now = state.parse_iso(data["generated_at"])
+    for j in data["jobs"]:  # a job stopped until the person's apply comes before anything else
+        if j.get("stopped"):
+            print(j["stopped"])
     rows = [("JOB", "KIND", "STATE", "SCHEDULE", "LAST RUN", "RESULT", "TOOK", "NEXT", "OWNER")]
     for j in data["jobs"]:
         result = j["last_result"] or "-"
@@ -360,7 +363,7 @@ def cmd_status(args) -> int:
             print(f"note: {j['project']}/{j['job']}: {j['recorded']}")
             statusmod.mark_recorded_shown(j["project"], j["job"])
     for j in data["jobs"]:  # an unattended job whose folder drifted since apply: what its next run does, how to approve
-        if j.get("drift"):
+        if j.get("drift") and not j.get("stopped"):  # a stopped job's item was printed first
             print(f"drift: {j['project']}/{j['job']}: {j['drift']}")
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
@@ -376,7 +379,7 @@ def cmd_status(args) -> int:
 
     split = board.failures(data["jobs"], data.get("sync"))
     folders = board.apply_folders(split)
-    if len(folders) > 1:  # one command for them all, not a path each (the drift lines above name the folders)
+    if len(folders) > 1:  # one command for them all, not a path each (the stopped lines above name the folders)
         print(f"approval: {board.all_folders_words(len(folders))}")
     sync = data.get("sync") or {}
     if sync.get("on") and not args.project and not args.owner:

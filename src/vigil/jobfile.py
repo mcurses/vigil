@@ -609,14 +609,22 @@ def unresolved_programs(spec: dict) -> str | None:
     return f"bare program name {', '.join(bare)}, looked up at each run: re-record with {where}"
 
 
-def changed_programs(spec: dict) -> str | None:
-    """The recorded programs whose bytes changed since apply, in one sentence; None when all are as recorded, or none
-    is recorded (an older vigil's spec, until the tick records it). A run of any job refuses while it says something."""
-    changed = []
+def changed_program_files(spec: dict) -> list[tuple[str, str | None]]:
+    """[(path, sha now)] of the recorded programs whose bytes differ from what apply recorded; the sha is None for a
+    program that is gone."""
+    out = []
     for f, sha in (spec.get("programs") or {}).items():
         now = _sha(_file_bytes(Path(f))) if os.path.isfile(f) else None
         if not sha_matches(sha, now):
-            changed.append(f"{f} ({'gone' if now is None else f'sha {now[:12]}, not {sha[:12]}'})")
+            out.append((f, now))
+    return out
+
+
+def changed_programs(spec: dict) -> str | None:
+    """The recorded programs whose bytes changed since apply, in one sentence; None when all are as recorded, or none
+    is recorded (an older vigil's spec, until the tick records it). A run of any job refuses while it says something."""
+    changed = [f"{f} ({'gone' if now is None else f'sha {now[:12]}, not {spec['programs'][f][:12]}'})"
+               for f, now in changed_program_files(spec)]
     if not changed:
         return None
     from vigil.sync import how_to_record  # sync imports this module

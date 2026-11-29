@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
+import shlex
+import subprocess
 from pathlib import Path
 
-from vigil import launchd, state
-from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, this_host
+from vigil import config, launchd, state
+from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, changed_program_files, this_host
 from vigil.runner import _same_process, healthy_life_s, known_needs
 from vigil.schedule import Schedule
 
@@ -148,7 +151,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
                      "was the gate" if (rc := spec.get("programs_from_commit")) and not rc.get("shown") else None),
         # an unattended job's files drifted since apply: what its next run does, and the approve command; next_refused
         # says, as a field, that the next run is refused until the person's `vigil apply`
-        **_notes(spec),  # drift and launcher notes: shown when a run stops or changes, quiet when only an upgrade records
+        **_notes(spec, hb, now),  # drift and launcher notes: shown when a run stops or changes, quiet when only an upgrade records
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
@@ -177,7 +180,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
-    "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "quiet", "launcher", "launcher_source", "unhashed",
+    "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
@@ -237,17 +240,112 @@ def _launcher(spec: dict) -> dict:
     return out
 
 
-def _notes(spec: dict) -> dict:
-    """The row's drift, next_refused, launcher and quiet fields (`_drift_and_refused`, `_launcher`): a launcher an
+def _notes(spec: dict, hb: dict, now: dt.datetime) -> dict:
+    """The row's drift, next_refused, stopped, launcher and quiet fields (`_shown`, `_launcher`): a launcher an
     older vigil wrote runs as before (it is quiet unless it names a date)."""
-    drift, refused, quiet = _drift_and_refused(spec)
+    shown, quiet = _shown(spec)
     lau = _launcher(spec)
     older = lau.pop("older_launcher", None)
     if older and dated(older):
         lau["launcher"] = older
     elif older:
         quiet.append({"what": "launcher from an older vigil", "text": older, "fix": "apply"})
-    return {"drift": drift, "next_refused": refused, "quiet": quiet or None, **lau}
+    refused = any(r for _t, r, _w in shown)
+    return {"drift": "; ".join(t for t, _r, _w in shown) or None, "next_refused": refused,
+            "stopped": stopped_item(spec, hb, [w for _t, _r, w in shown], now) if refused else None,
+            "quiet": quiet or None, **lau}
+
+
+def _at(t: dt.datetime, now: dt.datetime) -> str:
+    t = t.astimezone()
+    return t.strftime("%H:%M") if t.date() == now.astimezone().date() else t.strftime("%a %d %b %H:%M")
+
+
+def _first_refused(project: str, job: str, hb: dict) -> dt.datetime | None:
+    """When the current spell of failed runs began: the heartbeat's `failing_since` while no ok run came after it, else
+    the first failed run after the last ok in the run records. None when the last run did not fail."""
+    if hb.get("last_result") != "failed" or not hb.get("consecutive_failures"):
+        return None
+    try:
+        since, ok = state.parse_iso(hb.get("failing_since")), state.parse_iso(hb.get("last_ok"))
+    except (ValueError, TypeError):
+        since = ok = None
+    if since and since.tzinfo and not (ok and ok > since):
+        return since
+    first = None
+    try:
+        lines = (state.job_dir(project, job) / "runs.jsonl").read_text().splitlines()[-200:]
+    except (OSError, UnicodeDecodeError):
+        lines = []
+    for line in reversed(lines):
+        try:
+            r = json.loads(line)
+            if r.get("result") == "ok":
+                break
+            if r.get("result") in ("failed", "timeout"):
+                first = state.parse_iso(r.get("start")) or first
+        except (ValueError, AttributeError, TypeError):
+            continue
+    return first
+
+
+def _commit_words(root: str, f: str) -> str | None:
+    """Who committed a program file and when, from git alone ("committed by ann 2 hours ago"), "not committed" for
+    a file whose change no commit holds; None when git cannot say (no repository, no git)."""
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+
+    def git(*args: str) -> str | None:
+        try:
+            r = subprocess.run(["git", "-C", root, *args, "--", f], capture_output=True, text=True, timeout=5, env=env)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return r.stdout.strip() if r.returncode == 0 else None
+
+    dirty = git("status", "--porcelain")
+    if dirty is None:
+        return None
+    if dirty:
+        return "not committed"
+    last = git("log", "-1", "--format=%an\x1f%cr")
+    who, _, when = (last or "").partition("\x1f")
+    clean = lambda t: "".join(c for c in t if c.isprintable())[:40].strip()  # git's text, not vigil's: bounded
+    return f"committed by {clean(who)} {clean(when)}" if who and when else None
+
+
+def _changed_words(spec: dict) -> str | None:
+    """Which program file changed since apply, with who committed the change when git can say."""
+    changed = changed_program_files(spec)
+    if not changed:
+        return None
+    root = spec.get("root") or ""
+    parts = []
+    for f, now in changed:
+        rel = os.path.relpath(f, root) if root and f.startswith(root.rstrip("/") + "/") else config.short(f)
+        if now is None:
+            parts.append(f"{rel} is gone since you approved it")
+            continue
+        by = _commit_words(root, f) if root and os.path.isdir(root) else None
+        parts.append(f"its program {rel} changed since you approved it" + (f" ({by})" if by else ""))
+    return "; ".join(parts)
+
+
+def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime) -> str:
+    """The one item for a job whose next run is refused until the person's `vigil apply`: which job, since when (the
+    first refused run, or that the next one will be), what changed, and the command. Built only from vigil's own
+    fields and git; the job's output and error text never enter it. The board, `vigil status` and the owner's note
+    all print this string."""
+    name = f"{spec['project']}/{spec['job']}"
+    since = _first_refused(spec["project"], spec["job"], hb)
+    lead = f"{name} is stopped since {_at(since, now)}" if since else f"{name} is stopped, its next run will be refused"
+    root = spec.get("root")
+    cmd = "vigil apply" if spec.get("builtin") or not root else f"cd {folder_arg(root)} && vigil apply"
+    return config.short_paths(f"{lead}: {'; '.join(reasons)}. Run: {cmd}")
+
+
+def folder_arg(root: str) -> str:
+    """A folder for a command line: ~ kept readable where it is plain, quoted otherwise."""
+    short = config.short(root)
+    return "~/" + shlex.quote(short[2:]) if short.startswith("~/") else shlex.quote(root)
 
 
 def _claude_files(spec: dict, hb: dict) -> list[str] | None:
@@ -286,9 +384,9 @@ def dated(text: str | None) -> bool:
     return bool(text and _DATED.search(text))
 
 
-def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
-    """(the drift sentence that stops or changes a run, whether the next run is refused until the person's `vigil
-    apply`, the quiet notes). Every note vigil makes about a job's record falls in one of two kinds:
+def _shown(spec: dict) -> tuple[list[tuple[str, bool, str]], list[dict]]:
+    """([(sentence, refused, the reason as the stopped item says it)] for what stops or changes a run, the quiet
+    notes); refused: the next run is refused until the person's `vigil apply`. Every note vigil makes about a job's record falls in one of two kinds:
 
     shown: what stops or refuses a run, or changes what it does, and every note that names a date. A spec of a shape
     the wrapper does not run (`runner.spec_unreadable`: the run refuses), a moved folder (refused), a changed program (refused
@@ -305,18 +403,18 @@ def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
     from vigil.runner import spec_unreadable
 
     quiet: list[dict] = []
-    shown: list[tuple[str, bool]] = []
+    shown: list[tuple[str, bool, str]] = []
     unreadable = spec_unreadable(spec)  # a shape the wrapper does not run: the run's own sentence
     if unreadable:
-        shown.append((unreadable, True))
+        shown.append((unreadable, True, unreadable))
     moved = moved_folders(spec)
     if moved:
-        shown.append((moved, True))
+        shown.append((moved, True, moved))
     changed = changed_programs(spec)
     if changed:
         from vigil.sync import picks
 
-        shown.append((changed, not (spec.get("root") and picks(spec["root"]))))
+        shown.append((changed, not (spec.get("root") and picks(spec["root"])), _changed_words(spec) or changed))
     if spec.get("protected"):
         text = unrecorded_granted()
         if text:
@@ -324,16 +422,20 @@ def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
     out: dict = {}
     text = drift_note(spec, out) if spec.get("kind") == "agent" else None
     if text:  # an agent folder an older vigil recorded too: a check switched off is shown, never quiet
-        shown.append((text, bool(out.get("refused"))))
+        shown.append((text, bool(out.get("refused")), out.get("reason", text)))
     text = unresolved_programs(spec)
     if text:
         quiet.append({"what": "bare program name looked up at each run", "text": text, "fix": "apply"})
     for q in [q for q in quiet if dated(q["text"])]:
         quiet.remove(q)
-        shown.append((q["text"], False))
-    if not shown:
-        return None, False, quiet
-    return "; ".join(t for t, _ in shown), any(r for _, r in shown), quiet
+        shown.append((q["text"], False, q["text"]))
+    return shown, quiet
+
+
+def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
+    """(the drift sentence of `_shown`, whether the next run is refused, the quiet notes)."""
+    shown, quiet = _shown(spec)
+    return "; ".join(t for t, _r, _w in shown) or None, any(r for _t, r, _w in shown), quiet
 
 
 def _session_words(agent_state: str | None) -> str | None:
@@ -355,7 +457,6 @@ def _session_words(agent_state: str | None) -> str | None:
 def quiet_lines(jobs: list[dict]) -> list[str]:
     """`vigil status -v`: the quiet notes, one line per folder ("~/x: launcher from an older vigil (2 jobs), bare
     program name looked up at each run (1 job): `vigil apply --all` records them"), and the machine-wide one once."""
-    from vigil import config
     from vigil.sync import picks
 
     folders: dict[str, dict[str, int]] = {}

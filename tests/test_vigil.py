@@ -510,6 +510,12 @@ os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+def board_press_items(rows):
+    from vigil import press
+
+    return press.fix_items(rows, None, {})[0]
+
+
 class ApplyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
@@ -924,7 +930,9 @@ class ApplyTests(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["status"])
-        self.assertIn("drift: demo/tick: recorded by another vigil", out.getvalue())
+        self.assertTrue(out.getvalue().startswith("demo/tick is stopped since "), out.getvalue())
+        self.assertIn(f"recorded by another vigil: run `vigil apply` in {spec['root']}", out.getvalue())
+        self.assertNotIn("drift:", out.getvalue())
 
     def test_apply_stamps_the_spec_shape_and_rerecords_another_vigils_spec(self):
         """The architecture critic, 2026-11-25, finding 5: apply writes spec_shape; a spec of a shape this vigil does
@@ -1404,12 +1412,62 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(row["state"], "failing")
         for items in (board.attention_items([row]),
                       fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())["fixes"][1]["items"]):
-            self.assertTrue(any(i["state"] == "bad" and "the program it runs changed since apply" in i["detail"]
-                                for i in items), items)
+            self.assertTrue(any("demo/plain is stopped" in i["detail"] and "its program tick.sh changed since you "
+                                "approved it" in i["detail"] for i in items), items)
         changes = [c for c in applymod.plan(load(self.proj / "vigil" / "jobs.toml")).changes if c.action != "unchanged"]
         self.assertEqual(sorted(c.job for c in changes), ["guarded", "plain"])  # apply records the new bytes
         applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml")))
         self.assertEqual(runner.run_job(state.read_spec("demo", "plain"), "manual"), 0)
+
+    def test_a_stopped_job_is_one_item_with_the_job_since_when_what_changed_who_and_the_command(self):
+        """A job whose next run is refused until the person's apply reads as one sentence in status, on the board and
+        in the owner's note: which job, since when, which file changed and who committed it, and the command."""
+        import contextlib
+        import io
+
+        from vigil import board
+        from vigil.cli import main
+
+        git = lambda *a: subprocess.run(["git", "-C", str(self.proj), "-c", "user.name=ann", "-c", "user.email=ann@x",
+                                         *a], check=True, capture_output=True)
+        git("init", "-q")
+        (self.proj / "tick.sh").write_text("echo one\n")
+        applymod.execute(applymod.plan(self.jobs("""
+            project = "demo"
+            [job.plain]
+            kind = "script"
+            run = ["/bin/sh", "tick.sh"]
+            every = "1h"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+        """)))
+        git("add", ".")
+        git("commit", "-qm", "one")
+        self.assertIsNone(statusmod.collect()["jobs"][0]["stopped"])
+        (self.proj / "tick.sh").write_text("echo two\n")
+        spec = state.read_spec("demo", "plain")
+        row = statusmod.collect()["jobs"][0]
+        short = _config.short(str(self.proj.resolve()))
+        # not refused yet, not committed
+        self.assertEqual(row["stopped"], f"demo/plain is stopped, its next run will be refused: its program tick.sh "
+                         f"changed since you approved it (not committed). Run: cd {short} && vigil apply")
+        git("commit", "-qam", "two")
+        self.assertEqual(runner.run_job(spec, "manual"), 2)
+        row = statusmod.collect()["jobs"][0]
+        self.assertRegex(row["stopped"], r"^demo/plain is stopped since \d\d:\d\d: its program tick\.sh changed since "
+                         r"you approved it \(committed by ann \d+ seconds? ago\)\. Run: cd " + re.escape(short) + " && vigil apply$")
+        self.assertNotIn("sha", row["stopped"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(lines[0], row["stopped"])  # before the table
+        self.assertTrue(lines[1].startswith("JOB"), lines[1])
+        self.assertNotIn("drift:", out.getvalue())  # said once
+        self.assertEqual(board.attention_items([row])[0]["detail"], row["stopped"])
+        item = board_press_items([row])[0]
+        self.assertIn(row["stopped"], item["detail"])
 
     def test_a_bare_program_name_is_resolved_at_apply_and_an_unknown_one_refused(self):
         """The security review of 2026-11-16, second run, finding 6: a bare run[0] was looked up on the PATH at each
@@ -3688,6 +3746,21 @@ class AutoTellTests(unittest.TestCase):
         self.assertIn("waits for the person's yes on a terminal on ", self.body())
         self.assertIn("`vigil status` there names the command", self.body())
 
+    def test_a_stopped_job_is_told_as_stopped_with_the_same_item_text(self):
+        item = ("demo/j is stopped since 09:14: its program sync.sh changed since you approved it (committed by ann "
+                "2 hours ago). Run: cd ~/shop && vigil apply")
+        lines = self.go(every=3600, consecutive_failures=1, next_refused=True, stopped=item)
+        self.assertEqual(len(lines), 1, lines)
+        argv = self.log("axos")[0]
+        summary = argv[argv.index("--summary") + 1]
+        self.assertTrue(summary.startswith("vigil: demo/j is STOPPED since 09:14: its program sync.sh changed"), summary)
+        self.assertNotIn("keeps failing", summary)
+        self.assertIn(item.split(". Run:")[0] + ".", self.body())
+        self.assertNotIn("vigil apply", self.body())  # a note that leaves the Mac names no consent command
+        self.assertIn("waits for the person's yes on a terminal on ", self.body())
+        self.assertIn("`vigil status` there names the command", self.body())
+        self.assertNotIn("Failing since", self.body())
+
     def test_a_heartbeat_needs_field_names_no_command_and_does_not_tell_at_once(self):
         for needs in ("apply", "trust", "login"):
             state.update_heartbeat("demo", "j", failing_since=None, fail_seen=0, told_at=None, last_needs=needs)
@@ -4797,7 +4870,7 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("CLAUDE.local.md", row["drift"])
         for where in (items, strip):
             self.assertTrue(any(i["state"] == "bad" and "CLAUDE.local.md" in i["detail"] for i in where), where)
-            self.assertTrue(any("drift: " in i["detail"] and "vigil apply" in i["detail"] for i in where), where)
+            self.assertTrue(any("is stopped" in i["detail"] and "vigil apply" in i["detail"] for i in where), where)
         for mode in ("auto", "acceptEdits"):
             with self.subTest(mode=mode):
                 spec = self.spec(permission=mode, folder_settings=fs)
@@ -5753,11 +5826,11 @@ class AgentRunTests(unittest.TestCase):
             self.assertIn("the folder's Claude files changed since apply (.mcp.json)", row["drift"])
             self.assertIn(f"approve with `vigil apply` in {self.repo}", row["drift"])
             w = fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())
-            item = next(i for i in w["fixes"][1]["items"] if "drift:" in i["detail"])  # with its "unloaded" line
+            item = next(i for i in w["fixes"][1]["items"] if "is stopped" in i["detail"])  # with its "unloaded" line
             self.assertEqual(item["title"], "demo/daily")
-            self.assertEqual(item["state"], "warn")  # waits for the person, like a session that waits
-            self.assertIn("drift: the next run is refused", item["detail"])
-            self.assertIn("vigil apply", item["detail"])
+            self.assertIn(item["state"], ("warn", "bad"))  # waits for the person
+            self.assertIn("the next run is refused", item["detail"])
+            self.assertEqual(item["steps"][0]["command"], f"cd {self.repo} && vigil apply")
             self.assertEqual(w["summary"][1]["figures"][2]["value"], 1)  # one job for him: unloaded, and drifted
             # an attended job's run reads the other files as they are; the changed local settings it leaves out too
             # (2026-11-17, finding 1d), and status says so

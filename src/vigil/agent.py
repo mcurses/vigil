@@ -477,9 +477,11 @@ def drift_note(spec: dict, out: dict | None = None) -> str | None:
     if not (v and v["refused"]) and spec.get("kind") == "agent" and any(r is None for _w, _f, r in session_folders(spec)):
         return f"recorded by an older vigil: run `vigil apply` in {spec['root']}"
     if v and v["refused"]:
+        reason = f"the next run is refused: {'; '.join(v['drift'] + v['why'])}"
         if out is not None:
             out["refused"] = True  # the board's headline reads this, not the sentence
-        return f"the next run is refused: {'; '.join(v['drift'] + v['why'])}; approve with `vigil apply` in {spec['root']}"
+            out["reason"] = reason  # the stopped item says it without the command, which it names itself
+        return f"{reason}; approve with `vigil apply` in {spec['root']}"
     if v and v["unattended"]:
         lead = claude_local_note(spec)
         return (f"{lead}; " if lead else "") + f"the next run goes ahead: {describe_tolerated(v['tolerated'], spec['root'])}"

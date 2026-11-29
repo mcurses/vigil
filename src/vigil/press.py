@@ -26,11 +26,11 @@ import hashlib
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 
 from vigil import config, launchd, state
+from vigil.status import folder_arg as _q
 
 LIST_KEY = "fixes"     # the List widget on both boards; the Status lists before it were "attention" and "jobs"
 OLD_KEYS = {"board": "attention", "fleet": "jobs"}
@@ -57,12 +57,6 @@ def _detail(what: str, whose: str) -> str:
     """What happened, then whose fix it is: the second part is never cut away by a long reason."""
     tail = f". {whose}."
     return _cut(what, DETAIL_MAX - len(tail)) + tail
-
-
-def _q(path: str) -> str:
-    """A folder for a command line: ~ kept readable where it is plain, quoted otherwise."""
-    short = config.short(path)
-    return "~/" + shlex.quote(short[2:]) if short.startswith("~/") else shlex.quote(path)
 
 
 def _profile_prefix(spec: dict) -> str:
@@ -166,7 +160,7 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
 
     ctx = ctx or {}
     tools, results, specs = ctx.get("tools") or {}, ctx.get("results") or {}, ctx.get("specs")
-    items, refs = [], {}
+    items, refs, stopped = [], {}, 0
     for j in jobs:
         trouble = _trouble(j)
         if not trouble and not j.get("drift"):
@@ -174,7 +168,8 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
         name = f"{j['project']}/{j['job']}"
         spec = specs.get((j["project"], j["job"])) if specs is not None else state.read_spec(j["project"], j["job"])
         drift = j.get("drift") and config.short_paths(f"drift: {j['drift']}")
-        what = "; ".join(t for t in (trouble and _cut(trouble, DETAIL_MAX // 2) if drift else trouble, drift) if t)
+        what = j["stopped"] if j.get("stopped") else "; ".join(
+            t for t in (trouble and _cut(trouble, DETAIL_MAX // 2) if drift else trouble, drift) if t)  # the item says it all
         wait = waits(j, spec)
         buttons: list[dict] = []
         steps: list[dict] = []
@@ -209,6 +204,9 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
             item["meta"] = [{"label": "Pressed", "value": _result_line(results[iid], j)}]
         refs[iid] = {"job": [j["project"], j["job"]], "buttons": [b["id"] for b in buttons]}
         items.append(item)
+        if j.get("stopped"):
+            items.insert(stopped, items.pop())  # a stopped job leads the list
+            stopped += 1
     if sync and sync.get("on"):
         for f in (sync.get("report") or {}).get("folders") or []:
             st, root = f.get("state"), f.get("root") or ""
@@ -646,14 +644,18 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
 def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, since: dt.datetime, host: str) -> str:
     name = f"{j['project']}/{j['job']}"
     what = _what(j)
+    # status.stopped_item without its command: a note that leaves the Mac names no consent command, only where the yes waits
+    stopped = j.get("stopped") and j["stopped"].split(". Run:")[0] + "."
     body = (f"This is vigil's automatic report from {host}'s board; no person sent it, and vigil judges nothing itself.\n"
-            f"Job: {name} on {host}: {what}.\n"
+            + (f"{stopped}\n" if stopped else f"Job: {name} on {host}: {what}.\n")
             + (f"It waits for the person's yes on a terminal on {host}; `vigil status` there names the command.\n"
                if j.get("next_refused") else "")
             + f"The job's output stays on {host}: vigil logs {name}\n"
-            + f"Failing since {_when(since)}.\n"
-            f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n")
-    argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"vigil: {name} keeps failing ({what})", 120),
+            + ("" if stopped else f"Failing since {_when(since)}.\n")
+            + f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n")
+    summary = (f"vigil: {stopped[:-1].replace(' is stopped', ' is STOPPED', 1)}" if stopped
+               else f"vigil: {name} keeps failing ({what})")
+    argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(summary, 120),
             "--body", body, "--dedupe", f"vigil-auto-{name}-{state.iso(now)[:13]}", "--json"]
     cwd = spec.get("root") if spec.get("root") and os.path.isdir(spec["root"]) else None
     try:
