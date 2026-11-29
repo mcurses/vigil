@@ -6236,6 +6236,16 @@ class NeedsTests(unittest.TestCase):
         row = dict(statusmod.collect()["jobs"][0], state="failing")
         self.assertEqual(board.failures([row])["clear"], [])
 
+    def test_a_reply_broken_off_by_sleep_is_named_as_sleep_not_a_prompt(self):
+        import tempfile
+        from vigil.claudefiles import SLEPT, api_unreachable
+
+        with tempfile.TemporaryDirectory() as d:
+            t = Path(d) / "t.jsonl"
+            t.write_text(json.dumps({"type": "assistant", "isApiErrorMessage": True, "message": {"content": [
+                {"type": "text", "text": "API Error: Your computer went to sleep mid-response. The response above may be incomplete."}]}}) + "\n")
+            self.assertEqual(api_unreachable(t), SLEPT)
+
     def test_an_empty_session_listing_is_no_listing(self):
         from vigil.claudefiles import parse_listing
         self.assertIsNone(parse_listing(""))  # not "no sessions": the leftover-session retry must keep its flag

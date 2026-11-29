@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from vigil import config, state
-from vigil.claudefiles import (api_unreachable, axos_installed, config_json, listing_note, parse_listing,
+from vigil.claudefiles import (SLEPT, api_unreachable, axos_installed, config_json, listing_note, parse_listing,
                                profile_dir, transcript_path, turn_state, unfollowable)
 from vigil.jobfile import FRAMING
 
@@ -792,6 +792,9 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                 if size >= 0 and size != api_read and (ended or now - api_since >= api_quiet_seconds()):
                     api_read = size
                     down = api_unreachable(tp)
+                    if down == SLEPT:
+                        return "failed", 1, ("the Mac went to sleep mid-response and the session's reply broke off; "
+                                             "not a prompt, the next run starts afresh")
                     if down:
                         return "failed", 1, f"the session could not reach the API ({down})"
             if done_since is not None and item.get("state") == "stopped":

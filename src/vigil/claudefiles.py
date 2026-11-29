@@ -276,10 +276,11 @@ def denied_tools(path: Path) -> set[str]:
         return set()
 
 
+SLEPT = "went to sleep mid-response"  # the Mac slept; Claude Code then leaves the session idle, which lists as blocked
 # the connection failures Claude Code names in the error reply it writes itself (marked isApiErrorMessage in the
 # transcript); the run's reason carries only the canonical word, never the reply's text
 _NO_API_WORDS = ("ENOTFOUND", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH",
-                 "ENETDOWN", "Can't reach the API", "Connection error", "Unable to connect")
+                 "ENETDOWN", "Can't reach the API", "Connection error", "Unable to connect", SLEPT)
 
 
 def api_unreachable(path: Path) -> str | None:
