@@ -1814,6 +1814,78 @@ class ApplyTests(unittest.TestCase):
         from vigil.jobfile import this_host
         self.assertIn(f"({this_host()}; 'mac' and 'any' match it too)", plan.changes[0].detail)
 
+    def _axos_check(self, code: int, says: str = "", log: bool = True):
+        """A feed that recorded a fake axos whose `send --check` exits `code` and prints `says` on stdout."""
+        from vigil import board
+
+        script = self.tmp / "axoscheck"
+        script.write_text(f"#!{sys.executable}\nimport sys, json\n"
+                          f"open({str(self.tmp / 'axoscheck.log')!r}, 'a').write(json.dumps(sys.argv[1:] + [__import__('os').getcwd()]) + '\\n')\n"
+                          f"print({says!r})\nsys.exit({code})\n")
+        script.chmod(0o755)
+        board.connect("ann/mac/vigil")
+        feed = state.read_spec("this-mac", "board-feed")
+        feed["tools"]["axos"] = str(script)
+        state.write_spec(feed)
+
+    def _t(self, plan) -> str:
+        return next(c.detail for c in plan.changes if c.job == "t")
+
+    def _calls(self) -> list:
+        f = self.tmp / "axoscheck.log"
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    OWNED = """
+        [job.t]
+        kind = "script"
+        run = "/usr/bin/true"
+        every = "1h"
+        host = "any"
+        owner = "%s"
+        why = "w"
+    """
+
+    def test_an_axos_owner_that_does_not_resolve_is_a_warning_and_the_job_applies(self):
+        self._axos_check(1, '{"ok":false,"reason":"no role \'maintainer\' in \'max/ensemble\'"}')
+        plan = applymod.plan(self.jobs(self.OWNED % "role:maintainer"))
+        self.assertEqual([c.action for c in plan.changes if c.job == "t"], ["add"])
+        self.assertIn("WARNING owner role:maintainer does not resolve from", self._t(plan))
+        self.assertIn("no role 'maintainer' in 'max/ensemble'", self._t(plan))
+        self.assertEqual(self._calls()[0][:7], ["send", "--check", "--name", "vigil", "--to", "role:maintainer", "--json"])
+        self.assertEqual(os.path.realpath(self._calls()[0][7]), os.path.realpath(self.proj))
+        applymod.execute(plan)
+        self.assertIsNotNone(state.read_spec(next(c.project for c in plan.changes if c.job == "t"), "t"))
+
+    def test_a_resolvable_axos_owner_gets_no_warning(self):
+        self._axos_check(0)
+        plan = applymod.plan(self.jobs(self.OWNED % "role:ann"))
+        self.assertNotIn("does not resolve", self._t(plan))
+        self.assertEqual(len(self._calls()), 1)
+
+    def test_an_owner_that_is_no_axos_address_never_calls_axos(self):
+        self._axos_check(1, '{"ok":false,"reason":"x"}')
+        plan = applymod.plan(self.jobs(self.OWNED % "ann"))
+        self.assertNotIn("does not resolve", self._t(plan))
+        self.assertEqual(self._calls(), [])
+
+    def test_an_axos_check_that_cannot_run_adds_nothing(self):
+        for code in (2, 127):  # an older axos without the flag, or any other exit
+            self._axos_check(code, "unknown flag")
+            self.assertNotIn("does not resolve", self._t(applymod.plan(self.jobs(self.OWNED % "role:ann"))))
+        feed = state.read_spec("this-mac", "board-feed")
+        feed["tools"]["axos"] = str(self.tmp / "gone")  # OSError
+        state.write_spec(feed)
+        self.assertNotIn("does not resolve", self._t(applymod.plan(self.jobs(self.OWNED % "role:ann"))))
+
+    def test_an_unchanged_job_is_not_checked(self):
+        self._axos_check(1, '{"ok":false,"reason":"nope"}')
+        body = self.OWNED % "role:ann"
+        applymod.execute(applymod.plan(self.jobs(body)))
+        (self.tmp / "axoscheck.log").unlink(missing_ok=True)
+        plan = applymod.plan(self.jobs(body))
+        self.assertEqual([c.action for c in plan.changes if c.job == "t"], ["unchanged"])
+        self.assertEqual(self._calls(), [])
+
     def test_untrusted_folder_is_a_warning_in_the_plan(self):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         try:

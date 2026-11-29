@@ -269,6 +269,55 @@ def plan(project: Project, force: bool = False, by_hand: bool = True) -> Plan:
     return p
 
 
+def _recorded_axos() -> str | None:
+    """The axos command a connected feed recorded (the one that tells owners); None when no feed has one."""
+    from vigil.board import KINDS, connected
+    from vigil.jobfile import recorded_tool
+
+    for kind in KINDS:
+        found = recorded_tool(connected(kind), "axos")
+        if found:
+            return found
+    return None
+
+
+def _owner_unresolved(job) -> str | None:
+    """A warning when the job's AXOS owner does not resolve from the job's folder (`axos send --check`). The check is
+    a help, not a gate: when it cannot run or answers anything but 0 or 1, nothing is said."""
+    import json
+    import subprocess
+
+    from vigil import config
+    from vigil.press import axos_address
+
+    owner = job.owner
+    if not owner or not axos_address(owner):
+        return None
+    axos = _recorded_axos()
+    if not axos:
+        return None
+    try:
+        res = subprocess.run([axos, "send", "--check", "--name", "vigil", "--to", owner, "--json"], cwd=str(job.root),
+                             capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if res.returncode != 1:
+        return None
+    reason = None
+    try:
+        data = json.loads(res.stdout)
+        reason = data.get("reason") if isinstance(data, dict) else None
+    except ValueError:
+        pass
+    if not isinstance(reason, str) or not reason.strip():
+        lines = (res.stderr or "").strip().splitlines()
+        reason = lines[-1] if lines else f"exit {res.returncode}"
+    reason = reason.strip()
+    if len(reason) > 200:
+        reason = reason[:199].rstrip() + "…"
+    return f"owner {owner} does not resolve from {config.short_paths(str(job.root))}: {reason}"
+
+
 def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str], by_hand: bool = True) -> Change:
     """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
     spec = job.to_spec()
@@ -348,6 +397,10 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     c.runs_new_code = c.action in ("add", "update", "settings") and runs_new
     if c.runs_new_code and old_spec:
         c.prompt_keys = prompt_only_keys(old_spec, spec)
+    if c.action != "unchanged":  # an unchanged job is not checked
+        unresolved = _owner_unresolved(job)
+        if unresolved:
+            warnings = [*warnings, unresolved]
     if warnings and c.action != "unchanged":
         c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
     return c
