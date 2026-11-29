@@ -176,7 +176,8 @@ def cmd_apply_all(args) -> int:
             project = load(Path(root) / JOB_FILE)
         except (JobFileError, ConfigError, OSError) as e:
             print(f"\n{where}: refused: {str(e)[:300]}")
-            refused.append((where, "its job file is gone or does not load"))
+            gone = not (Path(root) / JOB_FILE).exists()
+            refused.append((where, "its job file is gone" if gone else "its job file was refused, for the reason above"))
             continue
         plan = applymod.plan(project, by_hand=tty and not yes, check_owner=True)
         for c in plan.changes:

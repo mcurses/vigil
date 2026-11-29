@@ -722,6 +722,17 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((code, len(asked)), (1, 1))  # bob's file is still gone
         self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/echo", "other"])
 
+    def test_apply_all_names_a_refused_job_file_as_refused_not_gone(self):
+        """A job file that is there but fails vigil's checks is called refused, never gone."""
+        applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
+        bob = self._other_folder("bob", "bob")
+        applymod.execute(applymod.plan(load(bob / "vigil" / "jobs.toml")))
+        (bob / "vigil" / "jobs.toml").write_text("this is [not toml")
+        code, out, err, asked = self._apply_all(tty=False)
+        self.assertEqual(code, 1)
+        self.assertIn(f"{_config.short(str(bob.resolve()))} not applied: its job file was refused, for the reason above", err)
+        self.assertNotIn("is gone", err)
+
     def _apply_here(self, *flags, tty=False):
         """`vigil apply` typed in the project's folder; returns (exit code, stdout, stderr)."""
         import contextlib
