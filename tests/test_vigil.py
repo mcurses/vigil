@@ -54,7 +54,7 @@ class LandscapeTests(unittest.TestCase):
         login = "m" + "ax"  # pieced together so this file does not match itself
         for f in files:
             text = (root / f).read_text(errors="replace")
-            for pat in ("human:" + login, "role:" + login + "/", login + "/mac", "/Users/" + login):
+            for pat in ("human:" + login, login + "/", "/Users/" + login):
                 if pat in text:
                     hits.append(f"{f}: {pat}")
         self.assertEqual(hits, [])
@@ -1847,11 +1847,11 @@ class ApplyTests(unittest.TestCase):
     """
 
     def test_an_axos_owner_that_does_not_resolve_is_a_warning_and_the_job_applies(self):
-        self._axos_check(1, '{"ok":false,"reason":"no role \'maintainer\' in \'max/ensemble\'"}')
+        self._axos_check(1, '{"ok":false,"reason":"no role \'maintainer\' in \'ann/shop\'"}')
         plan = applymod.plan(self.jobs(self.OWNED % "role:maintainer"))
         self.assertEqual([c.action for c in plan.changes if c.job == "t"], ["add"])
         self.assertIn("WARNING owner role:maintainer does not resolve from", self._t(plan))
-        self.assertIn("no role 'maintainer' in 'max/ensemble'", self._t(plan))
+        self.assertIn("no role 'maintainer' in 'ann/shop'", self._t(plan))
         self.assertEqual(self._calls()[0][:7], ["send", "--check", "--name", "vigil", "--to", "role:maintainer", "--json"])
         self.assertEqual(os.path.realpath(self._calls()[0][7]), os.path.realpath(self.proj))
         applymod.execute(plan)
