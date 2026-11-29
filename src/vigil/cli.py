@@ -108,8 +108,12 @@ def cmd_apply(args) -> int:
             print("\nvigil: nothing applied here; this folder is trusted and the change is committed, so vigil's next "
                   f"tick{f' (every {every})' if every else ''} applies it: nothing to do", file=sys.stderr)
             return 1
+        # say why the tick will not take it either, so nobody waits for a tick that never comes
+        why_not_tick = ("" if syncmod.picks(project.root) else
+                        "; the tick does not apply this folder either, as it is not one of vigil's trusted folders")
         print(f"\nvigil: nothing applied; {applymod.ask_words(asked)} and no terminal is here to "
-              "ask: say to the person what it installs and why, and on their yes run `vigil apply --yes`", file=sys.stderr)
+              f"ask: say to the person what it installs and why, and on their yes run `vigil apply --yes`{why_not_tick}",
+              file=sys.stderr)
         return 1
     if asked and not yes:
         try:

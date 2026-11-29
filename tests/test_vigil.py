@@ -1484,6 +1484,7 @@ class ApplyTests(unittest.TestCase):
                 contextlib.redirect_stderr(err):
             self.assertEqual(main(["apply", "-f", f]), 1)
         self.assertIn("1 job would run new code and no terminal is here to ask", err.getvalue())
+        self.assertIn("the tick does not apply this folder either", err.getvalue())  # not a trusted folder
         self.assertIsNone(state.read_spec("demo", "tick"))
         out = io.StringIO()
         with mock.patch("sys.stdin.isatty", return_value=False), \
@@ -3815,6 +3816,7 @@ class SyncTests(unittest.TestCase):
         code, err = self._apply_off_terminal()
         self.assertEqual(code, 1)
         self.assertIn("1 job would run new code and no terminal is here to ask", err)
+        self.assertIn("the tick does not apply this folder either", err)
         self.assertNotIn(self.TICK_LINE, err)
 
     def test_apply_off_a_terminal_keeps_the_old_line_for_an_uncommitted_change(self):
