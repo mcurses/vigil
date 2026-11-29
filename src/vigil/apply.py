@@ -25,6 +25,7 @@ class Change:
     runs_new_code: bool = False  # an add, or an update that changes what runs: the gate asks about these
     held: str = ""  # a conflict that is the person's yes on a terminal: the reason (`_held`), not something to resolve
     local: bool = False  # held for the folder's untracked CLAUDE.local.md or local settings only (`_local_held`)
+    prompt_keys: list = field(default_factory=list)  # runs_new_code for owner and/or why alone: no command, program, tool or schedule
 
 
 @dataclass
@@ -345,6 +346,8 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         c = Change("unchanged", job.project, job.name, job.label)
     c.spec, c.new_plist = spec, new
     c.runs_new_code = c.action in ("add", "update", "settings") and runs_new
+    if c.runs_new_code and old_spec:
+        c.prompt_keys = prompt_only_keys(old_spec, spec)
     if warnings and c.action != "unchanged":
         c.detail = (c.detail + "; " if c.detail else "") + "WARNING " + "; ".join(warnings)
     return c
@@ -416,6 +419,47 @@ def changes_what_runs(old_spec: dict, spec: dict) -> bool:
     old = _comparable(old_spec) or {}
     new = _as_recorded(old, _comparable(spec) or {})
     return any(old.get(key) is not None and old[key] != (new.get(key) or {}) for key in ("programs", "tools"))
+
+
+_PROMPT_KEYS = {"owner", "why"}
+
+
+def prompt_only_keys(old_spec: dict, spec: dict) -> list[str]:
+    """The keys (owner, why) when they are all that makes `changes_what_runs` true: no command, program, tool, schedule
+    or other key changed. Else []. Words only: it decides nothing about what asks."""
+    if not changes_what_runs(old_spec, spec):
+        return []
+    keys = set(changed_keys(_resolved(old_spec), spec))
+    if (keys & _WHAT_RUNS) - _PROMPT_KEYS or not keys & _PROMPT_KEYS:
+        return []
+    old = _comparable(old_spec) or {}
+    new = _as_recorded(old, _comparable(spec) or {})
+    if any(old.get(k) is not None and old[k] != (new.get(k) or {}) for k in ("programs", "tools")):
+        return []
+    return sorted(keys & _PROMPT_KEYS)
+
+
+def ask_words(changes, prompt: bool = False) -> str:
+    """What the gate asks about, in words: "N jobs would run new code" for a change of what runs, "N job's agent prompt
+    would change (owner)" when owner or why alone changed. `prompt` is the wording after "load": "that would", "whose"."""
+    code = [c for c in changes if not c.prompt_keys]
+    said = [c for c in changes if c.prompt_keys]
+    parts = []
+    if code:
+        n = len(code)
+        parts.append(f"{n} job{'s' if n != 1 else ''} {'that ' if prompt else ''}would run new code")
+    if said:
+        n = len(said)
+        keys = ", ".join(sorted({k for c in said for k in c.prompt_keys}))
+        agent = all((c.spec or {}).get("kind") == "agent" for c in said)
+        noun = "agent prompt" if agent else "owner and why"
+        if prompt:
+            parts.append(f"{n} job{'s' if n != 1 else ''} whose {noun}{'s' if n != 1 and agent else ''} would change ({keys})")
+        elif n == 1:
+            parts.append(f"1 job's {noun} would change ({keys})")
+        else:
+            parts.append(f"{n} jobs' {noun}{'s' if agent else ''} would change ({keys})")
+    return " and ".join(parts)
 
 
 def _launcher_sha(spec: dict) -> str:

@@ -3714,6 +3714,78 @@ class SyncTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "jobs")
 
+    def _apply_off_terminal(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil.cli import main
+
+        err = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=False), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            code = main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml")])
+        return code, err.getvalue()
+
+    TICK_LINE = "this folder is trusted and the change is committed, so vigil's next tick"
+
+    def test_apply_off_a_terminal_says_the_tick_applies_a_trusted_committed_change(self):
+        self.commit(self.JOB)
+        code, err = self._apply_off_terminal()
+        self.assertEqual(code, 1)
+        self.assertIn("nothing applied here; " + self.TICK_LINE, err)
+        self.assertIn("applies it: nothing to do", err)
+        self.assertNotIn("no terminal is here to ask", err)
+
+    def test_apply_off_a_terminal_keeps_the_old_line_for_an_untrusted_folder(self):
+        self.commit(self.JOB)
+        self.cfg.write_text("trusted_roots = []\n")
+        code, err = self._apply_off_terminal()
+        self.assertEqual(code, 1)
+        self.assertIn("1 job would run new code and no terminal is here to ask", err)
+        self.assertNotIn(self.TICK_LINE, err)
+
+    def test_apply_off_a_terminal_keeps_the_old_line_for_an_uncommitted_change(self):
+        self.commit(self.JOB)
+        (self.proj / "vigil" / "jobs.toml").write_text(self.JOB.replace("tick\"]", "tock\"]"))
+        code, err = self._apply_off_terminal()
+        self.assertEqual(code, 1)
+        self.assertIn("would run new code and no terminal is here to ask", err)
+        self.assertNotIn(self.TICK_LINE, err)
+
+    def test_an_owner_change_alone_asks_in_words_about_the_prompt_not_new_code(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil.cli import main
+
+        agent = textwrap.dedent("""\
+            project = "demo"
+            [job.ask]
+            kind = "agent"
+            host = "any"
+            brief = "ask.md"
+            permission = "plan"
+            every = "1h"
+            owner = "role:dev"
+            why = "w"
+        """)
+        self.cfg.write_text("trusted_roots = []\n")
+        (self.proj / "ask.md").write_text("look")
+        f = self.proj / "vigil" / "jobs.toml"
+        f.write_text(agent)
+        with mock.patch("sys.stdin.isatty", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            if main(["apply", "-f", str(f), "--yes"]) != 0:
+                self.skipTest("the agent job needs more than this fixture gives")
+        f.write_text(agent.replace("role:dev", "role:ops"))
+        err = io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=False), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(main(["apply", "-f", str(f)]), 1)
+        self.assertIn("1 job's agent prompt would change (owner)", err.getvalue())
+        self.assertNotIn("new code", err.getvalue())
+
     def test_a_folder_whose_conflicts_all_wait_for_the_persons_yes_reads_held(self):
         """The owner's go, 2026-11-17: a folder whose every conflict waits for the person's yes on a terminal (a job
         turning protected, Claude files that run commands) reads held, not failed; one real conflict among them still

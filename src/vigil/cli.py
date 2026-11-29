@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from vigil import __version__, apply as applymod, config, launchd, runner, state, status as statusmod
+from vigil import __version__, apply as applymod, config, launchd, runner, state, status as statusmod, sync as syncmod
 from vigil.config import ConfigError
 from vigil.jobfile import JobFileError, find_job_file, is_job_ref, load
 from vigil.schedule import ScheduleError, format_duration
@@ -103,14 +103,17 @@ def cmd_apply(args) -> int:
     # `vigil once` passes the entry typed at this terminal; off one, a session typed it, and it asks like any other
     asked = [c for c in plan.changes if c.runs_new_code and not (tty and c.job == getattr(args, "yes_for", None))]
     if asked and not yes and not tty:
-        n = len(asked)
-        print(f"\nvigil: nothing applied; {n} job{'s' if n != 1 else ''} would run new code and no terminal is here to "
+        if syncmod.tick_would_apply(project, plan):
+            every = syncmod.tick_every()
+            print("\nvigil: nothing applied here; this folder is trusted and the change is committed, so vigil's next "
+                  f"tick{f' (every {every})' if every else ''} applies it: nothing to do", file=sys.stderr)
+            return 1
+        print(f"\nvigil: nothing applied; {applymod.ask_words(asked)} and no terminal is here to "
               "ask: say to the person what it installs and why, and on their yes run `vigil apply --yes`", file=sys.stderr)
         return 1
     if asked and not yes:
-        n = len(asked)
         try:
-            answer = input(f"\nload {n} job{'s' if n != 1 else ''} that would run new code? [y/N] ")
+            answer = input(f"\nload {applymod.ask_words(asked, prompt=True)}? [y/N] ")
         except EOFError:
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
@@ -162,7 +165,7 @@ def cmd_apply_all(args) -> int:
     refused: list[tuple[str, str]] = []
     todo: list[tuple[str, applymod.Plan]] = []
     own_changes: dict[tuple[str, str], object] = {}
-    asked = 0
+    asked: list = []
     for root in roots:
         where = config.short(root)
         try:
@@ -199,11 +202,13 @@ def cmd_apply_all(args) -> int:
             # folder it stands in, never for whatever waits in every other one
             print(f"\n{where}: refused")
             _print_plan(mine, verbose=False, grouped=True)
-            n = len(new_code)
-            refused.append((where, f"{n} job{'s' if n != 1 else ''} would run new code: run `vigil apply --all` in a "
-                                   "terminal tab"))
+            if syncmod.tick_would_apply(project, mine):
+                refused.append((where, "this folder is trusted and the change is committed, so vigil's next tick "
+                                       "applies it: nothing to do"))
+            else:
+                refused.append((where, f"{applymod.ask_words(new_code)}: run `vigil apply --all` in a terminal tab"))
             continue
-        asked += len(new_code)
+        asked += new_code
         print(f"\n{where}:")
         _print_plan(mine, verbose=False, grouped=True)
         todo.append((where, mine))
@@ -229,7 +234,7 @@ def cmd_apply_all(args) -> int:
     changing = [w for w, p in todo if any(c.action != "unchanged" for c in p.changes)]
     if changing and tty and not yes:
         n = len(changing)
-        also = f" ({asked} job{'s' if asked != 1 else ''} would run new code)" if asked else ""
+        also = f" ({applymod.ask_words(asked)})" if asked else ""
         try:
             answer = input(f"\napply all {n} folder{'s' if n != 1 else ''}{also}? [y/N] ")
         except EOFError:

@@ -105,6 +105,38 @@ def how_to_record(root) -> str:
     return f"run `vigil apply` in {root}"
 
 
+def _gate(root: Path, project) -> tuple[str, str] | None:
+    """The tick's commit gate for one consented folder: (state, detail) when it leaves the folder alone, None when
+    what is on disk is what the tick may apply."""
+    if _git_marker(root) is None:
+        # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
+        # bytes `vigil trust` saw, and only those; a changed file waits for `vigil trust` again. No repository means
+        # no .git from the folder up: with one there, a git that fails is "uncommitted"
+        changed = changed_since_trust(root, project)
+        if changed:
+            return "held", changed[:300]
+    else:
+        dirty = _uncommitted(root, gated_paths(root, project))
+        if dirty:
+            return "uncommitted", "not as committed: " + "; ".join(dirty)[:300]
+    return None
+
+
+def tick_would_apply(project, plan) -> bool:
+    """Whether the next tick applies this project's plan without anyone: the folder is trusted (`picks`), what is on
+    disk is committed (`_gate`), and the plan holds no conflict, held or not (the tick's own test in `_one_folder`)."""
+    return picks(project.root) and _gate(project.root.resolve(), project) is None and not plan.conflicts
+
+
+def tick_every() -> str:
+    """The tick's interval as its recorded schedule says, "" when none is recorded."""
+    spec = connected()
+    try:
+        return format_duration(spec["schedule"]["every_s"]) if spec else ""
+    except (KeyError, TypeError):
+        return ""
+
+
 def _one_folder(root: Path, file: Path, entry: dict) -> None:
     """The tick's pass over one consented folder: load, gate, plan and apply; `entry` records what came of it."""
     from vigil import apply as applymod
@@ -115,19 +147,10 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
         what = " ".join(line.strip() for line in str(e).splitlines())  # the parser's first line is only the path
         entry.update(state="unloadable", detail=(what if isinstance(e, JobFileError) else f"{type(e).__name__}: {what}")[:300])
         return
-    if _git_marker(root) is None:
-        # a consented folder that is no repository (an installed tool's own folder, adopted with `vigil trust`): the
-        # bytes `vigil trust` saw, and only those; a changed file waits for `vigil trust` again. No repository means no .git from the folder up: with one there, a
-        # git that fails is "uncommitted"
-        changed = changed_since_trust(root, project)
-        if changed:
-            entry.update(state="held", detail=changed[:300])
-            return
-    else:
-        dirty = _uncommitted(root, gated_paths(root, project))
-        if dirty:
-            entry.update(state="uncommitted", detail="not as committed: " + "; ".join(dirty)[:300])
-            return
+    gate = _gate(root, project)
+    if gate:
+        entry.update(state=gate[0], detail=gate[1])
+        return
     plan = applymod.plan(project, by_hand=False)  # a job turning protected, or Claude files that run commands, wait for a terminal apply
     conflicts = [c for c in plan.changes if c.action == "conflict"]
     if conflicts:
