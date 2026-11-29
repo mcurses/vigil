@@ -3651,8 +3651,22 @@ class AutoTellTests(unittest.TestCase):
     def test_a_drift_refusal_is_told_at_once(self):
         lines = self.go(every=3600, consecutive_failures=1, next_refused=True)
         self.assertEqual(len(lines), 1, lines)
-        self.assertIn("The command that fixes it: ", self.body())
-        self.assertIn("vigil apply", self.body())
+        self.assertNotIn("The command that fixes it", self.body())
+        self.assertNotIn("vigil apply", self.body())
+        self.assertIn("waits for the person's yes on a terminal on ", self.body())
+        self.assertIn("`vigil status` there names the command", self.body())
+
+    def test_a_heartbeat_needs_field_names_no_command_and_does_not_tell_at_once(self):
+        for needs in ("apply", "trust", "login"):
+            state.update_heartbeat("demo", "j", failing_since=None, fail_seen=0, told_at=None, last_needs=needs)
+            (self.tmp / "axos.log").unlink(missing_ok=True)
+            self.assertEqual(self.go(every=604800, consecutive_failures=1, last_needs=needs, last_result="failed"), [], needs)
+            self.assertEqual(self.log("axos"), [], needs)
+            for _ in range(7):  # ripe by observation, not at once: the note names no command either
+                self.go(every=604800, consecutive_failures=1, last_needs=needs, last_result="failed")
+            body = self.body()
+            for cmd in ("vigil apply", "vigil trust", "claude", "The command that fixes it"):
+                self.assertNotIn(cmd, body, (needs, cmd))
 
     def test_a_weekly_job_is_told_after_enough_feed_observations(self):
         for _ in range(5):  # 5 feeds of 5 minutes: 25 minutes

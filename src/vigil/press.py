@@ -596,7 +596,7 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
     whatever spells come and go in between. Returns one line per note sent or held back, for the feed's output."""
     if kind != "board":
         return []
-    from vigil.board import _needs, mine
+    from vigil.board import mine
     from vigil.jobfile import recorded_tool, this_host
 
     on = config.tell_owner_on_failure()
@@ -626,7 +626,7 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
                 or mine(j, None) or (j["state"] == "down" and not (j.get("schedule") or {}).get("keepalive"))):
             continue
         every = (spec.get("schedule") or {}).get("every_s")
-        if j.get("next_refused") or _needs(j) == "apply":  # a drift refusal waits for the person: told at once
+        if j.get("next_refused"):  # a drift refusal waits for the person: told at once
             ripe = True
         elif every and every <= FAIL_TOLD_S:
             ripe = int(j.get("consecutive_failures") or 0) >= 2
@@ -646,11 +646,10 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
 def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, since: dt.datetime, host: str) -> str:
     name = f"{j['project']}/{j['job']}"
     what = _what(j)
-    wait = waits(j, spec)
-    fix = next((s["command"] for s in (wait[1] if wait else []) if s.get("command")), None)
     body = (f"This is vigil's automatic report from {host}'s board; no person sent it, and vigil judges nothing itself.\n"
             f"Job: {name} on {host}: {what}.\n"
-            + (f"The command that fixes it: {fix}\n" if fix else "")
+            + (f"It waits for the person's yes on a terminal on {host}; `vigil status` there names the command.\n"
+               if j.get("next_refused") else "")
             + f"The job's output stays on {host}: vigil logs {name}\n"
             + f"Failing since {_when(since)}.\n"
             f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n")
