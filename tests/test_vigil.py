@@ -3822,17 +3822,20 @@ class SyncTests(unittest.TestCase):
         self.git("add", "-A")
         self.git("commit", "-q", "-m", "jobs")
 
-    def _apply_off_terminal(self):
+    def _apply_off_terminal(self, tick=True, *args):
+        """`vigil apply` off a terminal; `tick` stands in for an installed tick job (the sync job's recorded spec)."""
         import contextlib
         import io
         from unittest import mock
 
+        from vigil import sync
         from vigil.cli import main
 
         err = io.StringIO()
         with mock.patch("sys.stdin.isatty", return_value=False), contextlib.redirect_stdout(io.StringIO()), \
-                contextlib.redirect_stderr(err):
-            code = main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml")])
+                contextlib.redirect_stderr(err), \
+                mock.patch.object(sync, "connected", return_value={"schedule": {"every_s": 60}} if tick else None):
+            code = main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml"), *args])
         return code, err.getvalue()
 
     TICK_LINE = "this folder is trusted and the change is committed, so vigil's next tick"
@@ -3844,6 +3847,20 @@ class SyncTests(unittest.TestCase):
         self.assertIn("nothing applied here; " + self.TICK_LINE, err)
         self.assertIn("applies it: nothing to do", err)
         self.assertNotIn("no terminal is here to ask", err)
+
+    def test_apply_off_a_terminal_does_not_promise_a_tick_that_is_not_installed(self):
+        self.commit(self.JOB)
+        code, err = self._apply_off_terminal(tick=False)
+        self.assertEqual(code, 1)
+        self.assertNotIn("next tick", err)
+        self.assertNotIn("nothing to do", err)
+        self.assertIn("no terminal is here to ask", err)
+
+    def test_a_forced_plan_says_nothing_about_the_tick(self):
+        self.commit(self.JOB)
+        code, err = self._apply_off_terminal(True, "--force")
+        self.assertEqual(code, 1)
+        self.assertNotIn("next tick", err)
 
     def test_apply_off_a_terminal_keeps_the_old_line_for_an_untrusted_folder(self):
         self.commit(self.JOB)

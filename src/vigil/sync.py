@@ -122,14 +122,16 @@ def _gate(root: Path, project) -> tuple[str, str] | None:
     return None
 
 
-def tick_would_apply(project, plan) -> bool:
-    """Whether the next tick applies this project's plan without anyone: the folder is trusted (`picks`), what is on
-    disk is committed (`_gate`), and the plan holds no conflict, held or not (the tick's own test in `_one_folder`)."""
-    return picks(project.root) and _gate(project.root.resolve(), project) is None and not plan.conflicts
+def tick_would_apply(project, plan, forced: bool = False) -> bool:
+    """Whether the next tick applies this project's plan without anyone: the tick is installed (`connected`), the folder
+    is trusted (`picks`), what is on disk is committed (`_gate`), and the plan holds no conflict, held or not (the
+    tick's own test in `_one_folder`). A plan made with --force says nothing about the tick, which plans without it."""
+    return (not forced and connected() is not None and picks(project.root)
+            and _gate(project.root.resolve(), project) is None and not plan.conflicts)
 
 
 def tick_every() -> str:
-    """The tick's interval as its recorded schedule says, "" when none is recorded."""
+    """The tick's interval as its recorded schedule says (the tick is installed when this is asked)."""
     spec = connected()
     try:
         return format_duration(spec["schedule"]["every_s"]) if spec else ""

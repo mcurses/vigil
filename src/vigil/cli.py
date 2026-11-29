@@ -103,10 +103,10 @@ def cmd_apply(args) -> int:
     # `vigil once` passes the entry typed at this terminal; off one, a session typed it, and it asks like any other
     asked = [c for c in plan.changes if c.runs_new_code and not (tty and c.job == getattr(args, "yes_for", None))]
     if asked and not yes and not tty:
-        if syncmod.tick_would_apply(project, plan):
+        if syncmod.tick_would_apply(project, plan, forced=args.force):
             every = syncmod.tick_every()
             print("\nvigil: nothing applied here; this folder is trusted and the change is committed, so vigil's next "
-                  f"tick{f' (every {every})' if every else ''} applies it: nothing to do", file=sys.stderr)
+                  f"tick (every {every}) applies it: nothing to do", file=sys.stderr)
             return 1
         # say why the tick will not take it either, so nobody waits for a tick that never comes
         why_not_tick = ("" if syncmod.picks(project.root) else
