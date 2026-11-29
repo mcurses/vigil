@@ -579,6 +579,7 @@ def _hhmm(iso: str | None) -> str:
 
 FAIL_TOLD_S = 1800  # a failure this long, seen by the feed, is told
 NOTE_GAP = dt.timedelta(hours=24)  # one note per job in this time
+RETRY_GAP = dt.timedelta(hours=1)  # a send that failed is tried again after this
 
 
 def _when(t: dt.datetime) -> str:
@@ -631,11 +632,14 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
             ripe = int(j.get("consecutive_failures") or 0) >= 2
         else:
             ripe = seen * every_s >= FAIL_TOLD_S
-        if not ripe or (told and now < told + NOTE_GAP):
+        tried = _stamp(hb.get("tell_failed_at"), now)
+        if not ripe or (told and now < told + NOTE_GAP) or (tried and now < tried + RETRY_GAP):
             continue
         lines.append(_auto_note(owner, j, spec, axos, now, since, this_host()))
         if lines[-1].startswith("told "):
-            state.update_heartbeat(project, job, told_at=state.iso(now))
+            state.update_heartbeat(project, job, told_at=state.iso(now), tell_failed_at=None)
+        else:  # a refused address stays refused: try again in an hour, not at every feed
+            state.update_heartbeat(project, job, tell_failed_at=state.iso(now))
     return lines
 
 

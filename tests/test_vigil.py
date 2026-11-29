@@ -3557,6 +3557,20 @@ class AutoTellTests(unittest.TestCase):
             lines = self.go(consecutive_failures=2)
             self.assertEqual(len(lines), 1, (bad, lines))
 
+    def test_a_failed_send_is_tried_again_after_an_hour_not_at_every_feed(self):
+        from unittest import mock
+        from vigil import press
+
+        fail = subprocess.CompletedProcess([], 1, "", "no role 'dev' in 'demo'\n")
+        with mock.patch.object(press, "_call", return_value=fail) as call:
+            now = state.now()
+            self.assertTrue(self.go(now=now, consecutive_failures=2)[0].startswith("could not tell"))
+            self.assertEqual(self.go(now=now + dt.timedelta(minutes=5), consecutive_failures=2), [])
+            self.assertEqual(call.call_count, 1)
+            self.go(now=now + dt.timedelta(minutes=61), consecutive_failures=2)
+            self.assertEqual(call.call_count, 2)
+        self.assertIsNone(state.read_heartbeat("demo", "j").get("told_at"))
+
     def test_a_single_failure_of_a_five_minute_job_is_not_told(self):
         self.assertEqual(self.go(consecutive_failures=1), [])
         self.assertEqual(self.log("axos"), [])
