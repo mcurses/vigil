@@ -300,8 +300,9 @@ def _first_refused(project: str, job: str, hb: dict) -> dt.datetime | None:
 
 
 def _commit_words(root: str, f: str) -> str | None:
-    """Who committed a program file and when, from git alone ("committed by ann 2 hours ago"), "not committed" for
-    a file whose change no commit holds; None when git cannot say (no repository, no git)."""
+    """When a program file was committed, from git alone ("committed 2 hours ago"), "not committed" for a file whose
+    change no commit holds; None when git cannot say (no repository, no git). The author's name is never read: it is
+    free text and the sentence goes into a note that leaves the Mac."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
 
     def git(*args: str) -> str | None:
@@ -316,14 +317,13 @@ def _commit_words(root: str, f: str) -> str | None:
         return None
     if dirty:
         return "not committed"
-    last = git("log", "-1", "--format=%an\x1f%cr")
-    who, _, when = (last or "").partition("\x1f")
+    when = git("log", "-1", "--format=%cr") or ""
     clean = lambda t: "".join(c for c in t if c.isprintable())[:40].strip()  # git's text, not vigil's: bounded
-    return f"committed by {clean(who)} {clean(when)}" if who and when else None
+    return f"committed {clean(when)}" if clean(when) else None
 
 
 def _changed_words(spec: dict) -> str | None:
-    """Which program file changed since apply, with who committed the change when git can say."""
+    """Which program file changed since apply, with when it was committed when git can say."""
     changed = changed_program_files(spec)
     if not changed:
         return None

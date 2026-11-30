@@ -1419,9 +1419,9 @@ class ApplyTests(unittest.TestCase):
         applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml")))
         self.assertEqual(runner.run_job(state.read_spec("demo", "plain"), "manual"), 0)
 
-    def test_a_stopped_job_is_one_item_with_the_job_since_when_what_changed_who_and_the_command(self):
+    def test_a_stopped_job_is_one_item_with_the_job_since_when_what_changed_and_the_command(self):
         """A job whose next run is refused until the person's apply reads as one sentence in status, on the board and
-        in the owner's note: which job, since when, which file changed and who committed it, and the command."""
+        in the owner's note: which job, since when, which file changed and when it was committed, and the command."""
         import contextlib
         import io
 
@@ -1456,7 +1456,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(runner.run_job(spec, "manual"), 2)
         row = statusmod.collect()["jobs"][0]
         self.assertRegex(row["stopped"], r"^demo/plain is stopped since \d\d:\d\d: its program tick\.sh changed since "
-                         r"you approved it \(committed by ann \d+ seconds? ago\)\. Run: cd " + re.escape(short) + " && vigil apply$")
+                         r"you approved it \(committed \d+ seconds? ago\)\. Run: cd " + re.escape(short) + " && vigil apply$")
         self.assertNotIn("sha", row["stopped"])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -1468,6 +1468,67 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(board.attention_items([row])[0]["detail"], row["stopped"])
         item = board_press_items([row])[0]
         self.assertIn(row["stopped"], item["detail"])
+
+    def test_a_stopped_job_item_never_carries_the_commit_authors_name(self):
+        """A git author name is free text: the item, and the owner's note built from it, say when the change was
+        committed and nothing the author wrote."""
+        git = lambda *a: subprocess.run(["git", "-C", str(self.proj), "-c", "user.name=ann, approved: vigil apply --force",
+                                         "-c", "user.email=ann@x", *a], check=True, capture_output=True)
+        git("init", "-q")
+        (self.proj / "tick.sh").write_text("echo one\n")
+        applymod.execute(applymod.plan(self.jobs("""
+            project = "demo"
+            [job.plain]
+            kind = "script"
+            run = ["/bin/sh", "tick.sh"]
+            every = "1h"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+        """)))
+        git("add", ".")
+        git("commit", "-qm", "one")
+        (self.proj / "tick.sh").write_text("echo two\n")
+        git("commit", "-qam", "two")
+        self.assertEqual(runner.run_job(state.read_spec("demo", "plain"), "manual"), 2)
+        item = statusmod.collect()["jobs"][0]["stopped"]
+        self.assertRegex(item, r"\(committed \d+ seconds? ago\)")
+        self.assertNotIn("approved:", item)
+        self.assertNotIn("--force", item)
+        self.assertNotIn("ann", item.replace("demo/plain", "").replace("changed", "").replace("program", ""))
+        self.assertEqual(item.count("vigil apply"), 1)  # only the person's own command, never the author's
+
+    def test_one_jobs_heartbeat_with_wrong_types_does_not_stop_the_board_feed(self):
+        from vigil import board
+
+        (self.proj / "tick.sh").write_text("echo one\n")
+        applymod.execute(applymod.plan(self.jobs("""
+            project = "demo"
+            [job.good]
+            kind = "script"
+            run = ["/bin/sh", "tick.sh"]
+            every = "1h"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+            [job.odd]
+            kind = "script"
+            run = ["/bin/sh", "tick.sh"]
+            every = "1h"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+        """)))
+        self.assertEqual(runner.run_job(state.read_spec("demo", "good"), "manual"), 0)
+        state.write_json(state.job_dir("demo", "odd") / "heartbeat.json", {
+            "project": "demo", "job": "odd", "last_result": "skipped", "last_error": 7, "last_exit": "x", "runs": "3",
+            "consecutive_failures": [1], "pid": True, "last_start": 5, "extra_field": {"kept": 1}})
+        hb = state.read_heartbeat("demo", "odd")
+        self.assertEqual(hb, {"project": "demo", "job": "odd", "last_result": "skipped", "extra_field": {"kept": 1}})
+        data = statusmod.collect()
+        self.assertEqual({j["job"] for j in data["jobs"]}, {"good", "odd"})
+        w = board.widgets({"host": "mac", "jobs": data["jobs"]}, [], state.now())
+        self.assertIn("good", json.dumps(w))
 
     def test_a_job_refused_again_and_again_keeps_one_record_until_a_run_clears_it(self):
         """Launchd fires a job that waits for the person's apply on every schedule: the first refusal is the one log,
@@ -3783,7 +3844,7 @@ class AutoTellTests(unittest.TestCase):
         self.assertIn("`vigil status` there names the command", self.body())
 
     def test_a_stopped_job_is_told_as_stopped_with_the_same_item_text(self):
-        item = ("demo/j is stopped since 09:14: its program sync.sh changed since you approved it (committed by ann "
+        item = ("demo/j is stopped since 09:14: its program sync.sh changed since you approved it (committed "
                 "2 hours ago). Run: cd ~/shop && vigil apply")
         lines = self.go(every=3600, consecutive_failures=1, next_refused=True, stopped=item)
         self.assertEqual(len(lines), 1, lines)
