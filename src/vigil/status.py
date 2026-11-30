@@ -75,10 +75,11 @@ def interpreter(project: str, job: str) -> dict | None:
 def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetime) -> dict:
     project, job = spec["project"], spec["job"]
     hb = state.read_heartbeat(project, job)
+    notes = _notes(spec, hb, now)
     sched = Schedule.from_dict(spec["schedule"])
     applied_at = state.parse_iso(spec.get("applied_at")) or now
     last_start = state.parse_iso(hb.get("last_start"))
-    last_end = state.parse_iso(hb.get("last_end"))
+    last_end = state.parse_iso(hb.get("refused_last_at")) or state.parse_iso(hb.get("last_end"))  # a refused fire is a fire
     is_loaded = loaded is not None and spec["label"] in loaded
 
     running = hb.get("state") == "running" and _same_process(hb.get("wrapper_pid"), hb.get("wrapper_start"))
@@ -104,6 +105,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         st = "unloaded"
     elif sched.keepalive:
         st = "down"
+    elif notes["next_refused"] and hb.get("last_result") == "failed":
+        st = "refused"  # the next run waits for the person's apply: not a health problem of the job
     elif crashed or hb.get("last_result") in ("failed", "timeout"):
         st = "failing"
     elif late:
@@ -151,7 +154,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
                      "was the gate" if (rc := spec.get("programs_from_commit")) and not rc.get("shown") else None),
         # an unattended job's files drifted since apply: what its next run does, and the approve command; next_refused
         # says, as a field, that the next run is refused until the person's `vigil apply`
-        **_notes(spec, hb, now),  # drift and launcher notes: shown when a run stops or changes, quiet when only an upgrade records
+        **notes,  # drift and launcher notes: shown when a run stops or changes, quiet when only an upgrade records
         "last_log": hb.get("last_log"),
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
@@ -262,10 +265,17 @@ def _at(t: dt.datetime, now: dt.datetime) -> str:
 
 
 def _first_refused(project: str, job: str, hb: dict) -> dt.datetime | None:
-    """When the current spell of failed runs began: the heartbeat's `failing_since` while no ok run came after it, else
-    the first failed run after the last ok in the run records. None when the last run did not fail."""
+    """When the current spell of failed runs began: the first refusal of the spell while the heartbeat's `refused_error`
+    marks the last run as refused (an earlier unrelated failure is not the spell), else its `failing_since` while no ok
+    run came after it, else the first failed run after the last ok in the run records. None when the last run did not
+    fail."""
     if hb.get("last_result") != "failed" or not hb.get("consecutive_failures"):
         return None
+    if hb.get("refused_error"):
+        try:
+            return state.parse_iso(hb.get("last_start"))
+        except (ValueError, TypeError):
+            return None
     try:
         since, ok = state.parse_iso(hb.get("failing_since")), state.parse_iso(hb.get("last_ok"))
     except (ValueError, TypeError):
@@ -336,7 +346,9 @@ def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime) -> 
     all print this string."""
     name = f"{spec['project']}/{spec['job']}"
     since = _first_refused(spec["project"], spec["job"], hb)
-    lead = f"{name} is stopped since {_at(since, now)}" if since else f"{name} is stopped, its next run will be refused"
+    again = state.parse_iso(hb.get("refused_last_at"))
+    lead = (f"{name} is stopped since {_at(since, now)}" + (f", refused again at {_at(again, now)}" if again else "")
+            if since else f"{name} is stopped, its next run will be refused")
     root = spec.get("root")
     cmd = "vigil apply" if spec.get("builtin") or not root else f"cd {folder_arg(root)} && vigil apply"
     return config.short_paths(f"{lead}: {'; '.join(reasons)}. Run: {cmd}")

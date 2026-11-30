@@ -187,7 +187,7 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
             if j["state"] in ("failing", "late", "down") and not keepalive and spec and not spec.get("builtin"):
                 buttons.append({"id": "run", "label": LABELS["run"], "guests": False})
             owner = (j.get("owner") or "").strip()
-            if (j["state"] in ("failing", "down") and axos_address(owner) and not mine(j, me)
+            if (j["state"] in ("failing", "refused", "down") and axos_address(owner) and not mine(j, me)
                     and tools.get("axos")):
                 buttons.append({"id": "tell", "label": _tell_label(owner), "guests": False,
                                 "confirm": _cut(f"vigil sends {owner} the failure over AXOS, in vigil's words", 120)})
@@ -445,7 +445,7 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
         owner = (job_spec.get("owner") or "").strip()
         from vigil.board import mine
 
-        if not axos_address(owner) or mine(row) or row["state"] not in ("failing", "down"):
+        if not axos_address(owner) or mine(row) or row["state"] not in ("failing", "refused", "down"):
             return "not carried out: nothing to tell its owner now", None
         return _tell(owner, row, job_spec, recorded_tool(spec, "axos"), seq, device), None
     if button == "open":
@@ -605,7 +605,7 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
             continue
         project, job, name = j["project"], j["job"], f"{j['project']}/{j['job']}"
         hb = state.read_heartbeat(project, job)
-        if j.get("state") not in ("failing", "down"):  # late is no failure; an ok job ends the spell
+        if j.get("state") not in ("failing", "refused", "down"):  # late is no failure; an ok job ends the spell
             if hb.get("failing_since") or hb.get("fail_seen"):
                 state.update_heartbeat(project, job, failing_since=None, fail_seen=0)
             continue

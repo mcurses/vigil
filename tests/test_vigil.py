@@ -1409,7 +1409,7 @@ class ApplyTests(unittest.TestCase):
                       hb["last_error"])
         self.assertNotIn("wait for the tick", hb["last_error"])
         row = statusmod.job_status(plain, {plain["label"]: None}, state.now())
-        self.assertEqual(row["state"], "failing")
+        self.assertEqual(row["state"], "refused")
         for items in (board.attention_items([row]),
                       fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())["fixes"][1]["items"]):
             self.assertTrue(any("demo/plain is stopped" in i["detail"] and "its program tick.sh changed since you "
@@ -1468,6 +1468,42 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(board.attention_items([row])[0]["detail"], row["stopped"])
         item = board_press_items([row])[0]
         self.assertIn(row["stopped"], item["detail"])
+
+    def test_a_job_refused_again_and_again_keeps_one_record_until_a_run_clears_it(self):
+        """Launchd fires a job that waits for the person's apply on every schedule: the first refusal is the one log,
+        the one run row and the one failure; the later ones only stamp when it was refused last. The job reads as
+        refused, not failing, and an ok run after the fix clears the marker."""
+        (self.proj / "tick.sh").write_text("echo one\n")
+        applymod.execute(applymod.plan(self.jobs("""
+            project = "demo"
+            [job.plain]
+            kind = "script"
+            run = ["/bin/sh", "tick.sh"]
+            protected = true
+            every = "5m"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+        """)))
+        (self.proj / "tick.sh").write_text("echo two\n")
+        spec = state.read_spec("demo", "plain")
+        for _ in range(3):
+            self.assertEqual(runner.run_job(spec, "launchd"), 2)
+        jdir = state.job_dir("demo", "plain")
+        self.assertEqual(len((jdir / "runs.jsonl").read_text().splitlines()), 1)
+        self.assertEqual(len(list(jdir.glob("*.log"))), 1)
+        hb = state.read_heartbeat("demo", "plain")
+        self.assertEqual((hb["consecutive_failures"], hb["runs"]), (1, 1))
+        self.assertTrue(hb["refused_error"] and hb["refused_last_at"])
+        row = statusmod.collect()["jobs"][0]
+        self.assertEqual((row["state"], row["consecutive_failures"]), ("refused", 1))
+        self.assertIn("refused again at", row["stopped"])
+        applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml")))
+        self.assertEqual(runner.run_job(state.read_spec("demo", "plain"), "launchd"), 0)
+        hb = state.read_heartbeat("demo", "plain")
+        self.assertIsNone(hb["refused_error"])
+        self.assertIsNone(hb["refused_last_at"])
+        self.assertEqual(statusmod.collect()["jobs"][0]["state"], "ok")
 
     def test_a_bare_program_name_is_resolved_at_apply_and_an_unknown_one_refused(self):
         """The security review of 2026-11-16, second run, finding 6: a bare run[0] was looked up on the PATH at each
@@ -4866,10 +4902,10 @@ class AgentRunTests(unittest.TestCase):
                       "person's `vigil apply`", hb["last_error"])
         self.assertIn(f"`vigil apply` in {self.repo}", hb["last_error"])
         row, items, strip = seen(bypass)
-        self.assertEqual(row["state"], "failing")
+        self.assertEqual(row["state"], "refused")
         self.assertIn("CLAUDE.local.md", row["drift"])
         for where in (items, strip):
-            self.assertTrue(any(i["state"] == "bad" and "CLAUDE.local.md" in i["detail"] for i in where), where)
+            self.assertTrue(any(i["state"] == "warn" and "CLAUDE.local.md" in i["detail"] for i in where), where)
             self.assertTrue(any("is stopped" in i["detail"] and "vigil apply" in i["detail"] for i in where), where)
         for mode in ("auto", "acceptEdits"):
             with self.subTest(mode=mode):
@@ -6687,7 +6723,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(hb["last_result"], "failed")
         self.assertEqual(hb["last_error"], f"recorded by another vigil: run `vigil apply` in {s['root']}")
         self.assertIn("no timeout_s", Path(hb["last_log"]).read_text())  # the detail is the log's
-        self.assertEqual(statusmod.job_status(s, {"vigil.demo.j": None}, state.now())["state"], "failing")
+        self.assertEqual(statusmod.job_status(s, {"vigil.demo.j": None}, state.now())["state"], "refused")
 
     def test_the_wrapper_reads_a_range_of_spec_shapes(self):
         """The architecture critic, 2026-11-25, finding 5: no spec_shape is the oldest shape when every key is there;

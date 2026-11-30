@@ -290,6 +290,7 @@ STATE_LEGEND = {
     "running": "a run is going now",
     "ok": "the last run succeeded and the next one isn't overdue",
     "failing": "the last run failed or timed out, or its wrapper died mid-run",
+    "refused": "the next run is refused until your vigil apply (a changed script, a moved folder); launchd still fires it, and only the first refusal is recorded",
     "late": "no run finished within the interval (or since the calendar time) plus the run's timeout",
     "stopped": "the last run was stopped with vigil stop",
     "skipped": "the last run found nothing to do (its precheck said so)",

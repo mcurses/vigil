@@ -183,18 +183,27 @@ def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, deta
 
     Not while a wrapper of this job is alive: the refusal comes before the job's lock, and its "failed" would
     overwrite the live run's heartbeat and clear its wrapper pid. It writes nothing then
-    and says the job is already running."""
+    and says the job is already running.
+
+    Launchd keeps firing a job that waits for the person's apply, and the same refusal every five minutes would fill
+    the logs and the run history with one row each: a refusal for the reason the previous run was refused for only
+    stamps `refused_last_at`. The first one of the spell is the record, and any other result clears the marker."""
     project, job = spec["project"], spec["job"]
-    if live_wrapper(state.read_heartbeat(project, job)):
+    hb = state.read_heartbeat(project, job)
+    if live_wrapper(hb):
         print(f"vigil: {project}/{job} is already running; not refused over it ({error})", file=sys.stderr)
         return 0
+    if hb.get("last_result") == "failed" and hb.get("refused_error") == error:
+        state.update_heartbeat(project, job, refused_last_at=state.iso(state.now()))
+        return 2
     jdir = state.ensure_dir(state.job_dir(project, job))
     start = state.now()
     log_path = _new_log(jdir, start, trigger)
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n"
                   + (f"# vigil: {detail}\n" if detail else ""))
-    return _finish(project, job, start, log_path, "failed", 2, trigger, error=error, needs=needs)
+    return _finish(project, job, start, log_path, "failed", 2, trigger, error=error, needs=needs,
+                   refused=True)
 
 
 def _complete_once(spec: dict) -> None:
@@ -607,7 +616,7 @@ def healthy_life_s(spec: dict) -> float | None:
 
 
 def _finish(project, job, start, log_path, result, code, trigger, error=None, extra=None,
-            healthy_after_s: float | None = None, needs: str | None = None) -> int:
+            healthy_after_s: float | None = None, needs: str | None = None, refused: bool = False) -> int:
     end = state.now()
     hb = state.read_heartbeat(project, job)
     streak = int(hb.get("consecutive_failures", 0))
@@ -639,6 +648,8 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         last_needs=known_needs(needs) if result == "failed" else None,
         runs=int(hb.get("runs", 0)) + 1,
         consecutive_failures=failures,
+        refused_error=error if refused else None,  # `_refuse` compares the next refusal with it
+        refused_last_at=None,
     )
     if result == "ok":
         fields["last_ok"] = state.iso(end)

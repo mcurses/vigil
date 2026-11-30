@@ -43,11 +43,11 @@ VINEA_TIMEOUT_S = 60
 
 _STATE = {  # vigil state -> vinea state dot and the word on the chip
     "ok": ("ok", "ok"), "running": ("running", "running"), "waiting": ("waiting", "waiting"),
-    "late": ("warn", "late"), "held": ("warn", "held"), "failing": ("bad", "failing"), "down": ("bad", "down"),
+    "late": ("warn", "late"), "held": ("warn", "held"), "failing": ("bad", "failing"), "refused": ("warn", "refused"), "down": ("bad", "down"),
     "unloaded": ("muted", "unloaded"), "stopped": ("muted", "stopped"), "skipped": ("info", "skipped"),
     "done": ("muted", "done"), "unknown": ("warn", "unknown"), "unreadable": ("warn", "unreadable"),
 }
-_TONE = {"late": "warn", "held": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
+_TONE = {"late": "warn", "held": "warn", "refused": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
 
 
 def default_board_id(kind: str = "board") -> str:
@@ -463,12 +463,13 @@ def apply_folders(split: dict[str, list[dict]]) -> list[str]:
 
 def _trouble(j: dict) -> str | None:
     """Why a job needs a look, in one line, a path under the home folder as ~/…; None when it does not."""
-    if j["state"] not in ("late", "held", "failing", "down", "unloaded", "unreadable"):
+    if j["state"] not in ("late", "held", "failing", "refused", "down", "unloaded", "unreadable"):
         return None
     return config.short_paths({"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
             "held": "due, but the profile's usage was over the job's limit: " + (j.get("last_error") or "")[:100],
             "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else "")
                        + (f": {j['last_error']}" if j.get("last_error") else ""),
+            "refused": j.get("stopped") or "its next run is refused until your vigil apply",
             "down": "keepalive job is not running",
             "unloaded": "spec installed, launchd does not have it: run vigil apply",
             "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]])
@@ -597,7 +598,7 @@ def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
     items = []
     for j in jobs:
         trouble = _trouble(j)
-        if trouble:
+        if trouble and not j.get("stopped"):  # the stopped item below says it
             items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0],
                           "detail": trouble})
         if j.get("stopped"):  # refused until the person's `vigil apply`, whatever its state: the one item says it all
