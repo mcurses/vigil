@@ -46,7 +46,11 @@ if [ "$check" = 1 ]; then
     exit 0
 fi
 
-out=$(uv tool install --reinstall "$R" 2>&1) || {
+# every launcher imports vigil from the tool's lib/pythonX.Y/site-packages: a reinstall on another minor Python
+# moves that folder and every job fails to start, so the reinstall keeps the minor the tool has
+tool="$(uv tool dir)/vigil"
+py=$(sed -n 's/^version_info = \([0-9]*\.[0-9]*\).*/\1/p' "$tool/pyvenv.cfg" 2>/dev/null | head -n 1)
+out=$(uv tool install --reinstall ${py:+--python "$py"} "$R" 2>&1) || {
     printf '%s\n' "$out" >&2
     fail "uv tool install failed"
 }
@@ -54,5 +58,17 @@ printf '%s\n' "$out" | tail -n 3
 
 got=$(vigil --version 2>&1 | head -n 1) || true
 [ "$got" = "vigil $version" ] || fail "installed copy says $got, not $version"
+
+gone=$("$tool/bin/python" -I -c '
+import os
+from vigil import state, launchd
+for s in state.installed_specs():
+    p = launchd.launcher_path(s["project"], s["job"])
+    r = launchd.imported_root(p.read_text()) if p.exists() else None
+    if r and not os.path.isdir(os.path.join(r, "vigil")):
+        print("  " + s["project"] + "/" + s["job"], "imports from", r)')
+[ -z "$gone" ] || fail "installed, but these launchers import vigil from a folder that no longer holds it, so their jobs
+fail to start; \`vigil apply\` in each job's folder rewrites them:
+$gone"
 
 echo "release: vigil $version installed on this Mac"
