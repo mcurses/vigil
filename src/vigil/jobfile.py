@@ -24,7 +24,7 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
-    "timeout", "run_at_load", "restart_delay", "precheck", "protected", "tell_on_failure",
+    "timeout", "run_at_load", "restart_delay", "precheck", "protected",
     # agent jobs
     "brief", "profile", "model", "permission", "role", "max_usage", "linger",
 }
@@ -44,6 +44,8 @@ _RETIRED_FIELDS = {
     "shell": ("0.7.4", "write the command as a list, or run a script file"),
     "prompt": ("0.7.4", "a job's instructions live in a brief file in the repository, committed and gated like the job"),
     "bell": ("0.7.4", "no job used it"),
+    "tell_on_failure": ("0.7.40", "no job used it; turn the note off for every job with tell_owner_on_failure = false "
+                                  "in vigil's config"),
 }
 _PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
 
@@ -70,7 +72,6 @@ class Job:
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
     protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
-    tell_on_failure: bool = True  # false: vigil does not tell the owner on its own when this job keeps failing
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
@@ -122,7 +123,6 @@ class Job:
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root),
             "protected": self.protected,
-            **({} if self.tell_on_failure else {"tell_on_failure": False}),  # recorded only when off: no change to other specs
             # the commands vigil itself starts for this job, by the path found at apply like run[0]: no lookup on a PATH at each fire
             **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
             **({"builtin": True, "board": self.board} if self.builtin else {}),
@@ -354,7 +354,6 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         agent=agent,
         precheck=precheck,
         protected=protected,
-        tell_on_failure=_flag(raw, "tell_on_failure", True),
         warnings=warnings,
     )
 

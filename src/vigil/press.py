@@ -620,7 +620,7 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
         state.update_heartbeat(project, job, failing_since=state.iso(since), fail_seen=seen)
         spec = state.read_spec(project, job)
         owner = (j.get("owner") or "").strip()
-        if (not on or not spec or spec.get("tell_on_failure") is False or not axos or not axos_address(owner)
+        if (not on or not spec or not axos or not axos_address(owner)
                 or mine(j, None) or (j["state"] == "down" and not (j.get("schedule") or {}).get("keepalive"))):
             continue
         every = (spec.get("schedule") or {}).get("every_s")

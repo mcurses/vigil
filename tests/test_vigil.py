@@ -3852,11 +3852,8 @@ class AutoTellTests(unittest.TestCase):
         with self.assertRaises(config.ConfigError):
             config.tell_owner_on_failure()
         cfg.unlink()
-        state.write_spec(dict(state.read_spec("demo", "j"), tell_on_failure=False))
-        self.assertEqual(self.go(consecutive_failures=5), [])
-        self.assertEqual(self.log("axos"), [])
 
-    def test_the_job_field_is_read_from_the_job_file_and_recorded_only_when_off(self):
+    def test_the_retired_job_field_is_refused_with_the_config_switch_named(self):
         d = self.tmp / "jf"
         (d / "vigil").mkdir(parents=True)
 
@@ -3865,10 +3862,9 @@ class AutoTellTests(unittest.TestCase):
                                                    'run = ["/bin/echo"]\nevery = "1h"\nowner = "role:ann"\nwhy = "w"\n' + extra)
             return load(d / "vigil" / "jobs.toml").jobs[0].to_spec()
 
-        self.assertNotIn("tell_on_failure", spec(""))
-        self.assertIs(spec("tell_on_failure = false\n")["tell_on_failure"], False)
-        with self.assertRaisesRegex(JobFileError, "tell_on_failure must be true or false"):
-            spec('tell_on_failure = "false"\n')
+        with self.assertRaisesRegex(JobFileError, "tell_on_failure was retired in vigil 0.7.40: no job used it; "
+                                                  "turn the note off for every job with tell_owner_on_failure = false"):
+            spec("tell_on_failure = false\n")
 
     def test_a_non_axos_owner_and_a_job_of_the_persons_own_send_nothing(self):
         import getpass
