@@ -420,9 +420,35 @@ HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a 
                "a terminal does (a `!` command in Claude Code is not a terminal: run it in a terminal tab)")
 
 
+def _brief_changed(spec: dict, old_spec: dict | None) -> bool:
+    """Whether an installed job's recorded brief sha differs from the one this spec records."""
+    from vigil.jobfile import sha_matches
+
+    old = ((old_spec or {}).get("agent") or {}).get("brief_sha")
+    new = (spec.get("agent") or {}).get("brief_sha")
+    return bool(old_spec) and bool(old) and bool(new) and not sha_matches(old, new)
+
+
+def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
+    """The first reason vigil cannot record what the job's run or precheck runs, when the job is new or that argv
+    differs from the installed one's; None when each such argv is recordable or unchanged."""
+    from vigil.jobfile import unrecordable
+
+    old = _resolved(old_spec) if old_spec else None
+    for key in ("run", "precheck"):
+        if old is not None and old.get(key) == spec.get(key):
+            continue
+        why = unrecordable(spec, key)
+        if why:
+            return why
+    return None
+
+
 def _held(spec: dict, old_spec: dict | None) -> str | None:
     """Why only the person's yes on a terminal loads a job, or None: a job that
-    turns protected (it would run on the Full Disk Access interpreter), an agent turning unattended, and a folder's
+    turns protected (it would run on the Full Disk Access interpreter), an agent turning unattended, a
+    bypassPermissions agent's changed brief, a new or changed run or precheck that vigil cannot record (inline shell
+    code, a program with no file of the folder behind it), and a folder's
     Claude files that run commands (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil
     apply` without --yes loads them: the person reads the plan there. A job already protected, or settings already
     consented and unchanged, pass."""
@@ -432,9 +458,17 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
         return "reads protected data (Full Disk Access)"
     mode = (spec.get("agent") or {}).get("permission")
     if mode in config.UNATTENDED_MODES and ((old_spec or {}).get("agent") or {}).get("permission") not in config.UNATTENDED_MODES:
-        # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt
-        # a mode turning unattended is the person's apply
+        # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt;
+        # this guards the mode only, not the job's instructions (a brief or Claude files of an auto or dontAsk job
+        # are tick-applied, apart from the rules below)
         return f"would act as you without a prompt ({mode})"
+    if mode == "bypassPermissions" and _brief_changed(spec, old_spec):
+        # no prompt guards what it does, so its brief is its program: a changed brief is the person's apply, like a hook
+        # (auto and dontAsk have a classifier or rules between the brief and the act, and the tick applies those)
+        return f"its brief changed, and it acts as you without a prompt ({mode})"
+    cannot = _unrecordable(spec, old_spec)
+    if cannot:
+        return f"vigil cannot record what this runs ({cannot})"
     # every folder the session loads Claude files from, by the same reading a run refuses on; a folder the old spec
     # did not record (new, or an older vigil's) holds only for what gives a reason
     old = recorded_folders((old_spec or {}).get("agent")) if old_spec is not None else {}

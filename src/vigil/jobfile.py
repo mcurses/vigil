@@ -318,11 +318,6 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
             raise JobFileError("precheck looks like a shell command ($(...), a pipe, &&, ; or $VAR), and vigil runs "
                                "no shell: it would be one literal argument, and `test -n \"$(...)\"` would always "
                                "pass; put the check in a script file and name that")
-    for key, argv in (("run", run), ("precheck", precheck)):
-        if argv and _family(os.path.basename(argv[0])) == "sh" and _inline_shell(argv):
-            # vigil starts an argv, but this one asks for a shell: named, not refused
-            warnings.append(f"{key} runs a shell on inline code ({os.path.basename(argv[0])} -c): what it runs is this "
-                            "text, read by a shell, not a script file vigil records")
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
     protected = _flag(raw, "protected")
     if protected and kind == "agent":
@@ -454,21 +449,44 @@ def unhashed_script(spec: dict) -> str | None:
     if spec.get("protected") or spec.get("kind") == "agent" or not spec.get("root"):
         return None
     for argv in (spec.get("run"), spec.get("precheck")):
-        if not argv:
-            continue
-        prog = os.path.basename(argv[0])
-        if not (_family(prog) or _family(os.path.basename(os.path.realpath(argv[0]))) or prog in _PASS_ON or prog == "uv"):
-            real, top = os.path.realpath(resolve_program(argv)[0]), os.path.realpath(spec["root"])
-            if not real.startswith(top.rstrip(os.sep) + os.sep) and not real.startswith(_SYSTEM_DIRS):
-                # a program outside the folder: no sha covers it
-                return (f"no script recorded for {argv[0]}: it lies outside {spec['root']}, so a change to it is not "
-                        "noticed; a script of the folder as the first word is")
-            continue
-        cwd = spec.get("cwd") or spec["root"]
-        found = program_shas(argv, None, cwd, spec["root"])  # by the shape: what apply can record, recorded yet or not
-        if not set(found) - {os.path.realpath(resolve_program(argv)[0])}:
-            return (f"no script recorded behind {prog} in `{' '.join(argv)[:80]}`: a change to the file it runs is not "
-                    "noticed; a script of the folder as the first word (or an interpreter, plain flags, the script) is")
+        why = _unhashed_argv(argv, spec)
+        if why:
+            return why
+    return None
+
+
+def _unhashed_argv(argv: list[str] | None, spec: dict) -> str | None:
+    """`unhashed_script` for one argv of the spec (its run or its precheck)."""
+    if not argv:
+        return None
+    prog = os.path.basename(argv[0])
+    if not (_family(prog) or _family(os.path.basename(os.path.realpath(argv[0]))) or prog in _PASS_ON or prog == "uv"):
+        real, top = os.path.realpath(resolve_program(argv)[0]), os.path.realpath(spec["root"])
+        if not real.startswith(top.rstrip(os.sep) + os.sep) and not real.startswith(_SYSTEM_DIRS):
+            # a program outside the folder: no sha covers it
+            return (f"no script recorded for {argv[0]}: it lies outside {spec['root']}, so a change to it is not "
+                    "noticed; a script of the folder as the first word is")
+        return None
+    cwd = spec.get("cwd") or spec["root"]
+    found = program_shas(argv, None, cwd, spec["root"])  # by the shape: what apply can record, recorded yet or not
+    if not set(found) - {os.path.realpath(resolve_program(argv)[0])}:
+        return (f"no script recorded behind {prog} in `{' '.join(argv)[:80]}`: a change to the file it runs is not "
+                "noticed; a script of the folder as the first word (or an interpreter, plain flags, the script) is")
+    return None
+
+
+def unrecordable(spec: dict, key: str) -> str | None:
+    """Why vigil cannot record what the spec's `run` or `precheck` runs, in a few words, or None: inline shell code
+    (`sh -c`), or a program or script `unhashed_script` finds no file of the folder behind. An agent job's run is
+    claude, so only its precheck is looked at; a protected job's shape is refused at apply (`protected_shape`)."""
+    argv = spec.get(key)
+    if not argv or spec.get("protected") or not spec.get("root") or (key == "run" and spec.get("kind") == "agent"):
+        return None
+    if _family(os.path.basename(argv[0])) == "sh" and _inline_shell(argv):
+        return f"inline shell code ({os.path.basename(argv[0])} -c) in its {key}"
+    why = _unhashed_argv(argv, spec)
+    if why:
+        return f"no file of the folder behind {os.path.basename(argv[0])} in its {key}"
     return None
 
 

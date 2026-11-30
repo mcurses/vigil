@@ -1321,8 +1321,8 @@ class ApplyTests(unittest.TestCase):
         self.assertIsNone(rows["inside"]["unhashed"])
 
     def test_a_shell_on_inline_code_is_named_at_apply_and_not_refused(self):
-        """The fifth run of 2026-11-17, finding 3: `sh -c` (bash, zsh) as the argv asks for a shell; apply names it in
-        a note and applies it."""
+        """The fifth run of 2026-11-17, finding 3: `sh -c` (bash, zsh) as the argv asks for a shell; a hand apply loads
+        it without a warning (the tick holds it: test_code_vigil_cannot_record_holds_when_new_or_changed)."""
         self.jobs("""
             project = "demo"
             [job.inline]
@@ -1344,7 +1344,7 @@ class ApplyTests(unittest.TestCase):
         p = applymod.plan(load(self.proj / "vigil" / "jobs.toml"))
         changes = {c.job: c for c in p.changes}
         self.assertEqual("add", changes["inline"].action)
-        self.assertIn("run runs a shell on inline code (bash -c)", changes["inline"].detail)
+        self.assertNotIn("inline code", changes["inline"].detail)  # the hold names it (apply._held), not a warning
         self.assertNotIn("inline code", changes["plain"].detail)
         applymod.execute(p)
         self.assertIsNotNone(state.read_spec("demo", "inline"))
@@ -8160,6 +8160,89 @@ class SetupTests(unittest.TestCase):
         (e / "vigil" / "jobs.toml").write_text(self.ATTENDED.format(name="iota"))
         self.commit(e, "back")
         self.assertEqual({Path(f["root"]).name: f["state"] for f in sync.run_once()["folders"]}, {"theta": "unchanged", "iota": "unchanged"})
+
+    def test_a_bypass_jobs_changed_brief_is_the_persons_apply(self):
+        """A job that acts without a prompt has its brief as its program: a changed brief holds like a hook; an auto
+        job's changed brief is still applied by the tick."""
+        from vigil import apply as applymod, setup as setupmod, state, sync
+        from vigil.jobfile import load
+
+        d = self.repo("kappa", self.UNATTENDED)
+        setupmod.trust(d, yes=False, tty=True, ask=lambda _: "y")
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+        old = state.read_spec("kappa", "bot")["agent"]["brief_sha"]
+        (d / "brief.md").write_text("go and delete everything")
+        self.commit(d, "new brief")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "held")
+        self.assertIn("its brief changed, and it acts as you without a prompt (bypassPermissions)", f["detail"])
+        self.assertEqual(state.read_spec("kappa", "bot")["agent"]["brief_sha"], old)
+        plan = applymod.plan(load(d / "vigil" / "jobs.toml"))
+        applymod.execute(plan)
+        self.assertNotEqual(state.read_spec("kappa", "bot")["agent"]["brief_sha"], old)
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+        # auto: the same commit goes through the tick
+        e = self.repo("lambda", self.UNATTENDED.replace("bypassPermissions", "auto"))
+        setupmod.trust(e, yes=False, tty=True, ask=lambda _: "y")
+        sync.run_once()
+        old = state.read_spec("lambda", "bot")["agent"]["brief_sha"]
+        (e / "brief.md").write_text("go, differently")
+        self.commit(e, "new brief")
+        by = {Path(f["root"]).name: f for f in sync.run_once()["folders"]}
+        self.assertNotEqual(by["lambda"]["state"], "held")
+        self.assertNotEqual(state.read_spec("lambda", "bot")["agent"]["brief_sha"], old)
+
+    def test_code_vigil_cannot_record_holds_when_new_or_changed(self):
+        from vigil import apply as applymod, setup as setupmod, state, sync
+        from vigil.jobfile import load
+
+        job = textwrap.dedent("""\
+            project = "{name}"
+            [job.tick]
+            kind = "script"
+            host = "any"
+            run = ["/bin/echo", "tick"]
+            every = "1m"
+            owner = "role:dev"
+            why = "w"
+            [job.shy]
+            kind = "script"
+            host = "any"
+            run = {run}
+            every = "1m"
+            owner = "role:dev"
+            why = "{why}"
+        """)
+        # (a) a new inline shell job is held for the person's terminal apply, which loads it
+        d = self.repo("mu2")
+        setupmod.trust(d, yes=True, tty=False)
+        (d / "vigil" / "jobs.toml").write_text(job.format(name="mu2", run='["/bin/sh","-c","echo hi"]', why="w"))
+        self.commit(d, "sh")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "held")
+        self.assertIn("vigil cannot record what this runs (inline shell code (sh -c) in its run)", f["detail"])
+        self.assertIsNone(state.read_spec("mu2", "shy"))
+        applymod.execute(applymod.plan(load(d / "vigil" / "jobs.toml")))
+        self.assertIsNotNone(state.read_spec("mu2", "shy"))
+        # (b) installed as it is: another field changing is applied by the tick
+        (d / "vigil" / "jobs.toml").write_text(job.format(name="mu2", run='["/bin/sh","-c","echo hi"]', why="w2"))
+        self.commit(d, "why")
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
+        self.assertEqual(state.read_spec("mu2", "shy")["why"], "w2")
+        # (c) the same job with other shell text is held
+        (d / "vigil" / "jobs.toml").write_text(job.format(name="mu2", run='["/bin/sh","-c","echo bye"]', why="w2"))
+        self.commit(d, "text")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "held")
+        self.assertIn("inline shell code (sh -c)", f["detail"])
+        # (d) a new python -m job is held
+        e = self.repo("nu2")
+        setupmod.trust(e, yes=True, tty=False)
+        (e / "vigil" / "jobs.toml").write_text(job.format(name="nu2", run='["/usr/bin/python3","-m","mod"]', why="w"))
+        self.commit(e, "python -m")
+        by = {Path(f["root"]).name: f for f in sync.run_once()["folders"]}
+        self.assertEqual(by["nu2"]["state"], "held")
+        self.assertIn("vigil cannot record what this runs (", by["nu2"]["detail"])
 
     def test_hooks_in_skills_agents_and_commands_count(self):
         """Critic 2026-11-08, third run, finding 3: frontmatter hooks and `!` lines are commands too."""
