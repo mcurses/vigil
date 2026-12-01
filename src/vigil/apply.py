@@ -420,15 +420,6 @@ HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a 
                "a terminal does (a `!` command in Claude Code is not a terminal: run it in a terminal tab)")
 
 
-def _brief_changed(spec: dict, old_spec: dict | None) -> bool:
-    """Whether an installed job's recorded brief sha differs from the one this spec records."""
-    from vigil.jobfile import sha_matches
-
-    old = ((old_spec or {}).get("agent") or {}).get("brief_sha")
-    new = (spec.get("agent") or {}).get("brief_sha")
-    return bool(old_spec) and bool(old) and bool(new) and not sha_matches(old, new)
-
-
 def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
     """The first reason vigil cannot record what the job's run or precheck runs, when the job is new or that argv
     differs from the installed one's; None when each such argv is recordable or unchanged."""
@@ -445,27 +436,33 @@ def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
 
 
 def _held(spec: dict, old_spec: dict | None) -> str | None:
-    """Why only the person's yes on a terminal loads a job, or None: a job that
-    turns protected (it would run on the Full Disk Access interpreter), an agent turning unattended, a
-    bypassPermissions agent's changed brief, a new or changed run or precheck that vigil cannot record (inline shell
-    code, a program with no file of the folder behind it), and a folder's
-    Claude files that run commands (hooks, `also` keys, MCP servers) when they are new or changed. A terminal `vigil
-    apply` without --yes loads them: the person reads the plan there. A job already protected, or settings already
-    consented and unchanged, pass."""
+    """Why only the person's yes on a terminal loads a job, or None: a job that turns protected (it would run on the
+    Full Disk Access interpreter), an agent turning unattended, an installed agent turning bypassPermissions from any
+    other mode, an installed unattended agent changing its profile, a new or changed run or precheck that vigil cannot
+    record (anything but a program of the folder, or an interpreter with plain flags and then a script of the folder),
+    and a folder's Claude files that run commands (hooks, `also` keys, MCP servers) when they are new or changed. A
+    terminal `vigil apply` without --yes loads them: the person reads the plan there. A job already protected, or
+    settings already consented and unchanged, pass. The yes guards how freely a job acts and as which account; what
+    the job is told (brief, why, the folder's CLAUDE.md) is the folder's commits."""
     from vigil.jobfile import changed_holds, recorded_folders
 
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return "reads protected data (Full Disk Access)"
-    mode = (spec.get("agent") or {}).get("permission")
-    if mode in config.UNATTENDED_MODES and ((old_spec or {}).get("agent") or {}).get("permission") not in config.UNATTENDED_MODES:
-        # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt;
-        # this guards the mode only, not the job's instructions (a brief or Claude files of an auto or dontAsk job
-        # are tick-applied, apart from the rules below)
+    agent = spec.get("agent") or {}
+    old_agent = (old_spec or {}).get("agent") or {}
+    mode = agent.get("permission")
+    old_mode = old_agent.get("permission")
+    if mode in config.UNATTENDED_MODES and old_mode not in config.UNATTENDED_MODES:
+        # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt
         return f"would act as you without a prompt ({mode})"
-    if mode == "bypassPermissions" and _brief_changed(spec, old_spec):
-        # no prompt guards what it does, so its brief is its program: a changed brief is the person's apply, like a hook
-        # (auto and dontAsk have a classifier or rules between the brief and the act, and the tick applies those)
-        return f"its brief changed, and it acts as you without a prompt ({mode})"
+    if mode == "bypassPermissions" and old_spec is not None and old_mode != mode:
+        # auto and dontAsk keep a classifier or rules between the brief and the act; bypassPermissions has none, and a
+        # folder consented for the lesser mode never named it
+        return "would act as you with no check at all (bypassPermissions)"
+    old_account, account = old_agent.get("account"), agent.get("account")
+    if mode in config.UNATTENDED_MODES and old_spec is not None and old_account and account != old_account:
+        # the profile is the account a session acts and spends as; the folder's yes never named another one
+        return f"would act and spend as another account (profile {old_account} \u2192 {account})"
     cannot = _unrecordable(spec, old_spec)
     if cannot:
         return f"vigil cannot record what this runs ({cannot})"
