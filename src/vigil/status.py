@@ -52,7 +52,7 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
         from vigil.runner import spec_unreadable
 
         return _blank(project, job, "unreadable", label=spec.get("label"), kind=spec.get("kind"),
-                      error=spec_unreadable(spec) or f"spec.json: {type(e).__name__}: {e}")
+                      error=spec_unreadable(spec) or f"its spec or heartbeat could not be read: {type(e).__name__}: {e}")
 
 
 def interpreter(project: str, job: str) -> dict | None:

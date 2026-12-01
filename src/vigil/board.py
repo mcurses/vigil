@@ -320,8 +320,8 @@ def _card(j: dict, now: dt.datetime) -> dict:
         parts.append(last)
     if j["next_run"]:
         parts.append(f"next {_hhmm(j['next_run'])}")
-    parts.append(j["schedule_text"])
-    card = {"label": f"{j['project']} / {j['job']}", "value": word, "tone": tone, "sub": " · ".join(parts)}
+    parts.append(j["schedule_text"])  # None on a job whose spec or heartbeat could not be read
+    card = {"label": f"{j['project']} / {j['job']}", "value": word, "tone": tone, "sub": " · ".join(filter(None, parts))}
     trouble = _trouble(j)
     if trouble:
         card["reason"] = trouble
@@ -472,7 +472,7 @@ def _trouble(j: dict) -> str | None:
             "refused": j.get("stopped") or "its next run is refused until your vigil apply",
             "down": "keepalive job is not running",
             "unloaded": "spec installed, launchd does not have it: run vigil apply",
-            "unreadable": j.get("error") or "spec.json cannot be read"}[j["state"]])
+            "unreadable": j.get("error") or "its spec or heartbeat could not be read"}[j["state"]])
 
 
 FREQUENT_S = 6 * 3600  # a job scheduled more often than this is one line on the week, not a block per run

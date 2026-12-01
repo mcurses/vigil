@@ -1520,15 +1520,26 @@ class ApplyTests(unittest.TestCase):
             why = "test"
         """)))
         self.assertEqual(runner.run_job(state.read_spec("demo", "good"), "manual"), 0)
-        state.write_json(state.job_dir("demo", "odd") / "heartbeat.json", {
-            "project": "demo", "job": "odd", "last_result": "skipped", "last_error": 7, "last_exit": "x", "runs": "3",
-            "consecutive_failures": [1], "pid": True, "last_start": 5, "extra_field": {"kept": 1}})
-        hb = state.read_heartbeat("demo", "odd")
-        self.assertEqual(hb, {"project": "demo", "job": "odd", "last_result": "skipped", "extra_field": {"kept": 1}})
+        bad_ones = [
+            {"last_result": "skipped", "last_error": 7, "last_exit": "x", "runs": "3", "consecutive_failures": [1],
+             "pid": True, "last_start": 5, "extra_field": {"kept": 1}},
+            {"state": "running", "wrapper_pid": 2**70, "wrapper_start": "x"},
+            {"last_end": "x"},
+            {"last_duration_s": float("nan"), "last_end": "2026-01-01T00:00:00+00:00", "last_result": "ok"},
+        ]
+        hb_file = state.job_dir("demo", "odd") / "heartbeat.json"
+        for bad in bad_ones:
+            hb_file.write_text(json.dumps({"project": "demo", "job": "odd", **bad}))  # NaN written as the json module does
+            data = statusmod.collect()
+            self.assertEqual({j["job"] for j in data["jobs"]}, {"good", "odd"})
+            w = board.widgets({"host": "mac", "jobs": data["jobs"]}, [], state.now())
+            text = json.dumps(w)
+            self.assertIn("demo / good", text)
+            self.assertIn("demo / odd", text)
+        (state.job_dir("demo", "odd") / "spec.json").write_text("{not json")
         data = statusmod.collect()
-        self.assertEqual({j["job"] for j in data["jobs"]}, {"good", "odd"})
         w = board.widgets({"host": "mac", "jobs": data["jobs"]}, [], state.now())
-        self.assertIn("good", json.dumps(w))
+        self.assertIn("demo / good", json.dumps(w))
 
     def test_a_job_refused_again_and_again_keeps_one_record_until_a_run_clears_it(self):
         """Launchd fires a job that waits for the person's apply on every schedule: the first refusal is the one log,
@@ -7299,7 +7310,7 @@ class RunnerTests(unittest.TestCase):
                 bad[field] = value
                 row = statusmod.job_status(bad, {"vigil.demo.bad": None}, state.now())
                 self.assertEqual(row["state"], "unreadable")
-                self.assertIn("spec.json:", row["error"])
+                self.assertIn("its spec or heartbeat could not be read:", row["error"])
                 self.assertEqual(statusmod.job_status(good, {}, state.now())["project"], "demo")
 
     def test_no_launchctl_listing_is_unknown_not_unloaded(self):

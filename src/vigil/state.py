@@ -153,35 +153,7 @@ def read_heartbeat(project: str, job: str) -> dict:
     hb = read_json(job_dir(project, job) / "heartbeat.json")
     if not isinstance(hb, dict):
         return {}
-    # one job's heartbeat with a wrong-typed value must not stop the feeds of every job: such a field reads as absent
-    return {k: v for k, v in hb.items() if k not in HEARTBEAT_TYPES or _is_type(v, HEARTBEAT_TYPES[k])}
-
-
-_TEXT, _COUNT, _NUMBER, _FLAG = "text", "count", "number", "flag"
-HEARTBEAT_TYPES = {
-    **dict.fromkeys(("state", "last_start", "last_end", "last_ok", "last_ran", "current_start", "last_result",
-                     "last_trigger", "last_log", "last_error", "last_needs", "refused_error", "refused_last_at",
-                     "pid_start", "wrapper_start", "failing_since", "told_at", "tell_failed_at", "last_board_run",
-                     "last_tokens_error", "session_id", "session_uuid", "agent_state", "profile", "role",
-                     "transcript"), _TEXT),
-    **dict.fromkeys(("pid", "wrapper_pid", "last_exit", "runs", "consecutive_failures", "skips", "fail_seen",
-                     "last_turns"), _COUNT),
-    **dict.fromkeys(("last_duration_s", "last_work_s"), _NUMBER),
-    **dict.fromkeys(("last_held", "session_unstopped"), _FLAG),
-}
-
-
-def _is_type(v, kind: str) -> bool:
-    """None is kept: an absent value is how vigil writes "nothing"; only a value of the wrong type is dropped."""
-    if v is None:
-        return True
-    if kind == _TEXT:
-        return isinstance(v, str)
-    if kind == _FLAG:
-        return isinstance(v, bool)
-    if isinstance(v, bool):
-        return False
-    return isinstance(v, int) if kind == _COUNT else isinstance(v, (int, float))
+    return hb
 
 
 # heartbeat fields no code reads any more, dropped at the next write: channel and last_usage_delta (retired in
