@@ -578,6 +578,53 @@ class ApplyTests(unittest.TestCase):
         why = "test"
     """
 
+    def _keepalive_job(self, run="tick.sh", why="test", keepalive=True):
+        sched = 'keepalive = true' if keepalive else 'every = "1h"'
+        return self.jobs(f"""
+            project = "demo"
+            [job.tick]
+            kind = "script"
+            run = ["/bin/sh", "{run}"]
+            {sched}
+            host = "any"
+            owner = "role:dev"
+            why = "{why}"
+        """)
+
+    def test_a_changed_keepalive_command_restarts_the_running_job(self):
+        (self.proj / "other.sh").write_text("echo other\n")
+        applymod.execute(applymod.plan(self._keepalive_job()))
+        calls = self.tmp / "calls.log"
+        calls.write_text("")
+        plan = applymod.plan(self._keepalive_job(run="other.sh"))
+        self.assertEqual([c.action for c in plan.changes], ["settings"])
+        done = applymod.execute(plan)
+        self.assertIn("kickstart -k gui/", calls.read_text())
+        self.assertIn("vigil.demo.tick", calls.read_text())
+        self.assertTrue(any(l.startswith("restarted") and "demo/tick" in l for l in done), done)
+
+    def test_a_keepalive_change_that_runs_no_new_code_does_not_restart(self):
+        applymod.execute(applymod.plan(self._keepalive_job()))
+        calls = self.tmp / "calls.log"
+        calls.write_text("")
+        plan = applymod.plan(self._keepalive_job(why="another reason"))
+        self.assertEqual([(c.action, c.runs_new_code) for c in plan.changes], [("settings", True)])
+        self.assertEqual(plan.changes[0].prompt_keys, ["why"])  # words only
+        done = applymod.execute(plan)
+        self.assertNotIn("kickstart", calls.read_text())
+        self.assertFalse(any(l.startswith("restarted") for l in done), done)
+
+    def test_a_changed_command_of_a_scheduled_job_does_not_restart_it(self):
+        (self.proj / "other.sh").write_text("echo other\n")
+        applymod.execute(applymod.plan(self._keepalive_job(keepalive=False)))
+        calls = self.tmp / "calls.log"
+        calls.write_text("")
+        plan = applymod.plan(self._keepalive_job(run="other.sh", keepalive=False))
+        self.assertEqual([(c.action, c.runs_new_code) for c in plan.changes], [("settings", True)])
+        done = applymod.execute(plan)
+        self.assertNotIn("kickstart", calls.read_text())
+        self.assertFalse(any(l.startswith("restarted") for l in done), done)
+
     def test_add_unchanged_update_remove(self):
         p = self.jobs(self.JOB.format(every="1m"))
         plan = applymod.plan(p)

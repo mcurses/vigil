@@ -618,6 +618,12 @@ def execute(p: Plan) -> list[str]:
                 spec["applied_by"] = old["applied_by"]  # a settings change keeps who applied the job
             state.write_spec(spec)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
+            # the plist only names the launcher, so launchd sees no change: a process that runs all the time keeps
+            # the old command until it is restarted; owner or why alone change words, not the command
+            if (c.runs_new_code and not c.prompt_keys and c.spec["schedule"].get("keepalive")
+                    and c.label in (launchd.loaded_labels() or {})):
+                launchd.kickstart(c.label, kill=True)
+                done.append(f"{'restarted':9} {c.project}/{c.job}  it runs all the time, so the new command starts now")
         elif c.action == "unchanged":
             # the launcher is rewritten on every apply (it is deterministic and the write is atomic) and its sha
             # recorded, so an install from before 0.4.1 gets the hand-edit check too
