@@ -325,22 +325,11 @@ def cmd_status(args) -> int:
             print(j["stopped"])
     rows = [("JOB", "KIND", "STATE", "SCHEDULE", "LAST RUN", "RESULT", "TOOK", "NEXT", "OWNER")]
     for j in data["jobs"]:
-        result = j["last_result"] or "-"
-        if j["last_result"] and j["last_exit"] not in (None, 0):
-            result += f" ({j['last_exit']})"
         running = j["state"] == "running"
-        if running:
-            result = "-"  # the previous run's result says nothing about the one going now
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        if running:
-            started = state.parse_iso(j["current_start"])
-            took = (format_duration((now - started).total_seconds()) + " so far") if started else "-"
-        else:
-            took = j["last_work_s"] if j.get("last_work_s") is not None else j["last_duration_s"]
-            took = format_duration(took)
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", j["state"], j["schedule_text"] or "-", last,
-                     result, took, nxt, j["owner"] or "-"))
+                     j["result_text"] or "-", j["took_text"] or "-", nxt, j["owner"] or "-"))
     if len(rows) == 1:
         if args.owner:
             owners = sorted({s.get("owner") or "-" for s in state.installed_specs(args.project)})

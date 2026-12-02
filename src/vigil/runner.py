@@ -165,7 +165,7 @@ def run_job(spec: dict, trigger: str) -> int:
             fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             hb = state.read_heartbeat(project, job)
-            state.update_heartbeat(project, job, skips=int(hb.get("skips", 0)) + 1)
+            state.update_heartbeat(project, job, skips=_int_or_zero(hb.get("skips")) + 1)
             return 0
         _reap_orphan(spec)
         code = None
@@ -615,11 +615,16 @@ def healthy_life_s(spec: dict) -> float | None:
     return max(float(spec.get("restart_delay_s") or 0), KEEPALIVE_HEALTHY_FLOOR_S)
 
 
+def _int_or_zero(value) -> int:
+    """A counter from a heartbeat; one that is not an int (edited by hand) counts from zero."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
 def _finish(project, job, start, log_path, result, code, trigger, error=None, extra=None,
             healthy_after_s: float | None = None, needs: str | None = None, refused: bool = False) -> int:
     end = state.now()
     hb = state.read_heartbeat(project, job)
-    streak = int(hb.get("consecutive_failures", 0))
+    streak = _int_or_zero(hb.get("consecutive_failures"))
     if healthy_after_s is not None and (end - start).total_seconds() >= healthy_after_s:
         # a keepalive run never ends ok: one that lived past its restart delay was healthy, and the failures before
         # it are history (two bridges once showed 3 and 4 while running fine for days)
@@ -646,7 +651,7 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         last_log=str(log_path),
         last_error=error,
         last_needs=known_needs(needs) if result == "failed" else None,
-        runs=int(hb.get("runs", 0)) + 1,
+        runs=_int_or_zero(hb.get("runs")) + 1,
         consecutive_failures=failures,
         refused_error=error if refused else None,  # `_refuse` compares the next refusal with it
         refused_last_at=None,
@@ -834,4 +839,6 @@ def _alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+    except (TypeError, OverflowError, ValueError):  # a heartbeat's pid of another type or size is no process
+        return False
     return True

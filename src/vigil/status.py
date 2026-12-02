@@ -13,7 +13,7 @@ from pathlib import Path
 from vigil import config, launchd, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, changed_program_files, this_host
 from vigil.runner import _same_process, healthy_life_s, known_needs
-from vigil.schedule import Schedule
+from vigil.schedule import Schedule, format_duration
 
 SCHEMA = 1
 
@@ -122,6 +122,19 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     else:
         st = "ok"
 
+    # the text table's two result cells are built here, so a heartbeat value of the wrong type lands in the per-job
+    # catch (one unreadable card) and not in the listing that prints every job
+    result_text = str(hb.get("last_result") or "-")
+    if hb.get("last_result") and hb.get("last_exit") not in (None, 0):
+        result_text += f" ({hb['last_exit']})"
+    if running:
+        result_text = "-"  # the previous run's result says nothing about the one going now
+        started = state.parse_iso(hb.get("current_start"))
+        took_text = (format_duration((now - started).total_seconds()) + " so far") if started else "-"
+    else:
+        took = hb["last_work_s"] if hb.get("last_work_s") is not None else hb.get("last_duration_s")
+        took_text = format_duration(took)
+
     return {
         "project": project,
         "job": job,
@@ -145,6 +158,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "last_result": hb.get("last_result"),
         "last_exit": hb.get("last_exit"),
         "last_duration_s": hb.get("last_duration_s"),
+        "result_text": result_text,
+        "took_text": took_text,
         "last_work_s": hb.get("last_work_s"),  # agent runs: start to the first done; the linger is not work
         "last_turns": hb.get("last_turns"),
         "brief_changed": _brief_changed(spec),  # the brief on disk differs from the one apply recorded
@@ -183,6 +198,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 _FIELDS = (
     "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
+    "result_text", "took_text",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
