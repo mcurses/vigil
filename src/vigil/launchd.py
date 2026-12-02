@@ -235,9 +235,3 @@ def unload(label: str) -> bool:
         return True
     loaded = loaded_labels()
     return loaded is not None and label not in loaded
-
-
-def kickstart(label: str, kill: bool = False) -> None:
-    """Start a loaded agent now. With kill, a running instance is stopped first, so what runs is started again."""
-    cmd = [_launchctl(), "kickstart", *(["-k"] if kill else []), f"{_domain()}/{label}"]
-    subprocess.run(cmd, capture_output=True, text=True)

@@ -619,11 +619,18 @@ def execute(p: Plan) -> list[str]:
             state.write_spec(spec)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
             # the plist only names the launcher, so launchd sees no change: a process that runs all the time keeps
-            # the old command until it is restarted; owner or why alone change words, not the command
+            # the old command until it is restarted; owner or why alone change words, not the command. The restart
+            # is the stop vigil already has: SIGTERM to the wrapper, which ends its script's process group, and
+            # KeepAlive starts the launcher again. A launchd kill could end the wrapper alone and leave the old
+            # script running, which the new `run` would no longer recognise as the job's. The spec given is the one
+            # installed before this change, since the check of whose process it is compares with its `run`.
             if (c.runs_new_code and not c.prompt_keys and c.spec["schedule"].get("keepalive")
                     and c.label in (launchd.loaded_labels() or {})):
-                launchd.kickstart(c.label, kill=True)
-                done.append(f"{'restarted':9} {c.project}/{c.job}  it runs all the time, so the new command starts now")
+                from vigil.runner import _stop_wrapper
+
+                said = _stop_wrapper(old) if old.get("project") else "not running"
+                done.append(f"{'restarted':9} {c.project}/{c.job}  it runs all the time, so the new command starts now"
+                            + ("" if said in ("stopped", "not running") else f": {said}"))
         elif c.action == "unchanged":
             # the launcher is rewritten on every apply (it is deterministic and the write is atomic) and its sha
             # recorded, so an install from before 0.4.1 gets the hand-edit check too

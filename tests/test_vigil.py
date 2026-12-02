@@ -596,12 +596,24 @@ class ApplyTests(unittest.TestCase):
         applymod.execute(applymod.plan(self._keepalive_job()))
         calls = self.tmp / "calls.log"
         calls.write_text("")
+        old_run = state.read_spec("demo", "tick")["run"]
         plan = applymod.plan(self._keepalive_job(run="other.sh"))
         self.assertEqual([c.action for c in plan.changes], ["settings"])
-        done = applymod.execute(plan)
-        self.assertIn("kickstart -k gui/", calls.read_text())
-        self.assertIn("vigil.demo.tick", calls.read_text())
-        self.assertTrue(any(l.startswith("restarted") and "demo/tick" in l for l in done), done)
+        with mock.patch.object(runner, "_stop_wrapper", return_value="stopped") as stop:
+            done = applymod.execute(plan)
+        stop.assert_called_once()
+        self.assertEqual(stop.call_args[0][0]["run"], old_run)  # the spec installed before, not the new one
+        self.assertNotEqual(state.read_spec("demo", "tick")["run"], old_run)
+        self.assertNotIn("kickstart", calls.read_text())  # no launchd kill: the wrapper ends its own script
+        self.assertTrue(any(l.startswith("restarted") and "demo/tick" in l and "stopped" not in l for l in done), done)
+
+    def test_a_restart_the_wrapper_stop_could_not_do_says_what_it_answered(self):
+        (self.proj / "other.sh").write_text("echo other\n")
+        applymod.execute(applymod.plan(self._keepalive_job()))
+        plan = applymod.plan(self._keepalive_job(run="other.sh"))
+        with mock.patch.object(runner, "_stop_wrapper", return_value="not stopped: pid 9 is not this job's launcher"):
+            done = applymod.execute(plan)
+        self.assertTrue(any(l.startswith("restarted") and "not stopped: pid 9" in l for l in done), done)
 
     def test_a_keepalive_change_that_runs_no_new_code_does_not_restart(self):
         applymod.execute(applymod.plan(self._keepalive_job()))
@@ -610,7 +622,9 @@ class ApplyTests(unittest.TestCase):
         plan = applymod.plan(self._keepalive_job(why="another reason"))
         self.assertEqual([(c.action, c.runs_new_code) for c in plan.changes], [("settings", True)])
         self.assertEqual(plan.changes[0].prompt_keys, ["why"])  # words only
-        done = applymod.execute(plan)
+        with mock.patch.object(runner, "_stop_wrapper") as stop:
+            done = applymod.execute(plan)
+        stop.assert_not_called()
         self.assertNotIn("kickstart", calls.read_text())
         self.assertFalse(any(l.startswith("restarted") for l in done), done)
 
@@ -621,7 +635,9 @@ class ApplyTests(unittest.TestCase):
         calls.write_text("")
         plan = applymod.plan(self._keepalive_job(run="other.sh", keepalive=False))
         self.assertEqual([(c.action, c.runs_new_code) for c in plan.changes], [("settings", True)])
-        done = applymod.execute(plan)
+        with mock.patch.object(runner, "_stop_wrapper") as stop:
+            done = applymod.execute(plan)
+        stop.assert_not_called()
         self.assertNotIn("kickstart", calls.read_text())
         self.assertFalse(any(l.startswith("restarted") for l in done), done)
 
@@ -1511,7 +1527,8 @@ class ApplyTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             main(["status"])
         lines = out.getvalue().splitlines()
-        self.assertEqual(lines[0], row["stopped"])  # before the table
+        ago = r"committed \d+ seconds? ago"  # two reads of git's relative time may fall either side of a second
+        self.assertEqual(re.sub(ago, "", lines[0]), re.sub(ago, "", row["stopped"]))  # before the table
         self.assertTrue(lines[1].startswith("JOB"), lines[1])
         self.assertNotIn("drift:", out.getvalue())  # said once
         self.assertEqual(board.attention_items([row])[0]["detail"], row["stopped"])
@@ -7264,6 +7281,36 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(statusmod.job_status(dict(s, builtin=True), loaded, state.now())["file"])
         self.assertEqual([j["job"] for j in statusmod.collect(owner="ME")["jobs"]], ["j"])  # case does not matter
         self.assertEqual(statusmod.collect(owner="human:")["jobs"], [])
+
+    def test_a_heartbeat_value_of_the_wrong_type_breaks_no_listing_and_no_stop_and_no_record(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        for job in ("ann", "bob", "shop"):
+            state.write_spec(dict(self.spec(["/usr/bin/true"]), job=job, label=f"vigil.demo.{job}"))
+        state.update_heartbeat("demo", "ann", last_result="ok", last_exit=0, last_duration_s=1.0,
+                               last_end=state.iso(state.now()))
+        state.update_heartbeat("demo", "bob", last_result=[1], last_end=state.iso(state.now()))
+        state.update_heartbeat("demo", "shop", last_result="ok", last_exit=0, last_duration_s="x",
+                               last_end=state.iso(state.now()))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["status"]), 0)
+        for job in ("demo/ann", "demo/bob", "demo/shop"):
+            self.assertIn(job, out.getvalue())
+        # a pid os.kill rejects is no process, and the stop of such a heartbeat answers
+        for bad in ("x", [1], 2 ** 80, -1.5):
+            self.assertFalse(runner._alive(bad))
+            self.assertFalse(runner._same_process(bad, "Mon Jan  1 00:00:00 2024"))
+        state.update_heartbeat("demo", "ann", state="running", wrapper_pid="x", wrapper_start="s", pid=None)
+        self.assertIsInstance(runner._stop_wrapper(self.spec(["/usr/bin/true"], every=60) | {"job": "ann"}), str)
+        # a counter that is no int counts from zero, and the run is recorded
+        state.update_heartbeat("demo", "bob", consecutive_failures="x", runs=[1])
+        runner._finish("demo", "bob", state.now(), self.tmp / "log", "failed", 1, "manual")
+        hb = state.read_heartbeat("demo", "bob")
+        self.assertEqual((hb["runs"], hb["consecutive_failures"]), (1, 1))
 
     def test_a_reused_pid_is_not_this_job(self):
         s = self.spec(["/usr/bin/true"])
