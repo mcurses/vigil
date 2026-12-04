@@ -591,28 +591,6 @@ def fixes_widget(jobs: list[dict], sync: dict | None, ctx: dict | None, order: i
              "why": "what needs a look, whose fix it is, and the button or command that fixes it"})
 
 
-def attention_items(jobs: list[dict], sync: dict | None = None) -> list[dict]:
-    """The jobs that need a look, as Status items: late, failing, down, unloaded, unreadable, or drifted since apply
-    (the next run refused, or going ahead with what the person has not approved); then the folders the tick could not
-    apply (a conflict, a file that does not load, a change that waits for the person)."""
-    items = []
-    for j in jobs:
-        trouble = _trouble(j)
-        if trouble and not j.get("stopped"):  # the stopped item below says it
-            items.append({"label": f"{j['project']}/{j['job']}", "state": _STATE[j["state"]][0],
-                          "detail": trouble})
-        if j.get("stopped"):  # refused until the person's `vigil apply`, whatever its state: the one item says it all
-            items.insert(0, {"label": f"{j['project']}/{j['job']}", "state": "warn", "detail": j["stopped"]})
-        elif j.get("drift"):  # drifted since apply, the next run going ahead
-            items.append({"label": f"{j['project']}/{j['job']}", "state": "warn",
-                          "detail": config.short_paths(f"drift: {j['drift']}")})
-    if sync and sync.get("on"):
-        from vigil.sync import attention
-
-        items += attention(sync.get("report"))
-    return items
-
-
 def feed(board_id: str, kind: str = "board") -> list[str]:
     from vigil import press
     from vigil.jobfile import recorded_tool

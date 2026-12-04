@@ -238,7 +238,7 @@ class JobFileTests(unittest.TestCase):
         root; anything else would decide what runs where vigil records nothing, and is a load error. Unprotected
         jobs keep the best effort. A protected job with no script recorded gets no status note: its first run records
         it from the commit or refuses (the third run's finding 2)."""
-        from vigil.status import _drift
+        from vigil.status import _drift_and_refused
 
         (self.tmp / "bin" / "s.py").write_text("print(1)\n")
         (self.tmp / "bin" / "run.sh").write_text("echo\n")
@@ -275,7 +275,7 @@ class JobFileTests(unittest.TestCase):
             job(run, protected=False)  # unprotected: the best effort, no error
         spec = {"project": "demo", "job": "j", "kind": "script", "root": str(self.tmp), "protected": True,
                 "run": [py, "-I", "bin/s.py"], "precheck": None, "programs": None}
-        self.assertNotIn("no script recorded", _drift(spec) or "")  # the first run records it or refuses
+        self.assertNotIn("no script recorded", _drift_and_refused(spec)[0] or "")  # the first run records it or refuses
 
     def write(self, body: str) -> Path:
         p = self.tmp / "vigil" / "jobs.toml"
@@ -977,7 +977,7 @@ class ApplyTests(unittest.TestCase):
         self.assertNotIn("older vigil", out.getvalue())
         row = statusmod.collect()["jobs"][0]
         self.assertEqual(board.failures([row])["clear"], [])
-        self.assertFalse([i for i in board.attention_items([row]) if "older" in i["detail"]])
+        self.assertFalse([i for i in board_press_items([row]) if "older" in i["detail"]])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["status", "-v"])
@@ -1036,7 +1036,7 @@ class ApplyTests(unittest.TestCase):
         status, what = board.headline(board.failures(rows))
         self.assertEqual(status, "3 folders need your approval: run `vigil apply --all`")
         self.assertEqual(what, [status])
-        self.assertIn("/f/ann", " ".join(i["detail"] for i in board.attention_items(rows)))
+        self.assertIn("/f/ann", " ".join(i["detail"] for i in board_press_items(rows)))
         status, what = board.headline(board.failures(rows[:1]))
         self.assertEqual(status, "1 needs your vigil apply")
 
@@ -1432,7 +1432,7 @@ class ApplyTests(unittest.TestCase):
         apply and run on the Full Disk Access interpreter unseen. Its sha is recorded at apply; a protected run refuses
         a changed one, status shows it for the others."""
         from vigil import runner
-        from vigil.status import _drift
+        from vigil.status import _drift_and_refused
 
         (self.proj / "tick.sh").write_text("echo one\n")
         applymod.execute(applymod.plan(self.jobs("""
@@ -1458,11 +1458,11 @@ class ApplyTests(unittest.TestCase):
         guarded, plain = state.read_spec("demo", "guarded"), state.read_spec("demo", "plain")
         self.assertEqual(list(guarded["programs"]), [script])
         self.assertEqual(list(plain["programs"]), [script])
-        self.assertIsNone(_drift(guarded))
+        self.assertIsNone(_drift_and_refused(guarded)[0])
         (self.proj / "tick.sh").write_text("echo two\n")
         self.assertEqual(runner.run_job(guarded, "manual"), 2)
         self.assertIn("the program it runs changed since apply", state.read_heartbeat("demo", "guarded")["last_error"])
-        self.assertIn(f"{script} (sha", _drift(plain))
+        self.assertIn(f"{script} (sha", _drift_and_refused(plain)[0])
         # every job, not the protected one alone, refuses loudly (the security critic's second run, 2026-11-17,
         # finding 2): failed, in status, the board and the fleet strip, with what clears it
         from vigil import board, fleet
@@ -1475,7 +1475,7 @@ class ApplyTests(unittest.TestCase):
         self.assertNotIn("wait for the tick", hb["last_error"])
         row = statusmod.job_status(plain, {plain["label"]: None}, state.now())
         self.assertEqual(row["state"], "refused")
-        for items in (board.attention_items([row]),
+        for items in (board_press_items([row]),
                       fleet.widgets({"host": "mac", "jobs": [row]}, ([], None), state.now())["fixes"][1]["items"]):
             self.assertTrue(any("demo/plain is stopped" in i["detail"] and "its program tick.sh changed since you "
                                 "approved it" in i["detail"] for i in items), items)
@@ -1531,7 +1531,6 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(re.sub(ago, "", lines[0]), re.sub(ago, "", row["stopped"]))  # before the table
         self.assertTrue(lines[1].startswith("JOB"), lines[1])
         self.assertNotIn("drift:", out.getvalue())  # said once
-        self.assertEqual(board.attention_items([row])[0]["detail"], row["stopped"])
         item = board_press_items([row])[0]
         self.assertIn(row["stopped"], item["detail"])
 
@@ -1668,8 +1667,8 @@ class ApplyTests(unittest.TestCase):
         old = dict(spec, run=["sh", "-c", "echo"])  # what an older vigil recorded: it still runs, as before
         self.assertEqual(runner.run_job(old, "manual"), 0)
         self.assertEqual(state.read_heartbeat("demo", "tick")["last_result"], "ok")
-        from vigil.status import _drift, _drift_and_refused
-        self.assertIsNone(_drift(old))  # nothing about the run changes: a quiet note (`vigil status -v`), not drift
+        from vigil.status import _drift_and_refused
+        self.assertIsNone(_drift_and_refused(old)[0])  # nothing about the run changes: a quiet note (`vigil status -v`), not drift
         self.assertIn("bare program name sh, looked up at each run: re-record with `vigil apply` in",
                       _drift_and_refused(old)[2][0]["text"])
         state.write_spec(old)
@@ -2872,13 +2871,13 @@ class BoardTests(unittest.TestCase):
             board.feed("ann/mac/vigil")
             self.assertTrue(any(c["argv"][0] == "push" for c in self.calls()))
             self.assertFalse((other / "vinea.log").exists())
-            self.assertIsNone(statusmod._drift(spec))
+            self.assertIsNone(statusmod._drift_and_refused(spec)[0])
             # an older spec: looked up as before (the override), and named in status
             del spec["tools"]
             state.write_spec(spec)
             board.feed("ann/mac/vigil")
             self.assertTrue((other / "vinea.log").exists())
-            self.assertIsNone(statusmod._drift(spec))  # quiet: the run is the same
+            self.assertIsNone(statusmod._drift_and_refused(spec)[0])  # quiet: the run is the same
             self.assertEqual(statusmod._drift_and_refused(spec)[2][0]["text"],
                              "bare program name vinea, axos, meum, looked up at each run: re-record with `vigil apply` in any folder")
         finally:
@@ -3158,10 +3157,11 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         jobs = [{"project": "p", "job": "j", "state": "failed", "drift": f"the next run is refused: `vigil apply` in {home}/code/p",
                  "last_error": f"no such file: {home}/code/p/x.sh", "last_result": "failed"}]
         report = {"folders": [{"root": f"{home}/code/q", "state": "conflict", "detail": f"q/j: edited in {home}/code/q", "done": []}]}
-        items = board.attention_items(jobs, {"on": True, "report": report})
+        from vigil import press
+        items = press.fix_items(jobs, {"on": True, "report": report}, {})[0]
         self.assertTrue(items)
         for i in items:
-            self.assertNotIn(home + "/", i["label"] + i["detail"], i)
+            self.assertNotIn(home + "/", i["title"] + i["detail"], i)
         self.assertIn("~/code/p", " ".join(i["detail"] for i in items))
         self.assertEqual(sync.attention(report)[0]["label"], "~/code/q")
         row = fleet.session_rows([{"id": "s1", "cwd": f"{home}/code/p", "state": "working", "pid": 1}])[0]
@@ -4601,8 +4601,9 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(tick["interpreter"]["real"], os.path.realpath(sys.executable))
         self.assertEqual([f["state"] for f in data["sync"]["report"]["folders"]], ["unchanged", "held"])
         from vigil import board
-        items = board.attention_items(data["jobs"], data["sync"])
-        self.assertEqual([i["state"] for i in items if "loose" in i["label"]], ["warn"])  # waits for `vigil trust`
+        from vigil import press
+        items = press.fix_items(data["jobs"], data["sync"], {})[0]
+        self.assertEqual([i["state"] for i in items if "loose" in i["title"]], ["warn"])  # waits for `vigil trust`
         self.assertEqual(main(["sync", "run"]), 0)
         self.assertEqual(main(["sync", "off"]), 0)
         self.assertIsNone(state.read_spec("this-mac", "sync"))
@@ -5029,7 +5030,7 @@ class AgentRunTests(unittest.TestCase):
             row = statusmod.job_status(spec, {spec["label"]: None}, now)
             data = {"host": "mac", "jobs": [row]}
             strip = fleet.widgets(data, ([], None), now)["fixes"][1]["items"]
-            return row, board.attention_items([row]), strip
+            return row, board_press_items([row]), strip
 
         bypass = self.spec(permission="bypassPermissions", folder_settings=fs)
         state.write_spec(bypass)
@@ -6298,8 +6299,8 @@ class AgentRunTests(unittest.TestCase):
             self.assertTrue(hb["last_held"])
             st = statusmod.job_status(spec, {"vigil.demo.daily": None}, state.now())
             self.assertEqual(st["state"], "held")  # applied an hour ago, every minute, held just now: not late
-            items = board.attention_items([st])
-            self.assertEqual(items[0]["label"], "demo/daily")
+            items = board_press_items([st])
+            self.assertEqual(items[0]["title"], "demo/daily")
             from vigil import fleet
             w = fleet.widgets({"host": "mac", "jobs": [st]}, ([], None), state.now())
             self.assertEqual(w["fixes"][1]["items"][0]["detail"].split(":")[0], "due, but the profile's usage was over the job's limit")

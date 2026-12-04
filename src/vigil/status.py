@@ -399,10 +399,6 @@ def _brief_changed(spec: dict) -> bool | None:
     return brief_changed(spec)
 
 
-def _drift(spec: dict) -> str | None:
-    return _drift_and_refused(spec)[0]
-
-
 # a note that names a date ("before 1 Dec", "from 2026-12-01") is a deadline: something stops on that day, so it is
 # never quiet, whatever its kind
 _DATED = re.compile(r"\b(\d{4}-\d{2}-\d{2}|\d{1,2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*)\b")
