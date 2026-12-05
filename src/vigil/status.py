@@ -12,7 +12,7 @@ from pathlib import Path
 
 from vigil import config, launchd, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, changed_program_files, this_host
-from vigil.runner import _same_process, healthy_life_s, known_needs
+from vigil.runner import CAUSES, _same_process, healthy_life_s, known_cause, known_needs, unconsented
 from vigil.schedule import Schedule, format_duration
 
 SCHEMA = 1
@@ -76,6 +76,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     project, job = spec["project"], spec["job"]
     hb = state.read_heartbeat(project, job)
     notes = _notes(spec, hb, now)
+    trust_wait = notes.pop("unconsented")
     sched = Schedule.from_dict(spec["schedule"])
     applied_at = state.parse_iso(spec.get("applied_at")) or now
     last_start = state.parse_iso(hb.get("last_start"))
@@ -124,7 +125,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
     # the text table's two result cells are built here, so a heartbeat value of the wrong type lands in the per-job
     # catch (one unreadable card) and not in the listing that prints every job
-    result_text = str(hb.get("last_result") or "-")
+    result_text = shown_result(hb.get("last_result"), hb.get("last_held")) if hb.get("last_result") else "-"
     if hb.get("last_result") and hb.get("last_exit") not in (None, 0):
         result_text += f" ({hb['last_exit']})"
     if running:
@@ -178,7 +179,11 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "runs": hb.get("runs", 0),
         "consecutive_failures": failures,
         "last_error": hb.get("last_error"),  # why the last run failed or was skipped (precheck, usage gate)
-        "needs": known_needs(hb.get("last_needs")),  # what only the person clears the last refusal with (runner.NEEDS), set by vigil
+        # what only the person clears the last refusal with (runner.NEEDS), set by vigil; a folder without consent
+        # waits for his vigil trust before any run says so
+        "needs": "trust" if trust_wait else known_needs(hb.get("last_needs")),
+        # why the last run failed, in vigil's fixed words (runner.CAUSES): the one reason a note off the Mac may carry
+        "cause": CAUSES.get(known_cause(hb.get("last_cause"))) if hb.get("last_result") == "failed" else None,
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),
         "session_id": hb.get("session_id"),
@@ -200,7 +205,7 @@ _FIELDS = (
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "result_text", "took_text",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
-    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "skips", "wrapper_crashed",
+    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
     "done_at", "error", "interpreter", "add_dirs",
 )
@@ -269,10 +274,15 @@ def _notes(spec: dict, hb: dict, now: dt.datetime) -> dict:
         lau["launcher"] = older
     elif older:
         quiet.append({"what": "launcher from an older vigil", "text": older, "fix": "apply"})
-    refused = any(r for _t, r, _w in shown)
+    # a folder without consent for an unattended mode: the next run is refused until the person's vigil trust, a
+    # wait for his yes like a drift's (`runner.unconsented`), not a failure of the job
+    folders = unconsented(spec)
+    reasons = ([f"its {spec['agent']['permission']} runs in {', '.join(config.short(f) for f in folders)} wait for "
+                "your consent on this Mac"] if folders else []) + [w for _t, _r, w in shown]
+    refused = bool(folders) or any(r for _t, r, _w in shown)
     return {"drift": "; ".join(t for t, _r, _w in shown) or None, "next_refused": refused,
-            "stopped": stopped_item(spec, hb, [w for _t, _r, w in shown], now) if refused else None,
-            "quiet": quiet or None, **lau}
+            "stopped": stopped_item(spec, hb, reasons, now, trust=bool(folders)) if refused else None,
+            "quiet": quiet or None, "unconsented": bool(folders), **lau}
 
 
 def _at(t: dt.datetime, now: dt.datetime) -> str:
@@ -355,8 +365,9 @@ def _changed_words(spec: dict) -> str | None:
     return "; ".join(parts)
 
 
-def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime) -> str:
-    """The one item for a job whose next run is refused until the person's `vigil apply`: which job, since when (the
+def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime, trust: bool = False) -> str:
+    """The one item for a job whose next run is refused until the person's `vigil apply` (`vigil trust` with trust: its
+    folder lacks his consent, which trust gives and applies with): which job, since when (the
     first refused run, or that the next one will be), what changed, and the command. Built only from vigil's own
     fields and git; the job's output and error text never enter it. The board, `vigil status` and the owner's note
     all print this string."""
@@ -366,8 +377,20 @@ def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime) -> 
     lead = (f"{name} is stopped since {_at(since, now)}" + (f", refused again at {_at(again, now)}" if again else "")
             if since else f"{name} is stopped, its next run will be refused")
     root = spec.get("root")
-    cmd = "vigil apply" if spec.get("builtin") or not root else f"cd {folder_arg(root)} && vigil apply"
+    cmd = (f"vigil trust {folder_arg(root)}" if trust and root else
+           "vigil apply" if spec.get("builtin") or not root else f"cd {folder_arg(root)} && vigil apply")
     return config.short_paths(f"{lead}: {'; '.join(reasons)}. Run: {cmd}")
+
+
+# the result words as status and the boards show them; the heartbeat keeps "skipped", so old heartbeats read
+SHOWN = {"skipped": "nothing to do"}
+
+
+def shown_result(result, held=False) -> str:
+    """A run result as status and the boards show it: a precheck's skip reads "nothing to do", a usage hold "held"."""
+    if result == "skipped" and held:
+        return "held"
+    return SHOWN.get(result, str(result))
 
 
 def folder_arg(root: str) -> str:

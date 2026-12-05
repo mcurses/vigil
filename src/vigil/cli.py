@@ -290,10 +290,10 @@ STATE_LEGEND = {
     "running": "a run is going now",
     "ok": "the last run succeeded and the next one isn't overdue",
     "failing": "the last run failed or timed out, or its wrapper died mid-run",
-    "refused": "the next run is refused until your vigil apply (a changed script, a moved folder); launchd still fires it, and only the first refusal is recorded",
+    "refused": "the next run is refused until your vigil apply (a changed script, a moved folder) or vigil trust (a folder without your consent); launchd still fires it, and only the first refusal is recorded",
     "late": "no run finished within the interval (or since the calendar time) plus the run's timeout",
     "stopped": "the last run was stopped with vigil stop",
-    "skipped": "the last run found nothing to do (its precheck said so)",
+    "skipped": "its precheck said there was nothing to do, so the last run did not start its work",
     "held": "due, but the profile's usage was over the job's limit (late only if launchd stops firing it); or the "
             "sync tick, which found a folder whose job file waits for your consent (vigil sync)",
     "waiting": "installed, hasn't run yet, not overdue",
@@ -328,7 +328,8 @@ def cmd_status(args) -> int:
         running = j["state"] == "running"
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", j["state"], j["schedule_text"] or "-", last,
+        rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", statusmod.SHOWN.get(j["state"], j["state"]),
+                     j["schedule_text"] or "-", last,
                      j["result_text"] or "-", j["took_text"] or "-", nxt, j["owner"] or "-"))
     if len(rows) == 1:
         if args.owner:
@@ -347,7 +348,7 @@ def cmd_status(args) -> int:
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     seen = sorted({j["state"] for j in data["jobs"]}, key=list(STATE_LEGEND).index)
-    print("\n" + "; ".join(f"{st}: {STATE_LEGEND[st]}" for st in seen))
+    print("\n" + "; ".join(f"{statusmod.SHOWN.get(st, st)}: {STATE_LEGEND[st]}" for st in seen))
     for j in data["jobs"]:  # shown once: a protected job's script hash taken from the commit after an upgrade
         if j.get("recorded"):
             print(f"note: {j['project']}/{j['job']}: {j['recorded']}")
@@ -355,6 +356,9 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # an unattended job whose folder drifted since apply: what its next run does, how to approve
         if j.get("drift") and not j.get("stopped"):  # a stopped job's item was printed first
             print(f"drift: {j['project']}/{j['job']}: {j['drift']}")
+    for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
+        if j.get("cause") and j["state"] == "failing":
+            print(f"cause: {j['project']}/{j['job']}: {j['cause']}")
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
             print(f"launcher: {j['project']}/{j['job']}: {j['launcher']}")

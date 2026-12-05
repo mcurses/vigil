@@ -44,7 +44,7 @@ VINEA_TIMEOUT_S = 60
 _STATE = {  # vigil state -> vinea state dot and the word on the chip
     "ok": ("ok", "ok"), "running": ("running", "running"), "waiting": ("waiting", "waiting"),
     "late": ("warn", "late"), "held": ("warn", "held"), "failing": ("bad", "failing"), "refused": ("warn", "refused"), "down": ("bad", "down"),
-    "unloaded": ("muted", "unloaded"), "stopped": ("muted", "stopped"), "skipped": ("info", "skipped"),
+    "unloaded": ("muted", "unloaded"), "stopped": ("muted", "stopped"), "skipped": ("info", statusmod.SHOWN["skipped"]),
     "done": ("muted", "done"), "unknown": ("warn", "unknown"), "unreadable": ("warn", "unreadable"),
 }
 _TONE = {"late": "warn", "held": "warn", "refused": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
@@ -246,7 +246,8 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
     }
 
     days = [(now - dt.timedelta(days=i)).date() for i in range(6, -1, -1)]
-    per_day = {d: {"ok": 0, "failed": 0, "skipped": 0} for d in days}
+    nothing = statusmod.SHOWN["skipped"]  # a held fire is no run: not counted
+    per_day = {d: {"ok": 0, "failed": 0, nothing: 0} for d in days}
     for r in runs:
         start = state.parse_iso(r.get("start"))
         if not start:
@@ -255,10 +256,12 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
         if bucket is None:
             continue
         res = r.get("result")
-        bucket["skipped" if res == "skipped" else "ok" if res == "ok" else "failed"] += 1
+        if res == "skipped" and r.get("held"):
+            continue
+        bucket[nothing if res == "skipped" else "ok" if res == "ok" else "failed"] += 1
     chart = {
         "kind": "stacked-bar", "x": [d.strftime("%a %-d") for d in days],
-        "series": [{"name": n, "data": [per_day[d][n] for d in days]} for n in ("ok", "failed", "skipped")],
+        "series": [{"name": n, "data": [per_day[d][n] for d in days]} for n in ("ok", "failed", nothing)],
     }
 
     summ = cost.summarize(runs, now - dt.timedelta(days=7), now)
@@ -311,7 +314,8 @@ def _card(j: dict, now: dt.datetime) -> dict:
     if j["state"] == "running":
         parts.append(f"since {_hhmm(j['current_start'])}")
     elif j["last_end"]:
-        last = f"last {_hhmm(j['last_end'])} {j['last_result'] or '-'}"
+        last = f"last {_hhmm(j['last_end'])} " + (statusmod.shown_result(j["last_result"], j["state"] == "held")
+                                                   if j["last_result"] else "-")
         if j["last_result"] and j["last_exit"]:
             last += f" ({j['last_exit']})"
         took = _took(j)
@@ -325,7 +329,7 @@ def _card(j: dict, now: dt.datetime) -> dict:
     trouble = _trouble(j)
     if trouble:
         card["reason"] = trouble
-    elif word == "skipped" and j.get("last_error"):
+    elif j["state"] == "skipped" and j.get("last_error"):
         card["reason"] = config.short_paths(j["last_error"])
     return card
 
@@ -339,7 +343,8 @@ def _state_of(j: dict) -> tuple[str, str]:
 
 
 def _result(j: dict) -> str:
-    return ((j["last_result"] or "-") + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else "")
+    return ((statusmod.shown_result(j["last_result"], j["state"] == "held") if j["last_result"] else "-")
+            + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else "")
             + (f": {j['last_error'][:60]}" if j["last_result"] == "skipped" and j.get("last_error") else ""))
 
 
@@ -389,9 +394,9 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
 
 
 def _needs(j: dict) -> str | None:
-    """The job's `needs` when its last run failed and it is one of the known kinds; anything else (a list, an unknown
-    word, from a heartbeat someone edited) counts as none and never raises."""
-    v = j.get("needs") if j.get("last_result") == "failed" else None
+    """The job's `needs` when its last run failed, or its next one is refused, and it is one of the known kinds;
+    anything else (a list, an unknown word, from a heartbeat someone edited) counts as none and never raises."""
+    v = j.get("needs") if j.get("last_result") == "failed" or j.get("next_refused") else None
     return v if isinstance(v, str) and v in _NEEDS_WORDS else None
 
 
@@ -548,7 +553,7 @@ def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime, limit: int |
         end = state.parse_iso(r.get("end")) or start + dt.timedelta(seconds=float(r.get("duration_s") or 0))
         end = max(end, start + dt.timedelta(seconds=BLOCK_MIN_S))
         tone = {"ok": "ok", "failed": "bad", "timeout": "bad", "skipped": "muted", "stopped": "warn"}.get(res, "warn")
-        tag = res + (f" ({r['exit']})" if res == "failed" and r.get("exit") else "") + (", by hand" if r.get("trigger") == "manual" else "")
+        tag = statusmod.shown_result(res, r.get("held")) + (f" ({r['exit']})" if res == "failed" and r.get("exit") else "") + (", by hand" if r.get("trigger") == "manual" else "")
         entry = {"title": f"{key[0]}/{key[1]}", "start": state.iso(start), "end": state.iso(end), "tone": tone, "tag": tag}
         (past if res == "ok" else exceptions).append(entry)
     past.sort(key=lambda e: e["start"], reverse=True)
@@ -576,7 +581,7 @@ def _counts(key: tuple[str, str], this_week: list) -> str:
     if not n:
         return "no runs this week"
     order = ("ok", "failed", "timeout", "skipped", "stopped")
-    return ", ".join(f"{n[k]} {k}" for k in order if k in n) + "".join(f", {v} {k}" for k, v in n.items() if k not in order)
+    return ", ".join(f"{n[k]} {statusmod.shown_result(k)}" for k in order if k in n) + "".join(f", {v} {k}" for k, v in n.items() if k not in order)
 
 
 def fixes_widget(jobs: list[dict], sync: dict | None, ctx: dict | None, order: int) -> tuple[str, dict, dict]:

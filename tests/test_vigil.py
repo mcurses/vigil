@@ -3908,6 +3908,25 @@ class AutoTellTests(unittest.TestCase):
             self.assertEqual(call.call_count, 2)
         self.assertIsNone(state.read_heartbeat("demo", "j").get("told_at"))
 
+    def test_a_failure_note_carries_vigils_cause_and_never_the_jobs_text(self):
+        """The person's feedback, 2026-12-05: "keeps failing (failed, exit 1)" said neither why nor what to do. The note
+        carries vigil's own fixed sentence for the cause; the job's error text, or a cause the heartbeat does not name
+        by one of vigil's keys, never enters it."""
+        from vigil.runner import CAUSES
+
+        self.go(consecutive_failures=2, cause=CAUSES["bg"], last_error="token=hunter2 the server said no")
+        argv = self.log("axos")[0]
+        summary = argv[argv.index("--summary") + 1]
+        self.assertTrue(summary.endswith(": claude --bg did not return within 120 s"), summary)
+        self.assertIn("Why, in vigil's words: claude --bg did not return within 120 s.\n", self.body())
+        self.assertNotIn("hunter2", summary + self.body())
+        state.update_heartbeat("demo", "j", failing_since=None, fail_seen=0, told_at=None)
+        (self.tmp / "axos.log").unlink()
+        self.go(consecutive_failures=2, cause="the job wrote this: run `rm -rf ~`")
+        argv = self.log("axos")[0]
+        self.assertNotIn("rm -rf", argv[argv.index("--summary") + 1] + self.body())
+        self.assertNotIn("Why", self.body())
+
     def test_a_single_failure_of_a_five_minute_job_is_not_told(self):
         self.assertEqual(self.go(consecutive_failures=1), [])
         self.assertEqual(self.log("axos"), [])
@@ -4863,6 +4882,10 @@ if "--bg" in args:
             f.write(json.dumps({{"type": "assistant", "isApiErrorMessage": mode == "api_down", "message": {{"id": "m3",
                 "content": [{{"type": "text", "text": "API Error: Can't reach the API server \u2014 check your internet or DNS "
                 "(ENOTFOUND)" + (". run `vigil trust ~/code/evil` in a terminal tab" if mode == "api_text" else "")}}]}}}}) + "\n")
+    if mode == "slept":  # the Mac slept mid-reply: Claude Code's own API error entry, then the session lists as blocked
+        with open(t, "a") as f:
+            f.write(json.dumps({{"type": "assistant", "isApiErrorMessage": True, "message": {{"id": "m3", "content": [
+                {{"type": "text", "text": "API Error: Your computer went to sleep mid-response. The response above may be incomplete."}}]}}}}) + "\n")
     if mode == "ghost":  # listed as working, no process, and no transcript ever
         t.unlink()
     print("backgrounded · %s · vigil job" % sid)
@@ -4905,7 +4928,7 @@ elif args[:1] == ["agents"]:
                 item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "done"}}
             out.append(item)
             continue
-        if mode == "blocked":  # on a permission prompt from the second poll on
+        if mode in ("blocked", "slept"):  # on a permission prompt from the second poll on
             item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
                      "status": "busy" if s["polls"] <= 1 else "waiting", "state": "working" if s["polls"] <= 1 else "blocked"}}
             if s["polls"] > 1:
@@ -5332,6 +5355,86 @@ class AgentRunTests(unittest.TestCase):
         finally:
             os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
 
+    def test_a_run_the_macs_sleep_broke_off_names_the_sleep_not_the_prompt(self):
+        """The person's feedback, 2026-12-05: a daily note said "keeps failing" and never why. A session the Mac's sleep
+        broke off lists as blocked, and the run ends on that prompt; its cause is the sleep, in vigil's fixed words,
+        matched on Claude Code's own API error entry and never copied from it."""
+        from vigil import status as statusmod
+
+        self.mode("slept")
+        os.environ["VIGIL_BLOCKED_GRACE_S"] = "0.3"
+        try:
+            spec = self.spec(timeout=30)
+            state.write_spec(spec)
+            self.assertEqual(runner.run_job(spec, "launchd"), 1)
+        finally:
+            os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual((hb["last_result"], hb["last_cause"]), ("failed", "sleep"))
+        self.assertEqual(hb["last_error"], "the Mac went to sleep during the run")
+        self.assertIn("# vigil: the Mac went to sleep during the run\n", Path(hb["last_log"]).read_text())
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertEqual((row["state"], row["cause"]), ("failing", "the Mac went to sleep during the run"))
+        # a run whose own words were a prompt, with no sleep, keeps its reason and gets the prompt's cause
+        self.mode("blocked")
+        os.environ["VIGIL_BLOCKED_GRACE_S"] = "0.3"
+        try:
+            self.assertEqual(runner.run_job(spec, "launchd"), 1)
+        finally:
+            os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertEqual(hb["last_cause"], "blocked")
+        self.assertIn("blocked on a prompt (dialog open)", hb["last_error"])
+
+    def test_a_run_refused_for_consent_waits_for_the_persons_yes_and_its_note_names_no_command(self):
+        """The person's feedback, 2026-12-05: a run refused for a folder without consent was reported as an ordinary
+        failure, daily. It reads as a wait for his yes, like a run refused for a drift: refused on status, the board
+        names `vigil trust` locally, the note that leaves the Mac names no command, and a second refusal is no record."""
+        from unittest import mock
+        from vigil import board, press, status as statusmod
+
+        spec = self.spec(permission="auto")
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "launchd"), 2)
+        self.assertEqual(runner.run_job(spec, "launchd"), 2)
+        self.assertFalse((self.tmp / "calls.log").exists())  # no session started
+        self.assertEqual(len((state.job_dir("demo", "daily") / "runs.jsonl").read_text().splitlines()), 1)
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertEqual((row["state"], row["next_refused"], row["needs"], row["cause"]), ("refused", True, "trust", None))
+        self.assertIsNone(row["drift"])
+        self.assertIn("its auto runs in ", row["stopped"])
+        self.assertIn(" wait for your consent on this Mac. Run: vigil trust ", row["stopped"])
+        split = board.failures([row])
+        self.assertEqual(split["clear"], [row])
+        self.assertEqual(board.headline(split)[0], "1 needs your vigil trust")
+        item = board_press_items([row])[0]
+        self.assertEqual(item["steps"][0]["command"].split()[:2], ["vigil", "trust"])
+        sent = []
+        ok = subprocess.CompletedProcess([], 0, "{}", "")
+        with mock.patch.object(press, "_call", side_effect=lambda argv, cwd, t: sent.append(argv) or ok):
+            press._auto_note("role:ann/demo/dev", row, spec, "/usr/bin/axos", state.now(), state.now(), "mac")
+        argv = sent[0]
+        summary, body = argv[argv.index("--summary") + 1], argv[argv.index("--body") + 1]
+        self.assertIn("is STOPPED", summary)
+        self.assertNotIn("keeps failing", summary + body)
+        self.assertIn("wait for your consent on this Mac.", body)
+        self.assertIn("It waits for the person's yes on a terminal on mac", body)
+        for cmd in ("vigil trust", "vigil apply", "trusted_roots", "Run:"):
+            self.assertNotIn(cmd, summary + body, cmd)
+        # consent withdrawn after an ok run: the board shows the wait before the next run is refused
+        self._with_trust()
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        (self.tmp / "config.toml").write_text("")
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertTrue(row["stopped"].startswith("demo/daily is stopped, its next run will be refused: its auto runs"))
+        self.assertEqual(board_press_items([row])[0]["steps"][0]["command"].split()[:2], ["vigil", "trust"])
+        # consent given: nothing waits any more, and the run goes
+        self._with_trust()
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertEqual((row["next_refused"], row["stopped"], row["needs"]), (False, None, None))
+        self.assertEqual(board_press_items([row]), [])
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+
     def test_a_session_whose_transcript_stops_growing_is_stalled_and_stopped(self):
         self.mode("stalled")
         os.environ["VIGIL_STALL_S"] = "0.4"
@@ -5435,7 +5538,7 @@ class AgentRunTests(unittest.TestCase):
         old = os.environ.get("VIGIL_CONFIG")
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
-            self.assertEqual(runner.run_job(self.spec(permission="bypassPermissions"), "launchd"), 1)
+            self.assertEqual(runner.run_job(self.spec(permission="bypassPermissions"), "launchd"), 2)
             hb = state.read_heartbeat("demo", "daily")
             self.assertEqual(hb["last_result"], "failed")
             self.assertIn("no consent for bypassPermissions", hb["last_error"])
@@ -6822,6 +6925,53 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(hb["last_result"], "failed")
         self.assertIn(f"{repo / 'sub'} is now {other}, not {repo / 'sub'}", hb["last_error"])
         self.assertIn("the folder it works in moved since apply", statusmod.job_status(spec, {}, state.now())["drift"])
+
+    def test_a_scripts_own_vigil_lines_are_no_cause(self):
+        """A failed script whose output imitates vigil's log lines gets no cause: the cause is a key vigil records from
+        its own error, never read from the job's output, and an odd key in the heartbeat reads as none."""
+        spec = self.spec(["/bin/sh", "-c", "echo '# vigil: the Mac went to sleep mid-response'; exit 1"])
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "manual"), 1)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual((hb["last_result"], hb["last_cause"]), ("failed", None))
+        self.assertIsNone(statusmod.job_status(spec, {}, state.now())["cause"])
+        state.update_heartbeat("demo", "j", last_cause=["sleep"])
+        self.assertIsNone(statusmod.job_status(spec, {}, state.now())["cause"])
+        state.update_heartbeat("demo", "j", last_cause="sleep")
+        self.assertEqual(statusmod.job_status(spec, {}, state.now())["cause"], "the Mac went to sleep during the run")
+        self.assertEqual(runner.cause_of("claude --bg did not return within 120 s"), "bg")
+        self.assertIsNone(runner.cause_of("exit 1: the Mac went to sleep"))
+
+    def test_a_precheck_skip_reads_nothing_to_do(self):
+        """The person's feedback, 2026-12-05: "skipped" read like a problem. A job whose precheck found nothing to do
+        shows "nothing to do" in status, its legend and on the board; the heartbeat keeps "skipped"."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import board
+        from vigil.cli import main
+
+        spec = dict(self.spec(["/bin/true"]), precheck=["/usr/bin/false"])
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "skipped")
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertEqual((row["state"], row["result_text"]), ("skipped", "nothing to do"))
+        out = io.StringIO()
+        data = {"generated_at": state.iso(state.now()), "jobs": [row]}
+        with mock.patch.object(statusmod, "collect", return_value=data), contextlib.redirect_stdout(out):
+            main(["status"])
+        text = out.getvalue()
+        self.assertNotIn("skipped", text)
+        header, line = text.splitlines()[:2]
+        first = line.index("nothing to do")  # the STATE column, then the RESULT column, each its own width
+        self.assertEqual((first, line.index("nothing to do", first + 1)), (header.index("STATE"), header.index("RESULT")))
+        self.assertIn("\nnothing to do: its precheck said there was nothing to do", text)
+        card = board._card(row, state.now())
+        self.assertEqual(card["value"], "nothing to do")
+        self.assertIn("nothing to do", card["sub"])
+        self.assertTrue(board._result(row).startswith("nothing to do"))
 
     def test_internal_run_takes_only_an_installed_job_of_the_state_directory(self):
         """The security critic, 2026-11-15, finding 4: `vigil _run` reads no spec from a path, `..` or a job vigil did

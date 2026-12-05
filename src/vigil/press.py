@@ -90,13 +90,13 @@ def waits(j: dict, spec: dict | None) -> tuple[str, list[dict], bool] | None:
                    "command": "vigil apply" if own or not folder else f"cd {_q(folder)} && vigil apply"}]
     if j["state"] in ("unloaded", "unreadable"):
         return "launchd does not have it as applied", apply_step, not own
+    needs = _needs(j)
+    if needs == "trust":  # vigil trust applies too: it comes before a drift's apply
+        return "its folder lost your consent", [{"text": "Consent to the folder's jobs again", "command": f"vigil trust {_q(folder)}"}], False
     if j.get("drift") or j.get("next_refused"):
         return "it changed since your vigil apply", apply_step, not own
-    needs = _needs(j)
     if needs == "apply":
         return "a run was refused until your vigil apply", apply_step, not own
-    if needs == "trust":
-        return "its folder lost your consent", [{"text": "Consent to the folder's jobs again", "command": f"vigil trust {_q(folder)}"}], False
     if needs == "python":
         return "vigil's interpreter changed", [{"text": "Record the interpreter once", "command": "vigil python install"}], False
     if needs == "login":
@@ -163,7 +163,7 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
     items, refs, stopped = [], {}, 0
     for j in jobs:
         trouble = _trouble(j)
-        if not trouble and not j.get("drift"):
+        if not trouble and not j.get("drift") and not j.get("stopped"):  # stopped: a consent wait before its refusal
             continue
         name = f"{j['project']}/{j['job']}"
         spec = specs.get((j["project"], j["job"])) if specs is not None else state.read_spec(j["project"], j["job"])
@@ -642,19 +642,23 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
 
 
 def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, since: dt.datetime, host: str) -> str:
+    from vigil.runner import CAUSES
+
     name = f"{j['project']}/{j['job']}"
     what = _what(j)
+    cause = j.get("cause") if j.get("cause") in CAUSES.values() else None  # vigil's fixed words only, never the job's
     # status.stopped_item without its command: a note that leaves the Mac names no consent command, only where the yes waits
     stopped = j.get("stopped") and j["stopped"].split(". Run:")[0] + "."
     body = (f"This is vigil's automatic report from {host}'s board; no person sent it, and vigil judges nothing itself.\n"
             + (f"{stopped}\n" if stopped else f"Job: {name} on {host}: {what}.\n")
+            + (f"Why, in vigil's words: {cause}.\n" if cause and not stopped else "")
             + (f"It waits for the person's yes on a terminal on {host}; `vigil status` there names the command.\n"
                if j.get("next_refused") else "")
             + f"The job's output stays on {host}: vigil logs {name}\n"
             + ("" if stopped else f"Failing since {_when(since)}.\n")
             + f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n")
     summary = (f"vigil: {stopped[:-1].replace(' is stopped', ' is STOPPED', 1)}" if stopped
-               else f"vigil: {name} keeps failing ({what})")
+               else f"vigil: {name} keeps failing ({what})" + (f": {cause}" if cause else ""))
     argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(summary, 120),
             "--body", body, "--dedupe", f"vigil-auto-{name}-{state.iso(now)[:13]}", "--json"]
     cwd = spec.get("root") if spec.get("root") and os.path.isdir(spec["root"]) else None

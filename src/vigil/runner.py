@@ -117,6 +117,42 @@ def known_needs(value) -> str | None:
     return value if isinstance(value, str) and value in NEEDS else None
 
 
+# why a run failed, in vigil's fixed words: recorded as the heartbeat's last_cause (a key, read typed like last_needs),
+# so the note that leaves the Mac carries one of these sentences and never the job's own text
+CAUSES = {
+    "sleep": "the Mac went to sleep during the run",
+    "bg": "claude --bg did not return within 120 s",
+    "blocked": "the session sat on a prompt nobody answers in an unattended run",
+    "stalled": "the session went quiet while listed as working",
+    "api": "the session could not reach the API",
+    "gone": "the background session disappeared from `claude agents`",
+    "never": "the session never started",
+}
+# the start of the error vigil itself raised or returned (agent.start, agent.wait) -> its cause
+_CAUSE_OF = (("the Mac went to sleep", "sleep"), ("claude --bg did not return", "bg"), ("blocked on a prompt", "blocked"),
+             ("stalled", "stalled"), ("the session could not reach the API", "api"),
+             ("the background session disappeared", "gone"), ("never started", "never"))
+
+
+def known_cause(value) -> str | None:
+    """value when it is a key of CAUSES, else None (a heartbeat is a file anyone writing the state folder can change)."""
+    return value if isinstance(value, str) and value in CAUSES else None
+
+
+def cause_of(error: str | None) -> str | None:
+    """The CAUSES key of an error vigil wrote itself, None for any other text."""
+    return next((k for start, k in _CAUSE_OF if error and error.startswith(start)), None)
+
+
+def unconsented(spec: dict) -> list[str]:
+    """The folders (root, cwd) of an agent job in an unattended mode that this Mac has not consented to; [] otherwise.
+    Its runs are refused until the person's `vigil trust`: a wait for his yes, not a failure of the job."""
+    a = spec.get("agent") if isinstance(spec.get("agent"), dict) else {}
+    if spec.get("kind") != "agent" or a.get("permission") not in config.UNATTENDED_MODES:
+        return []
+    return [f for f in dict.fromkeys((spec.get("root"), spec.get("cwd"))) if f and not config.consented(f)]
+
+
 def run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
     unreadable = spec_unreadable(spec)
@@ -145,6 +181,14 @@ def run_job(spec: dict, trigger: str) -> int:
     bad = interp.tree_changed(sys.executable)
     if bad:
         return _refuse(spec, trigger, bad, needs="python")
+    try:
+        folders = unconsented(spec)
+    except config.ConfigError:  # unreadable: the agent run reads it again and records a failed run, not a crash
+        folders = []
+    if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
+        return _refuse(spec, trigger, f"no consent for {spec['agent']['permission']}: {', '.join(folders)} not in "
+                       f"trusted_roots of {config.consent_path()}; list it there, then `vigil apply` in {spec['root']}",
+                       needs="trust")
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
@@ -512,13 +556,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                     result, code = "skipped", 0
                     extra["held"] = True  # due, but held back by the profile's usage: not "nothing to do"
                     raise _Skip(why)
-            mode = spec["agent"].get("permission")
-            if mode in config.UNATTENDED_MODES:
-                folders = [f for f in dict.fromkeys((spec["root"], spec["cwd"])) if not config.consented(f)]
-                if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
-                    raise agent.AgentError(f"no consent for {mode}: {', '.join(folders)} not in trusted_roots of "
-                                           f"{config.consent_path()}; list it there, then `vigil apply` in {spec['root']}",
-                                           needs="trust")
+            if unconsented(spec):  # an unreadable config raises here, inside the run that records it
+                raise agent.AgentError("consent was withdrawn as the run started", needs="trust")
             info = agent.start(run_spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
             log.flush()
@@ -565,6 +604,11 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                         error = f"{error}; {note}" if error else note
                         needs = "apply"
                         log.write(f"# vigil: {note}\n")
+                if result == "failed" and claudefiles.api_unreachable(tpath) == claudefiles.SLEPT:
+                    # the Mac slept mid-reply: Claude Code's own API error entry, matched only; the run may have
+                    # ended on what followed (a prompt it lists as blocked), but this is why
+                    error, extra["cause"] = CAUSES["sleep"], "sleep"
+                    log.write(f"# vigil: {error}\n")
                 reply = claudefiles.last_reply(tpath)
                 if reply:
                     log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
@@ -598,6 +642,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         log.write(f"\n# vigil: result={result} exit={code} duration={(state.now() - start).total_seconds():.1f}s"
                   + (f"; {extra['unapproved']}" if extra.get("unapproved") else "") + "\n")
     _prune_logs(log_path.parent)
+    if result == "failed" and "cause" not in extra:
+        extra["cause"] = cause_of(error)
     return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra, needs=needs)
 
 
@@ -651,6 +697,7 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         last_log=str(log_path),
         last_error=error,
         last_needs=known_needs(needs) if result == "failed" else None,
+        last_cause=known_cause((extra or {}).get("cause")) if result == "failed" else None,
         runs=_int_or_zero(hb.get("runs")) + 1,
         consecutive_failures=failures,
         refused_error=error if refused else None,  # `_refuse` compares the next refusal with it
