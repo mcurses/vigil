@@ -5095,6 +5095,49 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertNotEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], head)
         self.assertEqual(sync.arrival(self.proj), ("commit", []))
 
+    def test_a_pull_landing_while_the_question_waits_is_not_taken_by_the_yes(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config, sync
+        from vigil.cli import main
+
+        self.pulled_helper()
+        f = str(self.proj / "vigil" / "jobs.toml")
+        shown = sync._head(self.proj)
+
+        def second_pull_then_yes(_question):
+            other = self.tmp / "bob"
+            subprocess.run(["git", "-C", str(other), "pull", "-q", "--no-rebase", str(self.proj), "HEAD"],
+                           check=True, capture_output=True)
+            (other / "lib.sh").write_text("echo second pull, never shown\n")
+            subprocess.run(["git", "-C", str(other), "commit", "-qam", "lib again"], check=True, capture_output=True)
+            self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+            return "y"
+
+        for argv in (["apply", "-f", f], ["apply", "--all"]):
+            if argv[1] == "--all":
+                self.pulled_helper_again()
+                shown = sync._head(self.proj)
+            with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                    mock.patch("builtins.input", side_effect=second_pull_then_yes):
+                self.assertEqual(main(argv), 0, argv)
+            self.assertEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], shown, argv)
+            self.assertNotEqual(sync._head(self.proj), shown)
+            self.assertEqual(sync.arrival(self.proj)[0], "pull", argv)  # the second pull still holds
+            self.assertIn("by pull", sync.pulled_hold(self.proj) or "")
+
+    def pulled_helper_again(self):
+        """A further pull of lib.sh on top of the state a terminal apply left, for a second round of the same check."""
+        other = self.tmp / "bob"
+        subprocess.run(["git", "-C", str(other), "pull", "-q", "--no-rebase", str(self.proj), "HEAD"],
+                       check=True, capture_output=True)
+        (other / "lib.sh").write_text("echo third\n")
+        subprocess.run(["git", "-C", str(other), "commit", "-qam", "lib third"], check=True, capture_output=True)
+        self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+
     def test_a_fire_is_refused_when_the_config_cannot_be_read_at_the_pull_check(self):
         import contextlib
         import io

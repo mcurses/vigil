@@ -205,17 +205,29 @@ def _head(root: Path) -> str | None:
     return sha if res.returncode == 0 and sha else None
 
 
-def remember_heads(roots, person: bool = False) -> None:
+def heads_now(roots) -> dict:
+    """The commit each folder is at now, by resolved path: what an apply judges, to record exactly that later."""
+    out = {}
+    for r in roots:
+        root = str(Path(os.path.expanduser(str(r))).resolve())
+        if sha := _head(Path(root)):
+            out[root] = sha
+    return out
+
+
+def remember_heads(roots, person: bool = False, judged: dict | None = None) -> None:
     """The commit each folder was at when vigil last recorded it (an apply, `vigil trust`, the tick's pass): the reflog
     is read from there on. Without a `person` at a terminal (the tick, --yes, --all off a terminal, `vigil trust
     --yes`), a folder whose pulls wait keeps its recorded commit while a pull is held (`pulled_hold`): nothing but the
-    person's terminal apply records the head past a pull, whatever else that apply recorded."""
+    person's terminal apply records the head past a pull, whatever else that apply recorded. `judged` maps a folder to
+    the commit the person was shown before the question; that commit is recorded, not HEAD at execute time, so a pull
+    that landed while the question waited still shows as a pull afterwards."""
     data = state.read_json(_heads_path()) or {}
     changed = False
     for root in dict.fromkeys(str(Path(r).resolve()) for r in roots if r):
         if not person and pulled_hold(root):
             continue
-        sha = _head(Path(root))
+        sha = (judged or {}).get(root) or _head(Path(root))
         if sha and data.get(root) != sha:
             data[root] = sha
             changed = True

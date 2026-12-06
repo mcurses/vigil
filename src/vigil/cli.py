@@ -105,6 +105,7 @@ def cmd_apply(args) -> int:
     # a by-hand plan skips `scoped`, so the pull is judged here: the person is shown it (it names the files) and the yes
     # takes it, also when nothing runs new code; the head is recorded past it only by that yes (`execute(person=...)`)
     pull = syncmod.pulled_hold(project.root) if tty and not yes else None
+    judged = syncmod.heads_now([project.root]) if tty and not yes else None  # the commit shown, before the question waits
     if pull:
         print(f"\n{pull}")
     if asked and not yes and not tty:
@@ -130,7 +131,7 @@ def cmd_apply(args) -> int:
         if answer.strip().lower() not in ("y", "yes"):
             print("vigil: nothing applied", file=sys.stderr)
             return 1
-    done = applymod.execute(plan, person=tty and not yes)
+    done = applymod.execute(plan, person=tty and not yes, judged=judged)
     for line in done:
         if line.startswith("launcher"):
             print(line)
@@ -177,6 +178,7 @@ def cmd_apply_all(args) -> int:
     todo: list[tuple[str, applymod.Plan]] = []
     own_changes: dict[tuple[str, str], object] = {}
     asked: list = []
+    judged: dict = {}  # each folder's commit as judged and shown: the yes records that, not HEAD at execute time
     pulled: list[str] = []  # folders whose pulled change the yes would take (a by-hand plan skips `scoped`)
     for root in roots:
         where = config.short(root)
@@ -193,6 +195,8 @@ def cmd_apply_all(args) -> int:
                 own_changes.setdefault((c.project, c.job), c)
         mine = applymod.Plan([c for c in plan.changes if not own(c)])
         pull = syncmod.pulled_hold(root) if tty and not yes and not mine.conflicts else None
+        if tty and not yes:
+            judged.update(syncmod.heads_now([root]))
         if pull:
             pulled.append(where)
         if mine.conflicts:
@@ -262,7 +266,7 @@ def cmd_apply_all(args) -> int:
             return 1
     loaded = 0
     for _where, plan in todo:
-        for line in applymod.execute(plan, person=tty and not yes):
+        for line in applymod.execute(plan, person=tty and not yes, judged=judged):
             if line.startswith("launcher"):
                 print(line)
             else:

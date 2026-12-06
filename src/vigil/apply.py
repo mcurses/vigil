@@ -643,18 +643,18 @@ def tighten_plists() -> int:
     return n
 
 
-def execute(p: Plan, ended_by: str = "apply", person: bool = False) -> list[str]:
+def execute(p: Plan, ended_by: str = "apply", person: bool = False, judged: dict | None = None) -> list[str]:
     """Carries out a plan. A job it records or removes ends the job's open hold (holds.py), and a folder it records
     ends that folder's hold; `ended_by` says who applied: "apply" at a terminal, "tick" by the tick, "trust" by
     `vigil trust`. `person`: a person at a terminal said yes (no --yes); only then is the head of a folder whose
-    pulls wait recorded past a pull (`sync.remember_heads`)."""
+    pulls wait recorded past a pull (`sync.remember_heads`); `judged` is the commit per folder the person was shown."""
     from vigil import holds, sync
 
     roots = [(c.spec or state.read_spec(c.project, c.job) or {}) for c in p.changes if c.action != "skip"]
     roots = [r.get("root") for r in roots if r.get("root") and not r.get("builtin")]
     done = _execute(p, [])
     try:
-        sync.remember_heads(roots, person=person)  # the commit each folder is at now: the tick reads git's reflog from there
+        sync.remember_heads(roots, person=person, judged=judged)  # the commit each folder is at now: the tick reads git's reflog from there
     except OSError:
         pass
     for c in p.changes:
