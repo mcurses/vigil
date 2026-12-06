@@ -300,6 +300,36 @@ def _add_to_list(key: str, folder) -> str:
     return f"{entry} added to {key} in {p}"
 
 
+def _remove_from_list(key: str, folder) -> str | None:
+    """Take a folder out of one consent list, editing that one line (see `_add_to_list`); None when it was not there."""
+    p = consent_path()
+    _load_file(p)
+    want = _real(folder)
+    have = _consent_list(key)
+    keep = [r for r in have if _real(r) != want]
+    if len(keep) == len(have):
+        return None
+    text = p.read_text()
+    pattern = _list_line(key)
+    if not pattern.search(text):
+        raise ConfigError(f"{p}: {key} spans more than one line; take {short(folder)!r} out of it by hand")
+    line = f"{key} = [" + ", ".join(_toml_str(r) for r in keep) + "]"
+    _write(p, pattern.sub(lambda m: line + (m.group(2) or ""), text, count=1))
+    return f"{short(folder)} taken out of {key} in {p}"
+
+
+def widen(folder) -> list[str]:
+    """Move a `--scripts` folder to full trust: into trusted_roots, out of follow_scripts and follow_pulls (full trust
+    follows pulls). trusted_roots is written first, so a failure in between leaves more consent written, never less
+    than the person had."""
+    out = [add_trusted(folder)]
+    for key in ("follow_scripts", "follow_pulls"):
+        gone = _remove_from_list(key, folder)
+        if gone:
+            out.append(gone)
+    return out
+
+
 def add_trusted(folder) -> str:
     """Put a folder into trusted_roots (see `_add_to_list`)."""
     if consented(folder):

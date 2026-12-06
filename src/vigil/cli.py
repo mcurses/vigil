@@ -1090,6 +1090,20 @@ def cmd_trust(args) -> int:
     """`vigil trust <folder>`: the one consent command, also how a tool registers a job it ships."""
     from vigil import setup as setupmod
 
+    if args.widen:
+        if args.folder or args.yes or args.print or args.scripts or args.follow_pulls:
+            print("vigil: trust --widen takes no folder and no other flag: it asks about every --scripts folder",
+                  file=sys.stderr)
+            return 1
+        try:
+            setupmod.trust_widen().show()
+        except (setupmod.SetupError, config.ConfigError) as e:
+            _fail_long("trust --widen", e)
+            return 1
+        return 0
+    if not args.folder:
+        print("vigil: trust needs a folder (or --widen)", file=sys.stderr)
+        return 1
     try:
         shown = setupmod.trust(Path(args.folder), yes=args.yes, print_only=args.print, scripts=args.scripts,
                                follow_pulls=args.follow_pulls, verbose=args.verbose)
@@ -1488,7 +1502,9 @@ def main(argv: list[str] | None = None) -> int:
                        description="\n\n".join("\n".join(consent.wrap(t, 100)) for t in
                                                (consent.FOLDER_CONSENT, consent.SCRIPTS_CONSENT)),
                        formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("folder", help="the folder that holds vigil/jobs.toml (a repository, or an installed tool's own folder)")
+    p.add_argument("folder", nargs="?", help="the folder that holds vigil/jobs.toml (a repository, or an installed tool's own folder)")
+    p.add_argument("--widen", action="store_true", help="move every --scripts folder to full trust: one screen with "
+                                                        "their jobs and who can push to them, one question; terminal only")
     p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: script jobs and attended modes only; "
                                                       "an unattended agent mode needs the question on a terminal")
     p.add_argument("--print", action="store_true", help="print the question's words (for a tool that asks in its own window)")

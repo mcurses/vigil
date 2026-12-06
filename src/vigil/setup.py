@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
 import sys
@@ -343,6 +344,78 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     if yes:  # no question was shown: the result is a screen of its own
         s.title("vigil", f"trust {where}")
     after(s, folder, jobs, st, result, scripts, follow_pulls, verbose)
+    s.line()
+    return s
+
+
+def widen_candidates() -> list[Path]:
+    """The `--scripts` folders that `vigil trust --widen` would move to full trust: in follow_scripts, not trusted
+    yet, holding a job file."""
+    out = []
+    for f in config.follow_scripts():
+        d = Path(os.path.expanduser(f)).resolve()
+        if not config.consented(d) and (d / JOB_FILE).is_file() and d not in out:
+            out.append(d)
+    return out
+
+
+def widen_screen(folders: list[Path]) -> consent.Screen:
+    """`vigil trust --widen`: one line per `--scripts` folder with the jobs that would follow its commits, pulls and
+    merges, who reaches it (anyone who can push to its remote, else anyone who can commit in it), what full trust
+    means from now on, and one question."""
+    from vigil.sync import remote_url
+
+    s = consent.Screen()
+    s.title("vigil", "trust --widen")
+    rows = []
+    for d in folders:
+        try:
+            jobs = preview(d / JOB_FILE)
+        except Exception:  # a file that does not load still widens; its jobs are named when it loads
+            jobs = []
+        names = [j["name"] + (" (agent)" if j["kind"] == "agent" else "") for j in jobs]
+        rows.append([config.short(d), f"{len(jobs)} job{'s' if len(jobs) != 1 else ''}",
+                     ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")])
+    s.table("new", rows)
+    s.line()
+    for d in folders:
+        url = remote_url(d)
+        who = (f"anyone who can push to {plain_text(url, 200)} runs as you there" if url
+               else "anyone who can commit in it runs as you there")
+        for line in wrap(f"{config.short(d)}: {who}.", 76):
+            s.note(line)
+    s.line()
+    for line in wrap(consent.FOLLOW_LINE.format(where="these folders" if len(folders) != 1 else "this folder"), 76):
+        s.note(line)
+    s.line()
+    s.ask(f"Trust {'these ' + str(len(folders)) + ' folders' if len(folders) != 1 else config.short(folders[0])} "
+          "fully?")
+    return s
+
+
+def trust_widen(tty: bool | None = None, ask=input) -> consent.Screen:
+    """`vigil trust --widen`: every `--scripts` folder to full trust with one question on a terminal (`config.widen`
+    each). The tick then follows what reaches them; a new unattended agent and new protected data still wait."""
+    tty = config.person_at_terminal() if tty is None else tty
+    if not tty:
+        raise SetupError("vigil trust --widen asks the person: full trust follows pulls and agent jobs, and only their "
+                         f"yes on a terminal gives it; {config.NOT_A_TERMINAL}")
+    folders = widen_candidates()
+    if not folders:
+        s = consent.Screen()
+        s.title("vigil", "trust --widen")
+        s.result("same", "nothing to widen", "no folder is trusted for scripts only")
+        s.line()
+        return s
+    if not _asked(lambda v: widen_screen(folders), ask):
+        s = consent.Screen()
+        s.result("same", "nothing changed")
+        s.line()
+        return s
+    s = consent.Screen()
+    for d in folders:
+        config.widen(d)
+        s.result("ok", config.short(d), "trusted")
     s.line()
     return s
 

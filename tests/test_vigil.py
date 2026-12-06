@@ -5093,6 +5093,41 @@ class ScriptsConsentTests(unittest.TestCase):
         (ep,) = holds._episodes(holds._lines("demo", "tick"))
         self.assertEqual((ep["cause"], ep["ended_by"]), ("held_change", "apply"))
 
+    def test_widen_moves_every_scripts_folder_to_full_trust_on_a_terminal_only(self):
+        """`vigil trust --widen`: one screen naming each --scripts folder, its jobs and who can push to it, one
+        question; the yes moves the folder into trusted_roots and out of follow_scripts and follow_pulls. Without a
+        terminal it refuses and writes nothing."""
+        import contextlib
+        import io
+
+        from vigil import config, setup as setupmod
+        from vigil.cli import main
+
+        self.scripts_trust()
+        self.git("remote", "add", "origin", "https://ann:secret@example.invalid/shop.git")
+        config.add_follow_pulls(self.proj)
+        err = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=False), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["trust", "--widen"]), 1)
+        self.assertIn("terminal", err.getvalue())
+        self.assertFalse(config.consented(self.proj))
+        self.assertTrue(config.follows_scripts(self.proj))
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):  # no: nothing moves
+            setupmod.trust_widen(tty=True, ask=lambda _p: "n").show()
+        self.assertFalse(config.consented(self.proj))
+        text = shown.getvalue()
+        self.assertIn("tick", text)
+        self.assertIn("anyone who can push to https://example.invalid/shop.git runs as you there.", text)
+        self.assertNotIn("secret", text)
+        self.assertIn("whatever reaches this folder (your commits, pulls and merges)", text)
+        with contextlib.redirect_stdout(io.StringIO()):
+            setupmod.trust_widen(tty=True, ask=lambda _p: "y").show()
+        self.assertTrue(config.consented(self.proj))
+        self.assertEqual(config.follow_scripts(), [])
+        self.assertFalse(config.follows_pulls(self.proj))
+        self.assertIn("nothing to widen", "\n".join(setupmod.trust_widen(tty=True, ask=lambda _p: "y")))
+
     def test_undo_of_a_folder_stops_the_last_changes_jobs_and_holds_the_folder(self):
         """`vigil undo <folder>`: every job the tick's last change there loaded is stopped and held, and the folder
         follows nothing, not the next commit either, until the person's `vigil apply` in it on a terminal."""
