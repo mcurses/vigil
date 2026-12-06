@@ -8589,12 +8589,12 @@ class SetupTests(unittest.TestCase):
                 f.write_text(self.JOB.format(name="nu").replace('every = "1m"', f'{field} = "{value}"'))
                 with self.assertRaisesRegex(JobFileError, f"{field} must be one line without control characters"):
                     load(f)
-                text = "\n".join(setupmod.trust(d, print_only=True))
+                with self.assertRaises(setupmod.SetupError) as cm:  # refused before any question, with load's sentence
+                    setupmod.trust(d, print_only=True)
+                text = str(cm.exception)
                 self.assertNotIn("\n" + forged, text)
                 self.assertNotIn("\u2028", text)
-                line = next(l for l in text.splitlines() if l.lstrip().startswith("✗ tick "))  # refused, with load's sentence
-                self.assertIn(f"{field} must be one line without control characters", line)
-                self.assertLessEqual(len(line.split("  refused: ")[0]), 160)  # the file's own words are cut short
+                self.assertIn(f"{field} must be one line without control characters", text)
         f.write_text(self.JOB.format(name="nu").replace('kind = "script"', 'kind = "script\\n  (all jobs here are read-only)"'))
         with self.assertRaisesRegex(JobFileError, "kind"):
             load(f)
@@ -9507,9 +9507,13 @@ class SetupTests(unittest.TestCase):
         # trust, --print and --yes: the question shows the value as written, the apply refuses it with the sentence
         (bad / "vigil" / "jobs.toml").write_text(
             self.ATTENDED.format(name="bad").replace('permission = "acceptEdits"', 'permission = ["acceptEdits"]'))
-        shown = "\n".join(setupmod.trust(bad, print_only=True))
-        self.assertIn("✗ bot  agent  daily 02:00  refused: the file does not apply: ", shown)
-        self.assertIn("job bot: permission must be a string", shown)
+        with self.assertRaises(setupmod.SetupError) as cm:  # a file that does not apply is refused before any question
+            setupmod.trust(bad, print_only=True)
+        self.assertIn("the file does not apply: ", str(cm.exception))
+        self.assertIn("job bot: permission must be a string", str(cm.exception))
+        self.assertIn("nothing to ask", str(cm.exception))
+        with self.assertRaises(setupmod.SetupError):
+            setupmod.trust(bad, tty=True, ask=lambda _: self.fail("asked a question a yes could not keep"))
         self.assertEqual(main(["trust", str(bad), "--yes"]), 1)
         self.assertEqual(main(["apply", "--file", str(bad / "vigil" / "jobs.toml")]), 2)  # as for any file error
         # the tick: the bad folder first, the good one is still applied
@@ -9584,7 +9588,7 @@ class SetupTests(unittest.TestCase):
         (d / "vigil" / "jobs.toml").write_text("project = 'eta'\n[job.x]\nkind = 'script'\n")
         with self.assertRaises(setupmod.SetupError) as cm:
             setupmod.trust(d, yes=True, tty=False)
-        self.assertIn("not consented", str(cm.exception))
+        self.assertIn("the file does not apply", str(cm.exception))  # refused before the yes, so nothing to consent
         self.assertFalse(config.consented(d))
         # setup: a folder whose apply fails is reported, not consented
         self.commit(d, "broken")

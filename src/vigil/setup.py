@@ -293,6 +293,10 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     by_hand = not yes  # the terminal's words, also for --print and off a terminal: what the person's own yes loads
     prepared = prepare(folder, by_hand=by_hand, scripts=scripts, file_bytes=file_bytes)  # the plan the yes executes
     st = states(project, jobs, prepared, scripts)
+    early = prepared.get("early") or []
+    if early and early[0].startswith("not applied: "):  # the file does not load: a yes could consent nothing
+        raise SetupError(f"the file does not apply: {early[0].removeprefix('not applied: ')}; nothing to ask, nothing "
+                         f"changed: fix {JOB_FILE} and run `vigil trust {where}` again")
 
     def build(v: bool) -> consent.Screen:
         return consent_screen(folder, jobs, st, scripts, follow_pulls, verbose=v, prepared=prepared, project=project,
