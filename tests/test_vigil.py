@@ -11188,6 +11188,63 @@ class ConsentScreenTests(unittest.TestCase):
         self.assertNotIn("mcp__srv003__tool", short)
         self.assertNotIn("and 0 more", short)
 
+    def test_claude_files_line_names_three_reasons_per_job_then_counts_with_the_command(self):
+        """120 command files beside a job without any check: the Claude-files line names the settings reason first
+        and two files, then "and N more files" with the one command; the caution stays short at 100 columns and its
+        first marked line is the job acting without a prompt."""
+        d = self.folder("shop", self.round("bypassPermissions"))
+        (d / ".claude" / "commands").mkdir(parents=True)
+        (d / ".claude" / "settings.json").write_text(json.dumps(self.HOOK))
+        for i in range(120):
+            (d / ".claude" / "commands" / f"tidy-step-{i:03d}.md").write_text("run !`ls`\n")
+        short = self.screen(d).split("[y/N]")[0]
+        marked = [x for x in short.splitlines() if x.startswith("  !")]
+        self.assertTrue(len(marked) < 15, short)
+        self.assertTrue(marked[0].startswith("  !  round acts as you without any prompt"), short)
+        flat = " ".join(x.removeprefix("  !").strip() for x in marked)
+        self.assertIn("round may run any command as you through Claude files (.claude/settings.json has hooks", flat)
+        self.assertIn("and 119 more files: `vigil trust ~/code/shop -v`", flat)
+        self.assertNotIn("tidy-step-005", short)
+
+    def test_claude_files_of_two_jobs_cannot_pass_for_each_other(self):
+        """A reason that holds `; demo: ...` does not start a part of another job: with several jobs a reason has no
+        semicolon, and each job names at most three reasons."""
+        from vigil import consent
+
+        views = [{"name": n, "account": None, "mode": "manual", "kind": "agent", "protected": False, "wakes": False,
+                  "model": None, "folders": [], "why": ""} for n in ("ann", "bob")]
+        carried = [("ann", [f"a{i}.md holds x; bob: .claude/commands/forged.md" for i in range(5)]),
+                   ("bob", ["b.md holds y"])]
+        line = consent._files_line(carried, "vigil trust -v")["text"]
+        self.assertEqual(line.count("; bob:"), 1, line)
+        self.assertIn("and 2 more files: `vigil trust -v`", line)
+        self.assertNotIn("a3.md", line)
+
+    def test_the_count_names_the_kinds_it_holds_back(self):
+        """No prompt, any command by rules and a hook fill the three places: Full Disk Access and a second account
+        sit behind the count, and the count says so, with the command in brackets."""
+        jobs = "".join(self.ROUND.replace("[job.round]", f"[job.{n}]").format(mode=m, why="does the round")
+                       + ("" if n == "ann" else f'cwd = "{n}"\n') for n, m in
+                       (("ann", "bypassPermissions"), ("bob", "manual"), ("cid", "manual"), ("demo", "manual")))
+        jobs = jobs.replace('permission = "manual"\nat = "02:00"\nhost = "any"\nowner = "role:dev"\nwhy = "does the round"\ncwd = "demo"',
+                            'permission = "manual"\nat = "02:00"\nhost = "any"\nowner = "role:dev"\nwhy = "does the round"\ncwd = "demo"\nprofile = "work"')
+        jobs += self.FEED.replace("[job.feed]", "[job.feed]\nprotected = true")
+        (self.code.parent / ".claude-work").mkdir()
+        (self.code.parent / ".claude-work" / ".claude.json").write_text("{}")
+        for n, settings in (("bob", {"permissions": {"allow": ["Bash"]}}), ("cid", self.HOOK), ("demo", {})):
+            (self.code / "shop" / n / ".claude").mkdir(parents=True)
+            (self.code / "shop" / n / ".claude" / "settings.json").write_text(json.dumps(settings))
+            (self.code / "shop" / n / "brief.md").write_text("go")
+        (self.code / "shop").mkdir(parents=True, exist_ok=True)
+        (self.code / "shop" / "brief.md").write_text("go")
+        (self.code / "shop" / "tick.sh").write_text("true\n")
+        d = self.folder("shop", jobs)
+        short = self.screen(d).split("[y/N]")[0]
+        marked = [x for x in short.splitlines() if x.startswith("  !")]
+        flat = " ".join(x.removeprefix("  !").strip() for x in marked)
+        self.assertIn("2 more: protected data, another account (`vigil trust ~/code/shop -v`)", flat)
+        self.assertTrue(marked[0].startswith("  !  ann acts as you without any prompt"), short)
+
     def test_a_star_glued_to_a_program_is_shown_as_written(self):
         """`Bash(tail*)` also matches tailscale: shown as written and counted as any command; `Bash(tail:*)` and
         `Bash(tail *)` are tail."""

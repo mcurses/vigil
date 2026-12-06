@@ -269,7 +269,7 @@ def cmd_apply(args) -> int:
             return s
         ranked = _apply_marks(asked, [where], f"vigil apply -v")
         if pull:
-            ranked.insert(0, {"rank": 0, "text": consent_plain(pull), "names": []})
+            ranked.insert(0, {"rank": 0, "text": consent_plain(pull), "names": [], "kind": "a pulled change"})
         from vigil import setup as setupmod
 
         setupmod.caution(s, ranked, "vigil apply -v", v)

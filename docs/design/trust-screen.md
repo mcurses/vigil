@@ -8,7 +8,8 @@ add colour and spacing to them.
 
 - One line per job: name, kind, schedule, and the job's own description.
 - One `!` line per kind of thing a yes lets happen without asking, naming every job it holds for, the gravest kind
-  first. At most three kinds are shown; more end in a count ("1 more: `vigil trust -v`"). The cap counts kinds, never
+  first. At most three kinds are shown; more end in a count that names the kinds it holds back ("2 more: protected data,
+  another account (`vigil trust -v`)"). The cap counts kinds, never
   jobs. Whatever lets a job act without a prompt or run any command is never counted away, in trust, apply or setup:
   1. acts without a prompt, and as which account: every such job on this one line, a job without any check
      (bypassPermissions) first;
@@ -17,7 +18,9 @@ add colour and spacing to them.
      3 per job; past that the line says "and N more", its bracket gives the count of rules and the one command that
      shows all, and the line still says the job may run any command;
      a Claude file that carries a command (a hook, an MCP server, a status line) counts as any command too: one line
-     for every such job, directly under the rules one, naming the file and the kind, never counted away;
+     for every such job, directly under the rules one, never counted away; it names at most 3 reasons per job (the
+     settings and MCP ones first), then "and N more files" with the one command that shows all, and the line still says
+     the job may run any command; with several jobs a reason holds no `;`, so none reads as another job's part;
      then, of the same rank: may run named commands (one line for every job) and may edit files (one line);
   3. reads protected data: for a job that declares it, and for the whole folder where vigil's granted interpreter is
      installed, since any job can start it;

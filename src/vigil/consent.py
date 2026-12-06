@@ -3,7 +3,8 @@
 The screens are drawn with termlook, vigil's copy of the suite's terminal look: with colour off each matches its pattern
 (consent, consent-risky, consent-protected, consent-scripts, after, plan) in layout, in vigil's words. One line per job,
 then the marked lines: one per kind of thing a yes lets happen without asking, naming every job it holds for, the
-gravest kind first; at most three kinds, then a count:
+gravest kind first; at most three kinds, then a count that names the kinds it holds back ("2 more: protected data,
+another account (`vigil trust -v`)", each line passed to termlook with its `kind`):
 
 1. a job acts without a prompt, and as which account: one line for every such job, the jobs without any check
    named first;
@@ -11,8 +12,9 @@ gravest kind first; at most three kinds, then a count:
    job's other rules are said on it too. Neither this line nor the first is ever behind the count. A rule shown as
    written is named once on it, at most RAW_SHOWN (3) per job; past that the line says how many more there are and
    gives the one command that shows all, and still says the job may run any command. A Claude file that carries a command (a hook, an MCP
-   server, a status line) counts as any command too: one line for every such job, directly under the rules one, naming
-   the file and the kind, never counted away. Then the narrower kinds of the same rank: named commands (one line) and
+   server, a status line) counts as any command too: one line for every such job, directly under the rules one, never
+   counted away; it names at most RAW_SHOWN reasons per job (the settings and MCP ones first), then "and N more files"
+   with the command, and with several jobs a reason holds no `;`, so none reads as another job's part. Then the narrower kinds of the same rank: named commands (one line) and
    edit files (one line);
 3. it reaches protected data: a job that declares it, and every job of a folder while vigil's granted interpreter is
    installed, since any job can start it;
@@ -274,6 +276,7 @@ def claims(view: dict) -> dict:
     from vigil.jobfile import folder_settings, settings_rules
 
     out = {"words": [], "reads": [], "raw": [], "other": [], "files": [], "rules": [], "each": []}
+    rest: list[str] = []  # the reasons of skill, command and agent files: they follow the settings and MCP ones
     for folder, added in view["folders"]:
         where = f"{config.short(folder)}/" if added else ""
         said = f"in the added folder {config.short(folder)}: " if added else ""  # as apply and the tick say it
@@ -300,7 +303,9 @@ def claims(view: dict) -> dict:
             fs = {}
         for rel, why in (fs.get("carry") or {}).items():
             if rel != ".claude/settings.json":  # its reasons are read above, rule by rule
-                out["other"].append(plain_text(f"{said}{rel} {why}", 200))
+                (out["other"] if rel in (".mcp.json", ".claude/settings.local.json") else rest).append(
+                    plain_text(f"{said}{rel} {why}", 200))
+    out["other"] += rest
     if view["mode"] == "acceptEdits" and "edit files" not in out["words"]:
         out["words"].append("edit files")
     return out
@@ -359,7 +364,8 @@ def _rules_line(kind: str, parts: list[dict], command: str) -> dict:
     names = [p["name"] for p in parts]
     # past RAW_SHOWN the job has more than three rules, so its bracket gives their count and the command for all
     text = f"{join_and(names)} may {join_and(verbs)} as you without asking{_bracket(parts, command)}"
-    return {"rank": 5 if kind == "reads" else 2, "wide": kind == "any", "text": text, "names": names, "rules": True}
+    return {"rank": 5 if kind == "reads" else 2, "wide": kind == "any", "text": text, "names": names, "rules": True,
+            "kind": {"any": "any command", "named": "named commands", "edit": "edit files", "reads": "reads"}[kind]}
 
 
 def _rule_parts(name: str, c: dict) -> dict:
@@ -389,13 +395,20 @@ def _rule_parts(name: str, c: dict) -> dict:
     return out
 
 
-def _files_line(carried: list) -> dict:
+def _files_line(carried: list, command: str) -> dict:
     """The one marked line for Claude files that carry a command (a hook, an MCP server, a status line): such a file
-    lets a session run any command, so it is wide, and its reasons are named, never counted."""
+    lets a session run any command, so it is wide. Each job's reasons are named, at most RAW_SHOWN of them (the
+    settings and MCP ones first), then "and N more files" with the command that shows all. With several jobs a
+    reason holds no `;`, so no reason can read as the start of another job's part."""
     names = [n for n, _ in carried]
-    inside = (f"{carried[0][1] and '; '.join(carried[0][1])}" if len(carried) == 1
-              else "; ".join(f"{n}: {', '.join(why)}" for n, why in carried))
-    return {"rank": 2, "wide": True, "files": True, "names": names,
+
+    def said(why: list[str], sep: str) -> str:
+        more = len(why) - RAW_SHOWN
+        return sep.join(why[:RAW_SHOWN] + ([f"and {more} more files: `{command}`"] if more > 0 else []))
+
+    inside = (said(carried[0][1], "; ") if len(carried) == 1
+              else "; ".join(f"{n}: " + said([w.replace(";", ",") for w in why], ", ") for n, why in carried))
+    return {"rank": 2, "wide": True, "files": True, "kind": "Claude files", "names": names,
             "text": f"{join_and(names)} may run any command as you through Claude files ({inside})"}
 
 
@@ -409,10 +422,10 @@ def ordered(lines: list[dict]) -> list[dict]:
 _GRAVEST = ("bypassPermissions", "auto", "dontAsk")
 
 
-def _line(rank: int, one: str, many: str, names: list[str], **kind) -> dict:
+def _line(rank: int, one: str, many: str, names: list[str], **extra) -> dict:
     """A marked line of one kind: `one` and `many` are its words for one job and for several, `{who}` for their
     names; jobs of the same kind join one line."""
-    return dict(kind, rank=rank, one=one, many=many, names=list(names))
+    return dict(extra, rank=rank, one=one, many=many, names=list(names))
 
 
 def unprompted(parts: list[dict]) -> dict:
@@ -420,7 +433,7 @@ def unprompted(parts: list[dict]) -> dict:
     the jobs without any check first, each naming its jobs. It ranks first, so it is never behind the count."""
     parts = sorted(parts, key=lambda p: p["grave"])
     return {"rank": 1, "text": "; ".join(p["text"] for p in parts), "names": [n for p in parts for n in p["names"]],
-            "parts": parts}
+            "parts": parts, "kind": "acting without a prompt"}
 
 
 def marks(views: list[dict], reaches_protected: bool = False, command: str = "vigil trust -v",
@@ -448,20 +461,20 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
             carried.append((name, c["other"]))
         if v["protected"]:
             out.append(_line(3, "{who} reads your protected data (Full Disk Access)",
-                             "{who} read your protected data (Full Disk Access)", [name], protected=True))
+                             "{who} read your protected data (Full Disk Access)", [name], protected=True, kind="protected data"))
         model = f", model {v['model']}" if v["model"] else ""
         if not first and v["kind"] == "script" and v["wakes"]:
             out.append(_line(4, f"{{who}} wakes a session on your {acct} account{model}",
-                             f"{{who}} wake sessions on your {acct} account{model}", [name], account=acct))
+                             f"{{who}} wake sessions on your {acct} account{model}", [name], account=acct, kind="another account"))
         elif not first and v["kind"] == "agent" and (acct != "default" or v["model"]):
             out.append(_line(4, f"{{who}} starts sessions on your {acct} account{model}",
-                             f"{{who}} start sessions on your {acct} account{model}", [name], account=acct))
+                             f"{{who}} start sessions on your {acct} account{model}", [name], account=acct, kind="another account"))
     if reaches_protected:
         said = f"any job {here} can reach your protected data (it can start vigil's granted interpreter)"
-        out.append(_line(3, said, said, [], protected=True))
+        out.append(_line(3, said, said, [], protected=True, kind="protected data"))
     grouped: list[dict] = [_rules_line(k, parts, command) for k, parts in kinds.items() if parts]
     if carried:
-        grouped.append(_files_line(carried))
+        grouped.append(_files_line(carried, command))
     for m in out:  # jobs of the same kind, in the same words: one line
         same = next((g for g in grouped if g.get("one") == m["one"]), None)
         if same:
@@ -517,7 +530,8 @@ def standing(ranked: list[dict], where: str = "this folder", scripts: bool = Fal
 
 
 def caution_more(ranked: list[dict], command: str) -> str | None:
-    """The tail of the marked lines: past three, the command that shows the rest."""
+    """The tail of the marked lines: past three, the command that shows the rest. The count names the kinds it holds:
+    the caller passes each line as (text, its `kind`)."""
     return f"`{command}`" if len(ranked) > 3 else None
 
 

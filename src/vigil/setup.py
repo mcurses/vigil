@@ -207,7 +207,7 @@ def caution(s, ranked: list[dict], command: str, verbose: bool = False) -> None:
                 s.line("!  " + part)
         s.line()
         return
-    s.caution([m["text"] for m in ranked], more=consent.caution_more(ranked, command))
+    s.caution([(m["text"], m["kind"]) for m in ranked], more=consent.caution_more(ranked, command))
 
 
 def consent_screen(folder: Path, jobs: list[dict], st: dict, scripts: bool = False, follow_pulls: bool = False,

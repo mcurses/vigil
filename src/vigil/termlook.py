@@ -1,4 +1,4 @@
-# A copy of the suite's terminal design language (tokens version 3): do not change it here.
+# A copy of the suite's terminal design language (tokens version 4): do not change it here.
 """A terminal look in three layers: tokens (tokens.json beside this file), components (this file), patterns (the caller).
 
 Standard library only. Every screen reads completely without colour.
@@ -115,16 +115,27 @@ class Look:
     def caution(self, lines, more=None):
         """What a yes lets happen without asking. One line per kind of thing, naming every job it holds for, the
         gravest kind first: so the first line is never cut and no job hides behind the count. At most three kinds
-        are shown, then a count."""
+        are shown, then a count. A line may be a pair (text, kind): the count then names the kinds it holds
+        ("2 more: protected data, another account"), so no kind of thing is behind a bare number."""
+        pairs = [x if isinstance(x, (tuple, list)) else (x, None) for x in lines]
+        lines = [text for text, _ in pairs]
+        hidden = [clean(kind) for _, kind in pairs[T["limit"]["caution_lines"]:] if kind]
         shown, rest = lines[:T["limit"]["caution_lines"]], len(lines) - T["limit"]["caution_lines"]
         self.line()
         bar = self.c(S["bar"], "warn") if self.colour else S["needs_you"]
         for i, text in enumerate(shown):
             for pad, part in self._wrap(text, self.width - 3):
                 self.line("%s  %s%s" % (bar, pad, self.c(part, "bold") if i == 0 else part))
-        tail = more if rest <= 0 else ("%d more" % rest + (": " + more if more else ""))
+        if rest <= 0:
+            tail = more
+        else:
+            names = list(dict.fromkeys(hidden))
+            tail = "%d more" % rest + (": " + ", ".join(names) if names else "")
+            if more:
+                tail += (" (%s)" if names else ": %s") % more
         if tail:
-            self.line("%s  %s" % (bar, self.c(tail, "dim")))
+            for pad, part in self._wrap(tail, self.width - 3):
+                self.line("%s  %s%s" % (bar, pad, self.c(part, "dim")))
         self.line()
 
 
