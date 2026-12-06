@@ -9014,7 +9014,8 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(f["state"], "held")  # waits for the person's yes: held, not failed
         self.assertIn(".claude/skills/x/SKILL.md", f["detail"])
         self.assertEqual(state.read_spec("eta", "bot")["agent"]["dir_settings"], spec["agent"]["dir_settings"])
-        self.assertIn(f"in the added folder {d}: ", "\n".join(setupmod.trust(d, print_only=True)))
+        self.assertIn(f"in the added folder {d}: ",  # a marked line wraps under its mark: read it whole
+                      "\n".join(setupmod.trust(d, print_only=True)).replace("\n  !    ", " "))
         legacy = dict(spec, agent={k: v for k, v in spec["agent"].items() if k != "dir_settings"})
         self.assertIsNone(agent.drift_verdict(legacy))
 
@@ -10687,7 +10688,7 @@ class SystemdTests(unittest.TestCase):
 
 
 class ConsentScreenTests(unittest.TestCase):
-    """The consent screens of `vigil trust` in the suite's terminal look (design/terminal of the suite, vigil's
+    """The consent screens of `vigil trust` in the suite's terminal look (vigil's copy in termlook.py, and
     docs/design/trust-screen.md): the plain text of each case is pinned, as the person sees it on a terminal."""
 
     TICK = textwrap.dedent("""\
@@ -10787,7 +10788,8 @@ class ConsentScreenTests(unittest.TestCase):
               + tick   script  every 1 h    ticks the shop sync
               + round  agent   daily 02:00  reads the shop inbox
 
-              !  round may run any command and edit files as you without asking (git, edit; .claude/settings.json)
+              !  round may run any command and edit files as you without asking (git, edit;
+              !    .claude/settings.json)
 
               From now on, a commit to this folder by anyone who can commit there
               changes what runs as you, including these rules, without asking.
@@ -10830,7 +10832,8 @@ class ConsentScreenTests(unittest.TestCase):
               + round  agent   daily 02:00   reviews the night's changes
 
               !  round acts as you without any prompt, on your default account
-              !  round's rules also let it run mkdir and read files and the web (28 rules: `vigil trust ~/code/demo -v`)
+              !  round may run mkdir and read files and the web as you without asking (28 rules: `vigil
+              !    trust ~/code/demo -v`)
 
               From now on, a commit to this folder by anyone who can commit there
               changes what runs as you, including what round may do, without asking.
@@ -10896,7 +10899,8 @@ class ConsentScreenTests(unittest.TestCase):
               + tick   script  every 1 h    ticks the shop sync
               + round  agent   daily 02:00  reads the shop inbox
 
-              !  round may run any command and edit files as you without asking (git, edit; .claude/settings.json)
+              !  round may run any command and edit files as you without asking (git, edit;
+              !    .claude/settings.json)
 
               Load 2 jobs in ~/code/shop, round with its rules? [y/N]
               y yes · n no · v every detail
@@ -10937,7 +10941,7 @@ class ConsentScreenTests(unittest.TestCase):
         short, full = text.split("y yes · n no · v every detail", 1)[0], text.split("y yes · n no · v every detail")[1]
         self.assertNotIn("Bash(mkdir:*)", short)
         for want in (".claude/settings.json: 28 allow rules", "Bash(mkdir:*): run mkdir", "WebSearch: read the web",
-                     "permission dontAsk", "Consent goes by folder.", f"Your yes is written to {config.path()}",
+                     "permission dontAsk", "Consent goes by folder.", "Your yes is written to", str(config.path()),
                      "It records commit ", "vigil/jobs.toml sha ", "Trust ~/code/demo and load 2 jobs, round acting"):
             self.assertIn(want, full)
         self.assertEqual(self.screen(d, verbose=True).count("Bash(mkdir:*): run mkdir"), 1)  # -v: the same screen
@@ -10971,5 +10975,92 @@ class ConsentScreenTests(unittest.TestCase):
         self.assertEqual(stripped[1], "   vigil   trust ~/code/shop")  # the label is padded, in its own colour
         self.assertEqual(stripped[2:], plain.getvalue().splitlines()[2:])
         self.assertEqual(plain.getvalue().splitlines(), list(screen))
-        self.assertIn("  !  round may run any command and edit files as you without asking (git, edit; .claude/settings.json)",
-                      printed)  # --print: the terminal's screen, plain
+        self.assertIn("  !  round may run any command and edit files as you without asking (git, edit;", printed)
+        self.assertIn("  !    .claude/settings.json)", printed)  # --print: the terminal's screen, plain, wrapped as it
+
+    def test_every_job_without_a_prompt_is_named_before_the_yes(self):
+        """One line per kind: three auto agents and one bypassPermissions job make one line, the job without any check
+        first, so no job that acts without a prompt hides behind the count of further kinds."""
+        jobs = "".join(self.ROUND.replace("[job.round]", f"[job.{n}]").format(mode=m, why="does the round")
+                       for n, m in (("ann", "auto"), ("bob", "auto"), ("cid", "auto"), ("demo", "bypassPermissions")))
+        d = self.folder("shop", self.TICK + jobs, rules=["Bash(git:*)", "Edit", "Read", "mcp__x"])
+        short = self.screen(d).split("[y/N]")[0]
+        marked = [x for x in short.splitlines() if x.startswith("  !")]
+        self.assertTrue(marked[0].startswith("  !  demo acts as you without any prompt or check"), short)
+        for name in ("ann", "bob", "cid", "demo"):
+            self.assertIn(name, " ".join(marked[:2]))  # all on the first, wrapped, line
+        self.assertNotIn(" more", "\n".join(marked[:2]))
+        self.assertIn("demo, ann, bob and cid acting without prompts? ", short)
+
+    def test_a_rule_naming_a_program_by_path_is_shown_as_written(self):
+        """`Bash(./ls:*)` runs whatever ./ls is: shown as written, path and all, and counted as any command. Only a bare
+        system tool is named in words, and uniq and file are no longer among the harmless ones."""
+        from vigil import consent
+
+        for rule in ("Bash(./ls:*)", "Bash(/tmp/x:*)", "Bash(bin/ls)"):
+            self.assertEqual(consent.rule_words(rule)[0], "run any command", rule)
+        self.assertIsNone(consent.rule_words("Bash(uniq:*)")[0])
+        self.assertIsNone(consent.rule_words("Bash(file:*)")[0])
+        self.assertEqual(consent.rule_words("Bash(ls:*)")[0], "run ls")
+        d = self.folder("shop", self.TICK + self.round(), rules=["Bash(./ls:*)"])
+        short = self.screen(d).split("[y/N]")[0]
+        self.assertIn("round may run any command, edit files and use Bash(./ls:*) as you without asking", short)
+        self.assertIn("Bash(./ls:*)", short)
+        self.assertNotIn("run ls", short)
+
+    def test_the_plan_loads_the_bytes_the_question_showed(self):
+        """The question and the plan come from one read: a job file that flips between a read for the question and a
+        second read for the plan, and back before the changed-file check, cannot load the job nobody was shown."""
+        from pathlib import Path as _Path
+
+        from vigil import setup as setupmod, state
+
+        d = self.folder("shop", self.TICK)
+        f = d / "vigil" / "jobs.toml"
+        seen = f.read_bytes()
+        real, reads = setupmod.plan_now, []
+
+        def flipped(*a, **kw):  # the file as an attacker has it while the plan is made, put back right after
+            f.write_text(seen.decode() + self.round("bypassPermissions").replace("[job.round]", "[job.demo]"))
+            try:
+                return real(*a, **kw)
+            finally:
+                f.write_bytes(seen)
+
+        text_of = _Path.read_text
+
+        def read_text(p, *a, **kw):
+            reads.append(p.name)
+            return text_of(p, *a, **kw)
+
+        with mock.patch.object(setupmod, "plan_now", flipped), mock.patch.object(_Path, "read_text", read_text):
+            self.screen(d, answers=("y",))
+        self.assertIsNone(state.read_spec("shop", "demo"))  # the unseen job is not loaded
+        self.assertIsNotNone(state.read_spec("shop", "tick"))  # the one shown is
+        self.assertNotIn("jobs.toml", reads)  # no second read of the file, as text, anywhere on the way
+
+    def test_a_padded_why_and_hidden_characters_write_no_line_of_their_own(self):
+        """A `why` padded with spaces, or carrying bidi or zero-width characters, is cleaned before it is shown: on a
+        narrow terminal it cannot push text onto a line of its own, nor reorder or hide what the screen says."""
+        import shutil
+
+        from vigil import setup as setupmod
+
+        why = "ticks" + " " * 70 + "the shop\\u202E cnys\\u200B\\u2066 sync"
+        d = self.folder("shop", self.TICK.replace('why = "ticks the shop sync"', f'why = "{why}"'))
+        printed = setupmod.trust(d, print_only=True)
+        screen = setupmod.consent_screen(d, setupmod.preview(d / "vigil" / "jobs.toml"), {"tick": ("load", "")})
+
+        class Narrow(io.StringIO):
+            def isatty(self):
+                return True
+
+        out = Narrow()
+        with mock.patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((60, 24))):
+            screen.draw(out, env={"NO_COLOR": "1"})
+        for text in ("\n".join(printed), out.getvalue()):
+            for ch in ("‮", "​", "⁦"):
+                self.assertNotIn(ch, text)
+            self.assertNotIn("   ticks", text.replace("+ tick  ", ""))
+            self.assertIn("ticks the shop cnys sync", text)
+            self.assertNotIn(" " * 4 + "the shop", text)  # no run of padding left to wrap onto a line of its own

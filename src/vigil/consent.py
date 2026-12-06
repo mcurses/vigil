@@ -2,9 +2,11 @@
 
 The screens are drawn with termlook, vigil's copy of the suite's terminal look: with colour off each matches its pattern
 (consent, consent-risky, consent-protected, consent-scripts, after, plan) in layout, in vigil's words. One line per job,
-then at most three marked lines, ranked by what a yes lets happen without asking:
+then the marked lines: one per kind of thing a yes lets happen without asking, naming every job it holds for, the
+gravest kind first; at most three kinds, then a count:
 
-1. a job acts without a prompt, and as which account;
+1. a job acts without a prompt, and as which account: one line for every such job, never behind the count, the jobs
+   without any check named first;
 2. it runs commands or writes files (the allow rules and the other Claude files that carry a command);
 3. it reaches protected data: a job that declares it, and every job of a folder while vigil's granted interpreter is
    installed, since any job can start it;
@@ -12,7 +14,7 @@ then at most three marked lines, ranked by what a yes lets happen without asking
 5. it reads files or the web; folded into a stronger line of the same job when there is one.
 
 A rule is put in words only where the words cannot understate it; any other rule is shown as written and counts as
-wide. `-v` shows everything: each settings file and rule, the full consent paragraph, the fields, hashes and the
+wide. A program given by path (`./ls`) is shown with its path and counts as any command. `-v` shows everything: each settings file and rule, the full consent paragraph, the fields, hashes and the
 config path.
 """
 
@@ -26,7 +28,7 @@ import textwrap
 from pathlib import Path
 
 from vigil import config
-from vigil.termlook import Look
+from vigil.termlook import Look, clean
 
 # The standing explanation of consent by folder: `vigil trust --help`, the README and `-v` say it, in these words.
 FOLDER_CONSENT = (
@@ -47,13 +49,13 @@ SCRIPTS_CONSENT = (
     "code that arrives here from someone else's commits runs too.")
 PULLS_LINE = "With --follow-pulls, code that arrives here from someone else's commits runs too."
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f\u0085  ]")
 RAW_MAX = 60  # a rule shown as written: one line, cut, so a settings file cannot write the screen's own lines
 
 
 def plain_text(text, limit: int) -> str:
-    """Text from a job file or a Claude file, made one line and cut: it cannot write or push out the screen's lines."""
-    text = _CONTROL.sub(" ", str(text))
+    """Text from a job file or a Claude file, made one line and cut: it cannot write or push out the screen's lines.
+    Control, direction and invisible characters are dropped and white space runs become one space (`clean`)."""
+    text = clean(text)
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
@@ -155,16 +157,23 @@ _ANY_COMMAND = {"git", "sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "tcsh"
                 "rake", "gradle", "mvn", "poetry", "pipx", "tox", "nox", "pytest", "jq"}
 # a program whose every use is what its name says; "run mkdir" cannot understate `Bash(mkdir …)`
 _NAMED_ONLY = {"mkdir", "ls", "cat", "echo", "pwd", "wc", "head", "tail", "grep", "which", "diff", "date", "true",
-               "stat", "du", "df", "file", "uniq", "basename", "dirname"}
+               "stat", "du", "df", "basename", "dirname"}
 _EDIT = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 _READ = {"Read", "Grep", "Glob", "LS"}
 _WEB = {"WebFetch", "WebSearch"}
 _SHELL_SIGNS = re.compile(r"[;&|`$<>(){}\n]")
 
 
+def _program(rule: str) -> str:
+    """The program a Bash rule names, as written (`./ls` for `Bash(./ls:*)`); "" for any other rule."""
+    m = re.fullmatch(r"Bash\((.*)\)", rule.strip(), re.S)
+    return re.split(r"[\s:*]", m.group(1).strip(), maxsplit=1)[0] if m else ""
+
+
 def rule_words(rule: str) -> tuple[str | None, int]:
     """(the words for one allow rule, its rank): 'run any command', 'run mkdir', 'edit files' (2), 'read files',
-    'read the web' (5); (None, 2) for a rule vigil shows as written, which counts as wide."""
+    'read the web' (5); (None, 2) for a rule vigil shows as written, which counts as wide. A program given by path or
+    with a prefix (`./ls`, `bin/ls`) is never the system tool of that name: it runs any command."""
     m = re.fullmatch(r"([A-Za-z_][\w-]*)(?:\((.*)\))?", rule.strip(), re.S)
     if not m:
         return None, 2
@@ -174,8 +183,8 @@ def rule_words(rule: str) -> tuple[str | None, int]:
             return "run any command", 2
         if _SHELL_SIGNS.search(spec):
             return None, 2
-        prog = os.path.basename(re.split(r"[\s:*]", spec.strip(), maxsplit=1)[0])
-        if prog in _ANY_COMMAND or re.fullmatch(r"python[\d.]*|pip[\d.]*|node\d*|ruby[\d.]*|perl[\d.]*", prog):
+        prog = re.split(r"[\s:*]", spec.strip(), maxsplit=1)[0]
+        if "/" in prog or prog in _ANY_COMMAND or re.fullmatch(r"python[\d.]*|pip[\d.]*|node\d*|ruby[\d.]*|perl[\d.]*", prog):
             return "run any command", 2
         if prog in _NAMED_ONLY:
             return f"run {prog}", 2
@@ -259,10 +268,11 @@ def claims(view: dict) -> dict:
                 shown = plain_text(r, RAW_MAX)
                 out["rules"].append((label, shown))
                 words, rank = rule_words(r)
-                bucket = out["raw"] if words is None else out["reads"] if rank == 5 else out["words"]
-                item = shown if words is None else words
-                if item not in bucket:
-                    bucket.append(item)
+                if words is None or "/" in _program(r):  # a program given by path is also shown as written
+                    out["raw"] += [shown] if shown not in out["raw"] else []
+                if words is not None:
+                    bucket = out["reads"] if rank == 5 else out["words"]
+                    bucket += [words] if words not in bucket else []
             out["other"] += [plain_text(f"{said}{rel} {why}", 200) for why in reasons]
         try:
             fs = folder_settings(folder) or {}
@@ -282,12 +292,13 @@ def _reads(items: list[str]) -> str:
 
 
 def _short_rule(rule: str) -> str:
-    """A rule by its program or tool, for the bracket after a marked line: `Bash(git:*)` is git, `Edit` is edit."""
+    """A rule by its program or tool, for the bracket after a marked line: `Bash(git:*)` is git, `Bash(./ls:*)` is
+    ./ls (as written, path included), `Edit` is edit."""
     m = re.fullmatch(r"([A-Za-z_][\w-]*)(?:\((.*)\))?", rule.strip(), re.S)
     if not m:
         return plain_text(rule, 20)
     if m.group(1) == "Bash" and m.group(2) and m.group(2).strip() not in ("*", ":*"):
-        return plain_text(os.path.basename(re.split(r"[\s:*]", m.group(2).strip(), maxsplit=1)[0]), 20)
+        return plain_text(re.split(r"[\s:*]", m.group(2).strip(), maxsplit=1)[0], RAW_MAX)
     return m.group(1).lower()
 
 
@@ -301,27 +312,39 @@ def _source(c: dict, command: str) -> str:
     return f" ({names}; {', '.join(dict.fromkeys(c['files']))})"
 
 
+# the modes without a prompt, gravest first: the order of the parts of the line that names such jobs
+_GRAVEST = ("bypassPermissions", "auto", "dontAsk")
+
+
+def _line(rank: int, one: str, many: str, names: list[str], **kind) -> dict:
+    """A marked line of one kind: `one` and `many` are its words for one job and for several, `{who}` for their
+    names; jobs of the same kind join one line."""
+    return dict(kind, rank=rank, one=one, many=many, names=list(names))
+
+
+def unprompted(parts: list[dict]) -> dict:
+    """The one marked line for every job that acts without a prompt: its parts (a mode, a kind of job, an account),
+    the jobs without any check first, each naming its jobs. It ranks first, so it is never behind the count."""
+    parts = sorted(parts, key=lambda p: p["grave"])
+    return {"rank": 1, "text": "; ".join(p["text"] for p in parts), "names": [n for p in parts for n in p["names"]],
+            "parts": parts}
+
+
 def marks(views: list[dict], reaches_protected: bool = False, command: str = "vigil trust -v") -> list[dict]:
-    """The marked lines for the jobs a yes loads, ranked (most serious first, stable within a rank). Each is
-    {rank, text, names} and what kind of line it is (rules, files, protected, account). `command` is where the full
-    list of rules is, named when a job has more than three."""
+    """The marked lines for the jobs a yes loads: one line per kind, naming every job it holds for, the gravest kind
+    first (stable within a rank). Each is {rank, text, names} and what kind of line it is (rules, files, protected,
+    account); the line for the jobs that act without a prompt also has its `parts`. `command` is where the full list
+    of rules is, named when a job has more than three."""
+    acting: dict = {}  # (gravity, script, mode, account, model) -> the names: the parts of the one rank-1 line
     out: list[dict] = []
     for v in views:
         name, acct = v["name"], v["account"] or "default"
         c = claims(v)
-        first = None
-        if v["mode"] in config.UNATTENDED_MODES:
-            who = f"on your {acct} account"
-            if v["kind"] == "script":
-                first = f"{name} wakes a session that acts as you without any prompt, {who}"
-            elif v["mode"] == "bypassPermissions":
-                first = f"{name} acts as you without any prompt or check, {who}"
-            elif v["mode"] == "auto":
-                first = f"{name} acts as you without any prompt, {who}; a classifier decides what runs"
-            else:
-                first = f"{name} acts as you without any prompt, {who}"
-            if v["model"]:
-                first += f", model {v['model']}"
+        first = v["mode"] in config.UNATTENDED_MODES
+        if first:
+            script = v["kind"] == "script"
+            grave = (_GRAVEST.index(v["mode"]) if v["mode"] in _GRAVEST else len(_GRAVEST), script)
+            acting.setdefault((grave, script, v["mode"], acct, v["model"]), []).append(name)
         words = [w for w in c["words"] if not (w.startswith("run ") and w != "run any command" and "run any command" in c["words"])]
         runs = [w[4:] for w in words if w.startswith("run ") and w != "run any command"]
         verbs = (["run any command"] if "run any command" in words else []) + ([f"run {join_and(runs)}"] if runs else [])
@@ -332,45 +355,42 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
             raw.append(f"{n} more rule{'s' if n != 1 else ''} vigil cannot put in words")
         reads = _reads(c["reads"])
         source = _source(c, command)
-        if verbs or raw:
-            phrase = join_and(verbs + raw + [reads])
-            if first:
-                out.append({"rank": 2, "text": f"{name}'s rules also let it {phrase}{source}", "names": [name],
-                            "rules": True})
-            else:
-                out.append({"rank": 2, "text": f"{{who}} may {phrase} as you without asking{source}", "names": [name],
-                            "rules": True, "group": True})
-        elif reads and first:
-            first += f"; its rules let it {reads}"
-        elif reads:
-            out.append({"rank": 5, "text": f"{{who}} may {reads} as you without asking{source}", "names": [name],
-                        "rules": True, "group": True})
-        if first:
-            out.append({"rank": 1, "text": first, "names": [name]})
-        out += [{"rank": 2, "text": f"{name}: {why}", "names": [name], "files": True} for why in c["other"]]
+        if verbs or raw or reads:
+            said = f"{{who}} may {join_and(verbs + raw + [reads])} as you without asking{source}"
+            out.append(_line(2 if verbs or raw else 5, said, said, [name], rules=True))
+        out += [_line(2, f"{{who}}: {why}", f"{{who}}: {why}", [name], files=True) for why in c["other"]]
         if v["protected"]:
-            out.append({"rank": 3, "text": f"{name} reads your protected data (Full Disk Access)", "names": [name],
-                        "protected": True})
+            out.append(_line(3, "{who} reads your protected data (Full Disk Access)",
+                             "{who} read your protected data (Full Disk Access)", [name], protected=True))
+        model = f", model {v['model']}" if v["model"] else ""
         if not first and v["kind"] == "script" and v["wakes"]:
-            out.append({"rank": 4, "text": f"{name} wakes a session on your {acct} account"
-                        + (f", model {v['model']}" if v["model"] else ""), "names": [name], "account": acct})
+            out.append(_line(4, f"{{who}} wakes a session on your {acct} account{model}",
+                             f"{{who}} wake sessions on your {acct} account{model}", [name], account=acct))
         elif not first and v["kind"] == "agent" and (acct != "default" or v["model"]):
-            out.append({"rank": 4, "text": f"{name} starts sessions on your {acct} account"
-                        + (f", model {v['model']}" if v["model"] else ""), "names": [name], "account": acct})
+            out.append(_line(4, f"{{who}} starts sessions on your {acct} account{model}",
+                             f"{{who}} start sessions on your {acct} account{model}", [name], account=acct))
     if reaches_protected:
-        out.append({"rank": 3, "text": "any job here can reach your protected data (it can start vigil's granted "
-                    "interpreter)", "names": [], "protected": True})
+        said = "any job here can reach your protected data (it can start vigil's granted interpreter)"
+        out.append(_line(3, said, said, [], protected=True))
     grouped: list[dict] = []
-    for m in out:  # jobs with the same rules in the same words: one line
-        same = next((g for g in grouped if m.get("group") and g.get("group") and g["text"] == m["text"]), None)
+    for m in out:  # jobs of the same kind, in the same words: one line
+        same = next((g for g in grouped if g["one"] == m["one"]), None)
         if same:
-            same["names"] = same["names"] + m["names"]
+            same["names"] += m["names"]
         else:
-            grouped.append(dict(m))
-    for m in grouped:
-        if m.get("group"):
-            m["text"] = m["text"].replace("{who}", join_and(m["names"]), 1)
-    return sorted(grouped, key=lambda m: m["rank"])
+            grouped.append(m)
+    for m in grouped:  # `{who}` stands first, so a job file's words after it are never replaced
+        one, many = m.pop("one"), m.pop("many")
+        m["text"] = (one if len(m["names"]) <= 1 else many).replace("{who}", join_and(m["names"]), 1)
+    parts = []
+    for (grave, script, mode, acct, model), names in acting.items():
+        many = len(names) > 1
+        said = (f"{{who}} wake{'' if many else 's'} a session that acts as you without any prompt" if script
+                else f"{{who}} act{'' if many else 's'} as you without any prompt")
+        said += {"bypassPermissions": " or check", "auto": " (a classifier decides what runs)"}.get(mode, "")
+        said += f", on your {acct} account" + (f", model {model}" if model else "")
+        parts.append({"grave": grave, "text": said.replace("{who}", join_and(names), 1), "names": names})
+    return sorted(([unprompted(parts)] if parts else []) + grouped, key=lambda m: m["rank"])
 
 
 def question_tail(ranked: list[dict]) -> str:
@@ -386,7 +406,7 @@ def question_tail(ranked: list[dict]) -> str:
     if top["rank"] == 4:
         return f", {names} on your {top['account']} account"
     if top.get("files"):
-        return f", {names} with its Claude files"
+        return f", {names} with {'its' if len(top['names']) == 1 else 'their'} Claude files"
     return f", {names} with {'its' if len(top['names']) == 1 else 'their'} rules"
 
 

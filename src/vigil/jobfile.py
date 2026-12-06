@@ -202,10 +202,11 @@ def name_of(path: Path, data: dict) -> str:
     return name
 
 
-def load(path: Path) -> Project:
+def load(path: Path, text: str | None = None) -> Project:
+    """The job file at `path`; `text`: its contents as a caller already read them, so what it showed is what loads."""
     path = path.resolve()
     try:
-        data = tomllib.loads(path.read_text())
+        data = tomllib.loads(path.read_text() if text is None else text)
     except tomllib.TOMLDecodeError as e:
         raise JobFileError(f"{path}: {e}") from None
     root = path.parent.parent if path.parent.name == "vigil" else path.parent

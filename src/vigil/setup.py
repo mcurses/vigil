@@ -19,6 +19,7 @@ import hashlib
 import shutil
 import subprocess
 import sys
+import textwrap
 import tomllib
 from pathlib import Path
 
@@ -30,15 +31,16 @@ class SetupError(RuntimeError):
     pass
 
 
-def preview(file: Path) -> list[dict]:
+def preview(file: Path, data: bytes | None = None) -> list[dict]:
     """The jobs a job file names, before consent: load() refuses an unattended job in an unconsented folder, and the
     screen must name it. Each is the job as the consent screens see it (`consent.view_from_raw`: name, kind, schedule
     in words, mode, account, the folders whose Claude files its sessions load), with `here` (its host is this machine)
     and `hold`: the reasons the yes must be the person's own on a terminal (an unattended mode; `protected = true`, the
-    Full Disk Access interpreter; the folder's Claude files that run commands), each in words."""
+    Full Disk Access interpreter; the folder's Claude files that run commands), each in words. `data`: the file's
+    bytes as the caller read them, the same bytes its plan loads."""
     try:
-        raw = tomllib.loads(file.read_text())
-    except (OSError, tomllib.TOMLDecodeError) as e:
+        raw = tomllib.loads(file.read_text() if data is None else data.decode())
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError) as e:
         raise SetupError(f"{file}: {e}") from None
     root = file.parent.parent if file.parent.name == "vigil" else file.parent
     jobs = []
@@ -73,14 +75,14 @@ def _runs_here(host) -> bool:
     return host_matches(hosts)
 
 
-def _check(folder: Path, jobs: list[dict]) -> str:
+def _check(folder: Path, jobs: list[dict], data: bytes | None = None) -> str:
     """The project's name as load() accepts it, before a screen shows the folder's jobs: the project and job names and
     the kind are the ones load() accepts, and a `why` and the schedule are one line cut short, so the job file cannot
     write or push out the screen's own lines."""
     file = folder / JOB_FILE
     try:
-        name = name_of(file.resolve(), tomllib.loads(file.read_text()))
-    except (OSError, tomllib.TOMLDecodeError, JobFileError) as e:
+        name = name_of(file.resolve(), tomllib.loads(file.read_text() if data is None else data.decode()))
+    except (OSError, tomllib.TOMLDecodeError, UnicodeDecodeError, JobFileError) as e:
         raise SetupError(str(e)) from None
     bad = [j["name"] for j in jobs if not _NAME_RE.match(j["name"])]
     if bad:
@@ -198,9 +200,11 @@ def caution(s, ranked: list[dict], command: str, verbose: bool = False) -> None:
         s.line()
         return
     if verbose and len(ranked) > 3:
-        s.line()  # the caution block shows three; -v names every one, each with the plain mark
+        s.line()  # the caution block shows three; -v names every one, each with the plain mark, wrapped under it
         for m in ranked:
-            s.line("!  " + m["text"])
+            for part in textwrap.wrap(m["text"], 89, subsequent_indent="  ", break_long_words=False,
+                                      break_on_hyphens=False):
+                s.line("!  " + part)
         s.line()
         return
     s.caution([m["text"] for m in ranked], more=consent.caution_more(ranked, command))
@@ -265,10 +269,10 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     if not file.is_file():
         raise SetupError(f"nothing to consent to: no {JOB_FILE} in {folder}")
     try:
-        file_bytes = file.read_bytes()  # the one read the question and the plan are checked against (see `prepare`)
+        file_bytes = file.read_bytes()  # the one read: the question and the plan both come from these bytes
     except OSError as e:
         raise SetupError(f"{file}: {e}") from None
-    jobs = preview(file)
+    jobs = preview(file, file_bytes)
     if not jobs:
         raise SetupError(f"nothing to consent to: {file} names no job")
     from vigil import sync
@@ -287,7 +291,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         if acting:
             raise SetupError(f"{', '.join(acting)} would act as you without a prompt: that needs the full `vigil trust "
                              f"{where}`; --scripts does not cover it")
-    project = _check(folder, jobs)
+    project = _check(folder, jobs, file_bytes)
     seen = sync.trust_snapshot(folder)  # the bytes the question shows: the tick applies those and no others
     tty = config.person_at_terminal() if tty is None else tty
     by_hand = not yes  # the terminal's words, also for --print and off a terminal: what the person's own yes loads
@@ -313,7 +317,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
                          "pulls, agent jobs and jobs that wake a session, which `--scripts` kept waiting, and --yes cannot "
                          f"stand in for that: `vigil trust {where}`; {config.NOT_A_TERMINAL}")
     if yes:
-        held = held_jobs(folder, full=not scripts)
+        held = held_jobs(folder, full=not scripts, data=file_bytes)
         if scripts:  # the narrower consent loads no session without the person at a terminal, as its tick does not
             held += [f"{j['name']}: {'an agent job' if j['kind'] == 'agent' else 'a script job that wakes a session'}"
                      for j in jobs if j["here"] and (j["kind"] == "agent" or j["wakes"])]
@@ -358,22 +362,22 @@ def after(s, folder: Path, jobs: list[dict], st: dict, result: dict, scripts: bo
     width = max(len(j["name"]) for j in jobs)
     for j in jobs:
         state_, words = st[j["name"]]
-        name = j["name"].ljust(width)
+        name = j["name"]
         if state_ == "load":
-            s.result("new", name, f"loaded, runs {j['when']}")
+            s.result("new", name, f"loaded, runs {j['when']}", name_width=width)
             for line in done:
                 if line.startswith("restarted") and f"/{j['name']}  " in line:
                     s.detail(line.split("  ", 1)[-1].strip())
         elif state_ == "same":
-            s.result("same", name, "unchanged, installed as the file says")
+            s.result("same", name, "unchanged, installed as the file says", name_width=width)
         elif state_ == "wait":
-            s.result("same", name, f"waiting: {words}")
+            s.result("same", name, f"waiting: {words}", name_width=width)
         elif state_ == "skip":
-            s.result("same", name, f"skipped: {words}")
+            s.result("same", name, f"skipped: {words}", name_width=width)
         elif state_ == "done":
-            s.result("same", name, f"done: {words}")
+            s.result("same", name, f"done: {words}", name_width=width)
         else:
-            s.result("bad", name, f"refused: {words}")
+            s.result("bad", name, f"refused: {words}", name_width=width)
     for line in done:
         action, _, rest = line.partition(" ")
         job, _, detail = rest.strip().partition("  ")
@@ -389,7 +393,8 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
     """The one read of a folder before a consent question: the commit it is at (`judged`, what the yes records), then the
     job file loaded and planned as it would be under the consent. The question and the yes execute this plan, so a file
     or a pull that changes while the question waits is not loaded and not recorded as seen. `file_bytes`: the job file
-    as the question's own read saw it; a file that differs from it now was edited between the two reads. Under
+    as the question's own read saw it; the plan loads those same bytes, never a second read, and a file that differs
+    from them once the plan is made was edited meanwhile and is refused. Under
     `--scripts` an agent job, or a script job that wakes a session, is taken out of the plan and waits (`waits`): the
     narrower consent loads no session, on a terminal either."""
     import contextlib
@@ -400,7 +405,7 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
                       "waits": {}}
     try:
         with config.provisional(folder) if not scripts else contextlib.nullcontext():
-            prepared["project"], prepared["plan"], prepared["early"] = plan_now(folder, by_hand)
+            prepared["project"], prepared["plan"], prepared["early"] = plan_now(folder, by_hand, file_bytes)
     except (SystemExit, RuntimeError, OSError) as e:
         prepared["error"] = e
     plan = prepared["plan"]
@@ -457,31 +462,32 @@ def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = No
     return dict(applied, consent=lines)
 
 
-def held_jobs(folder: Path, full: bool = True) -> list[str]:
+def held_jobs(folder: Path, full: bool = True, data: bytes | None = None) -> list[str]:
     """The jobs of a folder whose yes is the person's own on a terminal, each with its reason: the one rule apply, the
     tick and `--yes` share (`apply._held`), read as if the folder were consented (`full`: in trusted_roots; else with
     the `--scripts` consent, which never makes it so). A file that does not load, or a launchd that gives no listing,
-    holds nothing here: the apply then fails and consents nothing."""
+    holds nothing here: the apply then fails and consents nothing. `data`: the job file as the question read it."""
     import contextlib
 
     from vigil import apply as applymod
 
     with config.provisional(folder) if full else contextlib.nullcontext():
         try:
-            plan = applymod.plan(load(folder / JOB_FILE), by_hand=False)
-        except (JobFileError, SystemExit, RuntimeError, OSError):  # applying it fails the same way, and consents nothing
+            plan = applymod.plan(load(folder / JOB_FILE, None if data is None else data.decode()), by_hand=False)
+        except (JobFileError, SystemExit, RuntimeError, OSError, UnicodeDecodeError):  # applying it fails the same way, and consents nothing
             return []
     return [f"{c.job} {c.held}" for c in plan.conflicts if c.held]
 
 
-def plan_now(folder: Path, by_hand: bool = True) -> tuple:
-    """(project, plan, early): the folder's job file loaded and planned, nothing written. `early` is the lines to
-    report instead when the file does not load or the plan has conflicts, else None."""
+def plan_now(folder: Path, by_hand: bool = True, data: bytes | None = None) -> tuple:
+    """(project, plan, early): the folder's job file loaded and planned, nothing written; `data`, the file's bytes as
+    the question read them, is what loads. `early` is the lines to report instead when the file does not load or the
+    plan has conflicts, else None."""
     from vigil import apply as applymod
 
     try:
-        project = load(folder / JOB_FILE)
-    except JobFileError as e:
+        project = load(folder / JOB_FILE, None if data is None else data.decode())
+    except (JobFileError, UnicodeDecodeError) as e:
         return None, None, [f"not applied: {e}"]
     plan = applymod.plan(project, by_hand=by_hand)
     if plan.conflicts:
@@ -510,9 +516,9 @@ def apply_plan(folder: Path, project, plan, early: list[str] | None, applied_by:
     return {"early": None, "done": done}
 
 
-def _project_name(folder: Path, jobs: list[dict]) -> str | None:
+def _project_name(folder: Path, jobs: list[dict], data: bytes | None = None) -> str | None:
     try:
-        return _check(folder, jobs)
+        return _check(folder, jobs, data)
     except SetupError:
         return None
 
@@ -531,11 +537,15 @@ def setup_screen(folders: list[Path], previews: dict, st: dict, prepared: dict, 
                      f"loads {', '.join(j['name'] for j in jobs if st[d][j['name']][0] == 'load')}" if n
                      else "loads nothing now"])
     s.table("new", rows)
-    ranked = []
-    for d in folders:
+    ranked, parts = [], []
+    for d in folders:  # each line led by its folder; the jobs without a prompt, of every folder, on one line
         for m in _marked(previews[d], st[d], "vigil setup -v"):
-            ranked.append(dict(m, text=f"{config.short(d)}: {m['text']}"))
-    ranked.sort(key=lambda m: m["rank"])
+            if m["rank"] == 1:
+                parts += [dict(p, text=f"{config.short(d)}: {p['text']}", names=[f"{d.name}/{n}" for n in p["names"]])
+                          for p in m["parts"]]
+            else:
+                ranked.append(dict(m, text=f"{config.short(d)}: {m['text']}"))
+    ranked = sorted(([consent.unprompted(parts)] if parts else []) + ranked, key=lambda m: m["rank"])
     if verbose:
         for d in folders:
             s.line()
@@ -627,13 +637,13 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                        "and are not trusted (--yes trusts only --trust folders): " + ", ".join(config.short(d) for d in others)
                        + "; the tick reports them, `vigil trust <folder>` loads one")
     if candidates:
-        read = {d: (d / JOB_FILE).read_bytes() for d in candidates}  # the bytes each preview and plan is checked against
-        previews = {d: preview(d / JOB_FILE) for d in candidates}
+        read = {d: (d / JOB_FILE).read_bytes() for d in candidates}  # the one read each question and plan come from
+        previews = {d: preview(d / JOB_FILE, read[d]) for d in candidates}
         from vigil import sync
 
         seen = {d: sync.trust_snapshot(d) for d in candidates}  # the bytes this question names
         if yes:
-            held = {d: h for d in candidates if (h := held_jobs(d))}
+            held = {d: h for d in candidates if (h := held_jobs(d, data=read[d]))}
             for d in candidates:  # a `--scripts` folder: full trust follows pulls and agent jobs, which --scripts kept waiting
                 if config.follows_scripts(d, standing=True):
                     held[d] = ["widening a `--scripts` folder to full trust is the person's yes on a terminal"] + held.get(d, [])
@@ -645,7 +655,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             except SetupError as e:
                 prepared[d] = e
         if candidates:
-            names = {d: _project_name(d, previews[d]) for d in candidates}
+            names = {d: _project_name(d, previews[d], read[d]) for d in candidates}
             st = {d: states(names[d], previews[d], None if isinstance(prepared[d], SetupError) else prepared[d])
                   for d in candidates}
 

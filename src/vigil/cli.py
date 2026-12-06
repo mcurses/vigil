@@ -203,19 +203,22 @@ def _after_rows(s, plan, done: list[str], home: str | None) -> int:
     width = max((len(_job_name(c, home)) for c in acted), default=0)
     loaded = 0
     for c in acted:
-        name = _job_name(c, home).ljust(width)
+        name = _job_name(c, home)
         said = dict(lines.get(f"{c.project}/{c.job}", []))
         when = consent.view_from_spec(c.spec)["when"] if c.spec else ""
         if c.action == "add":
-            s.result("new", name, f"loaded, runs {when}")
+            s.result("new", name, f"loaded, runs {when}", name_width=width)
         elif c.action in ("update", "settings"):
-            s.result("changed", name, f"reloaded, runs {when}")
+            s.result("changed", name, f"reloaded, runs {when}", name_width=width)
         elif c.action == "remove":
-            s.result("bad", name, said["not removed"]) if "not removed" in said else s.result("removed", name, "removed")
+            if "not removed" in said:
+                s.result("bad", name, said["not removed"], name_width=width)
+            else:
+                s.result("removed", name, "removed", name_width=width)
         elif c.action == "skip":
-            s.result("same", name, f"skipped: {consent.skip_words(c.detail)}")
+            s.result("same", name, f"skipped: {consent.skip_words(c.detail)}", name_width=width)
         elif c.action == "done":
-            s.result("same", name, f"done: {plain_text(c.detail, 600)}")
+            s.result("same", name, f"done: {plain_text(c.detail, 600)}", name_width=width)
         if "restarted" in said:
             s.detail(said["restarted"])
         loaded += c.action in ("add", "update", "settings", "remove")
