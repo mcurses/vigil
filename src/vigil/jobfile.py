@@ -1103,8 +1103,7 @@ def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
         # that runs commands (Bash, an MCP tool) or writes outside the folder (`Edit(~/**)`, a shell profile)
         runs = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str)]
         if runs:
-            out.append(f"allows {', '.join(runs[:3])}{f' and {len(runs) - 3} more' if len(runs) > 3 else ''} without a "
-                       "prompt (an allow rule lets a session run commands or write files as you without asking)")
+            out.append(_allow_words(runs))
         also = ["statusLine"] if local and "statusLine" in cfg else [] if local else sorted(k for k in cfg if k not in _INERT_SETTINGS)
         if perms.get("additionalDirectories") and not local:
             also.append("permissions.additionalDirectories")
@@ -1117,6 +1116,27 @@ def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
         out.append(f"runs {n} hook command{'s' if n != 1 else ''} vigil cannot follow to a file, so no sha covers what "
                    "it runs: " + "; ".join(unresolved[:3]) + (f"; and {n - 3} more" if n > 3 else ""))
     return out, files
+
+
+def _allow_words(runs: list[str]) -> str:
+    """The consent reason a settings file's allow rules give; recorded in a spec (`carry`), so its words stay."""
+    return (f"allows {', '.join(runs[:3])}{f' and {len(runs) - 3} more' if len(runs) > 3 else ''} without a "
+            "prompt (an allow rule lets a session run commands or write files as you without asking)")
+
+
+def settings_rules(path: Path, local: bool = False) -> tuple[list[str], list[str]]:
+    """A Claude Code settings file read for the consent screens: (its allow rules as written, its other reasons to carry
+    a command, as `_settings` gives them). Both empty when the file is not there."""
+    import json
+
+    reasons = _settings(path, local)[0]
+    try:
+        perms = json.loads(path.read_bytes()).get("permissions") or {}
+        rules = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str)]
+    except (OSError, ValueError, AttributeError, TypeError):
+        rules = []
+    words = _allow_words(rules) if rules else None
+    return rules, [r for r in reasons if r != words]
 
 
 def _mcp(path: Path) -> list[str]:

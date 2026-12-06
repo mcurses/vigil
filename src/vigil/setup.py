@@ -15,34 +15,27 @@
 
 from __future__ import annotations
 
-import os
+import hashlib
 import shutil
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
 
-from vigil import config, state
-from vigil.jobfile import _CONTROL, _NAME_RE, JOB_FILE, WHY_MAX, JobFileError, folder_settings, load, name_of, settings_hold
-
-MODE_WORDS = {"auto": "may act as you without a prompt (a classifier decides)",
-              "bypassPermissions": "may act as you without a prompt (nobody decides)",
-              "dontAsk": "may act as you without a prompt (what its rules allow runs, nothing is asked)"}
-PROTECTED_WORDS = "reads your protected data (Full Disk Access)"
-
+from vigil import config, consent, state
+from vigil.consent import plain_text, wrap
+from vigil.jobfile import _CONTROL, _NAME_RE, JOB_FILE, JobFileError, folder_settings, load, name_of, settings_hold
 
 class SetupError(RuntimeError):
     pass
 
 
-WHEN_MAX = 80  # the schedule's words in the question: a calendar line or an interval, never a paragraph
-
-
 def preview(file: Path) -> list[dict]:
     """The jobs a job file names, before consent: load() refuses an unattended job in an unconsented folder, and the
-    question must name it. Name, kind, schedule in words, the mode's words when it acts without a prompt, and `hold`:
-    the reasons the yes must be the person's own on a terminal (an unattended mode; `protected = true`, the Full Disk
-    Access interpreter; the folder's Claude files that run commands), each in words."""
+    screen must name it. Each is the job as the consent screens see it (`consent.view_from_raw`: name, kind, schedule
+    in words, mode, account, the folders whose Claude files its sessions load), with `here` (its host is this machine)
+    and `hold`: the reasons the yes must be the person's own on a terminal (an unattended mode; `protected = true`, the
+    Full Disk Access interpreter; the folder's Claude files that run commands), each in words."""
     try:
         raw = tomllib.loads(file.read_text())
     except (OSError, tomllib.TOMLDecodeError) as e:
@@ -52,39 +45,20 @@ def preview(file: Path) -> list[dict]:
     for name, j in (raw.get("job") or {}).items():
         if not isinstance(j, dict):
             continue
-        if j.get("keepalive"):
-            when = "kept alive"
-        elif j.get("when") == "precheck":
-            when = "when its precheck says so"
-        elif j.get("every"):
-            when = f"every {j['every']}"
-        elif j.get("at"):
-            when = f"at {j['at']}"
-        elif j.get("calendar"):
-            when = f"on a calendar ({j['calendar']})" if isinstance(j["calendar"], str) else "on a calendar"
-        else:
-            when = "unscheduled"
-        # plain text like a name or a why: one line, cut, so a schedule cannot write the question's own lines
-        when = _CONTROL.sub(" ", when)[:WHEN_MAX]
-        wakes = j.get("wakes") if j.get("kind") == "script" and isinstance(j.get("wakes"), dict) else None
-        mode = j.get("permission") if j.get("kind") == "agent" else (wakes or {}).get("permission")
-        if mode is not None and not isinstance(mode, str):
-            mode = str(mode)  # shown as written; the apply refuses it with the parser's sentence
+        view = consent.view_from_raw(name, j, root)
+        view["name"] = name  # checked by `_check` before any screen shows it
+        view["kind"] = j.get("kind") or "?"
         hold = []
-        if mode in config.UNATTENDED_MODES:
-            hold.append("would wake a session that acts as you without a prompt" if wakes
+        if view["mode"] in config.UNATTENDED_MODES:
+            hold.append("would wake a session that acts as you without a prompt" if view["wakes"]
                         else "would act as you without a prompt")
-        if j.get("protected"):
-            hold.append(PROTECTED_WORDS)
-        if j.get("kind") == "agent":
-            cwd = j.get("cwd")
-            folder = (root / os.path.expanduser(str(cwd))).resolve() if cwd else root
-            hold += settings_hold(folder_settings(folder))
-            if cwd and folder != root.resolve():  # the session gets the job's own folder with --add-dir: its Claude files count alike
-                hold += [f"in the added folder {root}: {r}" for r in settings_hold(folder_settings(root))]
-        jobs.append({"name": name, "kind": j.get("kind") or "?", "when": when, "mode": mode,
-                     "unattended": mode in config.UNATTENDED_MODES, "protected": bool(j.get("protected")),
-                     "hold": hold, "why": j.get("why") or "", "here": _runs_here(j.get("host")), "wakes": wakes is not None})
+        if view["protected"]:
+            hold.append("reads your protected data (Full Disk Access)")
+        for folder, added in view["folders"]:
+            reasons = settings_hold(folder_settings(folder))
+            hold += [f"in the added folder {folder}: {r}" for r in reasons] if added else reasons
+        jobs.append(dict(view, unattended=view["mode"] in config.UNATTENDED_MODES, hold=hold,
+                         here=_runs_here(j.get("host"))))
     return jobs
 
 
@@ -99,10 +73,10 @@ def _runs_here(host) -> bool:
     return host_matches(hosts)
 
 
-def question(folder: Path, jobs: list[dict], scripts: bool = False, follow_pulls: bool = False) -> str:
-    """The trust question, the words a tool shows when it asks in its own window (`vigil trust --print`). The project
-    and job names and the kind are the ones load() accepts, and a `why` and the schedule are one line cut short, so the
-    job file cannot write or push out the question's own lines."""
+def _check(folder: Path, jobs: list[dict]) -> str:
+    """The project's name as load() accepts it, before a screen shows the folder's jobs: the project and job names and
+    the kind are the ones load() accepts, and a `why` and the schedule are one line cut short, so the job file cannot
+    write or push out the screen's own lines."""
     file = folder / JOB_FILE
     try:
         name = name_of(file.resolve(), tomllib.loads(file.read_text()))
@@ -112,77 +86,180 @@ def question(folder: Path, jobs: list[dict], scripts: bool = False, follow_pulls
     if bad:
         raise SetupError(f"{file}: job names are lowercase letters, digits, _ and -; not {', '.join(map(repr, bad))}")
     bad = [str(j["kind"]) for j in jobs if j["kind"] not in ("script", "agent")]
-    if bad:  # like a name: a kind is one of two words, so it cannot write the question's lines either
+    if bad:  # like a name: a kind is one of two words, so it cannot write the screen's lines either
         raise SetupError(f"{file}: a job's kind is script or agent; not {', '.join(repr(_CONTROL.sub(' ', b)[:40]) for b in bad)}")
-    lines = [f"{name} wants to run, from {config.short(folder)}:"]
+    return name
+
+
+def _reaches_protected() -> bool:
+    """Any job of a consented folder can start vigil's granted interpreter while it is installed."""
+    from vigil import interp
+
+    return bool(interp.binary("granted"))
+
+
+def states(project: str | None, jobs: list[dict], prepared: dict | None, scripts: bool = False) -> dict:
+    """What a yes does to each job of the file, from the plan made before the question: {name: (state, words)}, state
+    one of load, same (installed as the file says), wait, skip, done, bad. A file that does not apply reads bad on every
+    job, with the reason; without a plan otherwise every job reads as loaded."""
+    out = {j["name"]: ("load", "") for j in jobs}
+    plan = (prepared or {}).get("plan")
+    for name, why in ((prepared or {}).get("waits") or {}).items():
+        out[name] = ("wait", why)
+    early = (prepared or {}).get("early") or []
+    failed = prepared["error"] if (prepared or {}).get("error") is not None else (
+        early[0].removeprefix("not applied: ") if early and early[0].startswith("not applied: ") else None)
+    if failed is not None:  # the yes would fail and consent nothing: each job says why
+        return {name: ("bad", f"the file does not apply: {failed}") for name in out}
+    if plan is None:
+        return out
+    for c in plan.changes:
+        if c.project != project or c.job not in out or c.job in ((prepared or {}).get("waits") or {}):
+            continue
+        if c.action in ("add", "update", "settings"):
+            out[c.job] = ("load", "")
+        elif c.action == "unchanged":
+            out[c.job] = ("same", "")
+        elif c.action == "done":
+            out[c.job] = ("done", c.detail)
+        elif c.action == "skip":
+            out[c.job] = ("skip", consent.skip_words(c.detail))
+        elif c.action == "conflict":
+            out[c.job] = ("wait", c.held) if c.held else ("bad", c.detail)
+    if scripts:  # the narrower consent loads no session: an agent job, or a script that wakes one, waits for a look
+        for j in jobs:
+            if j["kind"] == "agent" or j["wakes"]:
+                if out[j["name"]][0] in ("load", "wait"):
+                    out[j["name"]] = ("wait", "agent jobs need your look" if j["kind"] == "agent"
+                                      else "a job that wakes a session needs your look")
+    return out
+
+
+def _rows(jobs: list[dict], st: dict, folder: Path) -> tuple[list, list]:
+    kinds, rows = [], []
     for j in jobs:
-        line = f"  {name}/{j['name']}: {j['kind']}, {j['when']}"
-        if j["mode"]:
-            line += "; " + MODE_WORDS.get(j["mode"], f"asks before it acts ({j['mode']})")
+        state_, words = st[j["name"]]
+        kind = {"load": "new", "bad": "bad"}.get(state_, "same")
+        last = {"load": j["why"], "same": f"unchanged · {j['why']}" if j["why"] else "unchanged",
+                "wait": f"waits for vigil apply here: {words}", "skip": f"skipped: {words}",
+                "done": f"done: {words}", "bad": f"refused: {words}"}[state_]
+        kinds.append(kind)
+        rows.append([j["name"], j["kind"], j["when"], plain_text(last, 300)])
+    return kinds, rows
+
+
+def _verbose_jobs(s, jobs: list[dict], st: dict, prepared: dict | None, project: str | None) -> None:
+    """-v: every field, each settings file and rule, and the reasons the yes is the person's own on a terminal."""
+    from vigil import apply as applymod
+
+    plan = (prepared or {}).get("plan")
+    for j in jobs:
+        s.line()
+        s.heading(j["name"], right=j["kind"])
+        change = next((c for c in (plan.changes if plan else []) if c.project == project and c.job == j["name"]), None)
+        if change and change.spec:
+            for line in wrap(applymod.spec_summary(change.spec)):
+                s.detail(line)
+        else:
+            s.detail(f"{j['when']}" + (f", mode {j['mode']}" if j["mode"] else "") + (f", why {j['why']!r}" if j["why"] else ""))
+        if change and change.detail and change.action not in ("add",):
+            for line in wrap(f"{change.action}: {change.detail}"):
+                s.detail(line)
         for reason in j["hold"]:
-            if not reason.startswith("would act as you"):  # the mode's words say it already
-                line += f"; {reason}"
-        if j["why"]:
-            line += f" — {_CONTROL.sub(' ', str(j['why']))[:WHY_MAX]}"
-        lines.append(line)
-    marked = []
-    if any(j["unattended"] for j in jobs):
-        marked.append("act as you without a prompt")
-    if any(j["protected"] for j in jobs):
-        marked.append("read your protected data")
-    if any(r for j in jobs for r in j["hold"] if not r.startswith(("would act", "reads your protected"))):
-        marked.append("run commands from the folder's Claude files without a prompt")
-    tail = (f"; the jobs marked so may {', '.join(marked)}, and your yes here loads them now." if marked else ".")
-    if scripts:
-        lines.append(f"Allow? {SCRIPTS_WORDS}{interpreter_words()}. {NO_AGENT_WORDS}. "
-                     + (f"{PULLS_WORDS}. " if follow_pulls else f"{PULLS_WAIT_WORDS}. ")
-                     + "A job that would turn protected or run commands from the folder's Claude files waits for your "
-                     "`vigil apply` on a terminal" + tail)
-        return "\n".join(lines)
-    lines.append(f"Allow? Consent goes by folder: {commit_words('this folder')}. Only a job that would act as you without a "
-                 "prompt, turn protected or run commands from the folder's Claude files waits for your `vigil apply` on a "
-                 "terminal" + tail + (f" {PULLS_WORDS}." if follow_pulls else ""))
-    return "\n".join(lines)
+            for line in wrap(f"needs your yes on a terminal: {plain_text(reason, 600)}"):
+                s.detail(line)
+        for line in consent.verbose_rules(j):
+            for part in wrap(line):
+                s.detail(part)
 
 
-# the words of `vigil trust --scripts`, the narrower consent
-SCRIPTS_WORDS = ("This consent covers script jobs only: a commit here, by you or by a session, runs as you outside any "
-                 "session's sandbox, within five minutes")
-NO_AGENT_WORDS = ("An agent job, or a job that declares the session it wakes, waits for your `vigil apply` on a terminal; "
-                  "a script can still start one itself. An unattended agent job needs the full `vigil trust`")
-PULLS_WAIT_WORDS = "A change that reaches this folder by pull, merge or rebase waits for your `vigil apply` on a terminal"
-PULLS_WORDS = "With --follow-pulls, code that arrives here from someone else's commits runs too"
+def _verbose_consent(s, folder: Path, scripts: bool, prepared: dict | None, file_bytes: bytes | None) -> None:
+    s.line()
+    for line in wrap(consent.SCRIPTS_CONSENT if scripts else consent.FOLDER_CONSENT, 90):
+        s.note(line)
+    s.line()
+    s.note(f"Your yes is written to {config.path()} ({'follow_scripts' if scripts else 'trusted_roots'}).")
+    sha = ((prepared or {}).get("judged") or {}).get(str(folder))
+    if sha:
+        s.note(f"It records commit {sha[:12]} as the one you saw.")
+    if file_bytes is not None:
+        s.note(f"{JOB_FILE} sha {hashlib.sha256(file_bytes).hexdigest()[:12]}")
 
 
-def interpreter_words() -> str:
-    """The part of a consent's words that holds while vigil's granted interpreter is installed."""
-    from vigil import interp
-
-    if interp.binary("granted"):
-        return (", and such a job can also run with access to your protected data (any job can start vigil's granted "
-                "interpreter itself)")
-    return ""
+def _marked(jobs: list[dict], st: dict, command: str) -> list[dict]:
+    """The marked lines for what the consent covers: the jobs a yes loads or keeps, not the waiting or skipped ones."""
+    covered = [j for j in jobs if st[j["name"]][0] in ("load", "same")]
+    return consent.marks(covered, reaches_protected=_reaches_protected(), command=command)
 
 
-def commit_words(where: str) -> str:
-    """What a folder's consent covers, plainly: any later commit runs code as the person, and with the granted interpreter installed, with access to
-    their protected data, since any job can start that interpreter itself."""
-    from vigil import interp
+def caution(s, ranked: list[dict], command: str, verbose: bool = False) -> None:
+    """The marked lines, or the blank line that stands in their place; with -v every one of them."""
+    if not ranked:
+        s.line()
+        return
+    if verbose and len(ranked) > 3:
+        s.line()  # the caution block shows three; -v names every one, each with the plain mark
+        for m in ranked:
+            s.line("!  " + m["text"])
+        s.line()
+        return
+    s.caution([m["text"] for m in ranked], more=consent.caution_more(ranked, command))
 
-    words = (f"any commit to {where}, now and later and by anyone who can commit there, can add or change a job that "
-             "runs code as you within five minutes, without a question")
-    if interp.binary("granted"):
-        words += (", and such a job can also run with access to your protected data (any job can start vigil's granted "
-                  "interpreter itself)")
-    return words
+
+def consent_screen(folder: Path, jobs: list[dict], st: dict, scripts: bool = False, follow_pulls: bool = False,
+                   verbose: bool = False, prepared: dict | None = None, project: str | None = None,
+                   file_bytes: bytes | None = None) -> consent.Screen:
+    """The `vigil trust` question: one line per job, the marked lines, what the consent means from now on, then the
+    question naming what a yes loads and the risky job."""
+    where = config.short(folder)
+    s = consent.Screen()
+    s.title("vigil", f"trust {where}" + (" --scripts" if scripts else "") + (" --follow-pulls" if follow_pulls else ""))
+    kinds, rows = _rows(jobs, st, folder)
+    s.table(kinds, rows)
+    if verbose:
+        _verbose_jobs(s, jobs, st, prepared, project)
+    ranked = _marked(jobs, st, f"vigil trust {where} -v")
+    caution(s, ranked, f"vigil trust {where} -v", verbose)
+    s.note(*consent.standing(ranked, scripts=scripts, follow_pulls=follow_pulls))
+    if verbose:
+        _verbose_consent(s, folder, scripts, prepared, file_bytes)
+    s.line()
+    n = sum(1 for j in jobs if st[j["name"]][0] == "load")
+    load = f" and load {n} job{'s' if n != 1 else ''}" if n else ""
+    s.ask(f"Trust {'scripts in ' if scripts else ''}{where}{load}{consent.question_tail(ranked)}?")
+    return s
+
+
+def printed(screen: consent.Screen) -> list[str]:
+    """`--print`: the same screen, plain, without the key hint (a tool asks in its own window)."""
+    from vigil.termlook import T
+
+    return [line for line in screen if line.strip() != T["word"]["key_hint"]]
+
+
+def _asked(build, ask) -> bool:
+    """Show a consent screen and ask; `v` shows every detail and asks again."""
+    screen, verbose = build(False), False
+    while True:
+        screen.show()
+        sys.stdout.flush()
+        try:
+            answer = ask("  ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer in ("v", "-v") and not verbose:
+            screen, verbose = build(True), True
+            continue
+        return answer in ("y", "yes")
 
 
 def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool | None = None, ask=input,
-          scripts: bool = False, follow_pulls: bool = False) -> list[str]:
+          scripts: bool = False, follow_pulls: bool = False, verbose: bool = False) -> list[str]:
     """One folder consented and applied; see the module docstring. `scripts`: the narrower consent of `vigil trust
-    --scripts` (follow_scripts): the tick follows the folder's commits for script jobs only, and nothing in it may act
-    without a prompt. `follow_pulls`: a change that arrived by pull, merge or rebase is followed too; the person's yes on
-    a terminal only, never `--yes`."""
+    --scripts` (follow_scripts): the tick follows the folder's commits for script jobs only, nothing in it may act
+    without a prompt, and its agent jobs wait. `follow_pulls`: a change that arrived by pull, merge or rebase is
+    followed too; the person's yes on a terminal only, never `--yes`. Returns the screen that was the answer (the
+    after-yes screen, or with `print_only` the question), a list of its plain lines that `show()` draws."""
     folder = folder.expanduser().resolve()
     file = folder / JOB_FILE
     if not file.is_file():
@@ -196,69 +273,143 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         raise SetupError(f"nothing to consent to: {file} names no job")
     from vigil import sync
 
+    where = config.short(folder)
     if scripts and config.consented(folder):
         if not follow_pulls:
-            return [f"{config.short(folder)} is in trusted_roots already, which covers its script jobs; --scripts narrows nothing"]
+            s = consent.Screen()
+            s.title("vigil", f"trust {where} --scripts")
+            s.result("ok", where, "trusted already, which covers its script jobs; --scripts narrows nothing")
+            s.line()
+            return s
         scripts = False  # a trusted folder: --follow-pulls is added to its full consent
     if scripts:
         acting = [j["name"] for j in jobs if j["unattended"]]
         if acting:
             raise SetupError(f"{', '.join(acting)} would act as you without a prompt: that needs the full `vigil trust "
-                             f"{config.short(folder)}`; --scripts does not cover it")
+                             f"{where}`; --scripts does not cover it")
+    project = _check(folder, jobs)
     seen = sync.trust_snapshot(folder)  # the bytes the question shows: the tick applies those and no others
-    text = question(folder, jobs, scripts=scripts, follow_pulls=follow_pulls)
-    if print_only:
-        return text.splitlines()
     tty = config.person_at_terminal() if tty is None else tty
+    by_hand = not yes  # the terminal's words, also for --print and off a terminal: what the person's own yes loads
+    prepared = prepare(folder, by_hand=by_hand, scripts=scripts, file_bytes=file_bytes)  # the plan the yes executes
+    st = states(project, jobs, prepared, scripts)
+
+    def build(v: bool) -> consent.Screen:
+        return consent_screen(folder, jobs, st, scripts, follow_pulls, verbose=v, prepared=prepared, project=project,
+                              file_bytes=file_bytes)
+
+    if print_only:
+        return printed(build(verbose))
     if yes and follow_pulls:
         raise SetupError("--follow-pulls is the person's yes on a terminal: code that arrives from someone else's commits "
-                         f"runs too, and --yes cannot stand in for that: `vigil trust {config.short(folder)}"
+                         f"runs too, and --yes cannot stand in for that: `vigil trust {where}"
                          f"{' --scripts' if scripts else ''} --follow-pulls`; {config.NOT_A_TERMINAL}")
     if yes and not scripts and config.follows_scripts(folder, standing=True):
         raise SetupError("widening a `--scripts` folder to full trust is the person's yes on a terminal: full trust follows "
                          "pulls, agent jobs and jobs that wake a session, which `--scripts` kept waiting, and --yes cannot "
-                         f"stand in for that: `vigil trust {config.short(folder)}`; {config.NOT_A_TERMINAL}")
+                         f"stand in for that: `vigil trust {where}`; {config.NOT_A_TERMINAL}")
     if yes:
         held = held_jobs(folder, full=not scripts)
         if scripts:  # the narrower consent loads no session without the person at a terminal, as its tick does not
             held += [f"{j['name']}: {'an agent job' if j['kind'] == 'agent' else 'a script job that wakes a session'}"
                      for j in jobs if j["here"] and (j["kind"] == "agent" or j["wakes"])]
         if held:
-            raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {config.short(folder)}`; "
+            raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {where}`; "
                              "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands; "
                              f"{config.NOT_A_TERMINAL}")
-        prepared = prepare(folder, by_hand=False, scripts=scripts, file_bytes=file_bytes)
     elif not tty:
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
-                         f"words (`vigil trust --print` gives the words; script jobs and attended modes only); {config.NOT_A_TERMINAL}.\n{text}")
-    else:
-        prepared = prepare(folder, by_hand=True, scripts=scripts, file_bytes=file_bytes)  # before the question, so the yes executes this plan
-        print(text)
-        try:
-            answer = ask("[y/N] ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
-            return ["nothing changed"]
-    return consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts, follow_pulls=follow_pulls,
-                             prepared=prepared)
+                         f"words (`vigil trust --print` gives the words; script jobs and attended modes only); "
+                         f"{config.NOT_A_TERMINAL}.\n" + "\n".join(printed(build(verbose))))
+    elif not _asked(lambda v: build(v or verbose), ask):
+        s = consent.Screen()  # under the question it answers: the result alone, no second title
+        s.result("same", "nothing changed")
+        s.line()
+        return s
+    result = consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts, follow_pulls=follow_pulls,
+                               prepared=prepared)
+    s = consent.Screen()
+    if yes:  # no question was shown: the result is a screen of its own
+        s.title("vigil", f"trust {where}")
+    after(s, folder, jobs, st, result, scripts, follow_pulls, verbose)
+    s.line()
+    return s
+
+
+def after(s, folder: Path, jobs: list[dict], st: dict, result: dict, scripts: bool, follow_pulls: bool,
+          verbose: bool = False) -> None:
+    """After the yes: the folder, then one line per job: loaded, waiting with its reason, or skipped with its reason."""
+    where = config.short(folder)
+    again = " already" if result["consent"] and "already" in result["consent"][0] else ""
+    s.result("ok", where, ("trusted for scripts" if scripts else "trusted") + again
+             + (", following pulls" if follow_pulls else ""))
+    if verbose:
+        for line in result["consent"]:
+            s.detail(line)
+    if result["early"]:  # conflicts: the folder is consented, nothing of it applied
+        s.result("bad", "not applied", plain_text(result["early"][0].removeprefix("not applied").lstrip(" ,:"), 600))
+        s.next_step(f"vigil apply in {where}")
+        return
+    done = result["done"]
+    width = max(len(j["name"]) for j in jobs)
+    for j in jobs:
+        state_, words = st[j["name"]]
+        name = j["name"].ljust(width)
+        if state_ == "load":
+            s.result("new", name, f"loaded, runs {j['when']}")
+            for line in done:
+                if line.startswith("restarted") and f"/{j['name']}  " in line:
+                    s.detail(line.split("  ", 1)[-1].strip())
+        elif state_ == "same":
+            s.result("same", name, "unchanged, installed as the file says")
+        elif state_ == "wait":
+            s.result("same", name, f"waiting: {words}")
+        elif state_ == "skip":
+            s.result("same", name, f"skipped: {words}")
+        elif state_ == "done":
+            s.result("same", name, f"done: {words}")
+        else:
+            s.result("bad", name, f"refused: {words}")
+    for line in done:
+        action, _, rest = line.partition(" ")
+        job, _, detail = rest.strip().partition("  ")
+        if action in ("remove", "not"):
+            s.result("removed" if action == "remove" else "bad", job.split("/", 1)[-1],
+                     "removed: no longer in the job file" if action == "remove" else detail.strip())
+    if verbose:
+        for line in done:
+            s.detail(line.strip())
 
 
 def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: bytes | None = None) -> dict:
     """The one read of a folder before a consent question: the commit it is at (`judged`, what the yes records), then the
     job file loaded and planned as it would be under the consent. The question and the yes execute this plan, so a file
     or a pull that changes while the question waits is not loaded and not recorded as seen. `file_bytes`: the job file
-    as the question's own read saw it; a file that differs from it now was edited between the two reads."""
+    as the question's own read saw it; a file that differs from it now was edited between the two reads. Under
+    `--scripts` an agent job, or a script job that wakes a session, is taken out of the plan and waits (`waits`): the
+    narrower consent loads no session, on a terminal either."""
     import contextlib
 
-    from vigil import apply as applymod, sync
+    from vigil import sync
 
-    prepared: dict = {"judged": sync.heads_now([folder]), "project": None, "plan": None, "early": None, "error": None}
+    prepared: dict = {"judged": sync.heads_now([folder]), "project": None, "plan": None, "early": None, "error": None,
+                      "waits": {}}
     try:
         with config.provisional(folder) if not scripts else contextlib.nullcontext():
             prepared["project"], prepared["plan"], prepared["early"] = plan_now(folder, by_hand)
     except (SystemExit, RuntimeError, OSError) as e:
         prepared["error"] = e
+    plan = prepared["plan"]
+    if scripts and plan is not None:
+        keep = []
+        for c in plan.changes:
+            spec = c.spec or {}
+            if c.action in ("add", "update", "settings") and (spec.get("kind") == "agent" or spec.get("wakes")):
+                prepared["waits"][c.job] = ("agent jobs need your look" if spec.get("kind") == "agent"
+                                            else "a job that wakes a session needs your look")
+            else:
+                keep.append(c)
+        plan.changes = keep
     if file_bytes is not None and (folder / JOB_FILE).read_bytes() != file_bytes:
         raise SetupError(f"{JOB_FILE} in {config.short(folder)} changed while it was read for the question: nothing "
                          f"changed, run `vigil trust {config.short(folder)}` again")
@@ -266,12 +417,13 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
 
 
 def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None, scripts: bool = False,
-                      follow_pulls: bool = False, prepared: dict | None = None) -> list[str]:
+                      follow_pulls: bool = False, prepared: dict | None = None) -> dict:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
     load minutes later what nobody saw applied. A conflict is not a
     failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there.
-    `prepared` (`prepare`): the plan made before the question, executed as it is; without one it is made here."""
+    `prepared` (`prepare`): the plan made before the question, executed as it is; without one it is made here.
+    Returns {consent: the config lines written, early: the conflict lines or None, done: what execute did}."""
     import contextlib
 
     from vigil import sync
@@ -292,13 +444,13 @@ def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = No
         except (SystemExit, RuntimeError, OSError) as e:
             raise SetupError(f"not applied and not consented: {e}; nothing changed, run `vigil trust {config.short(folder)}"
                              f"{' --scripts' if scripts else ''}` again when it is fixed") from None
-    if applied and applied[0].startswith("not applied: "):
-        raise SetupError(f"{applied[0]}; the folder is not consented, nothing changed")
+    if applied["early"] and applied["early"][0].startswith("not applied: "):
+        raise SetupError(f"{applied['early'][0]}; the folder is not consented, nothing changed")
     sync.record_trust(folder, seen)
     lines = [config.add_follow_scripts(folder) if scripts else config.add_trusted(folder)]
     if follow_pulls:
         lines.append(config.add_follow_pulls(folder))
-    return lines + applied
+    return dict(applied, consent=lines)
 
 
 def held_jobs(folder: Path, full: bool = True) -> list[str]:
@@ -319,8 +471,8 @@ def held_jobs(folder: Path, full: bool = True) -> list[str]:
 
 
 def plan_now(folder: Path, by_hand: bool = True) -> tuple:
-    """(project, plan, early): the folder's job file loaded and planned, nothing written. `early` is the one line to
-    return instead when the file does not load or the plan has conflicts, else None."""
+    """(project, plan, early): the folder's job file loaded and planned, nothing written. `early` is the lines to
+    report instead when the file does not load or the plan has conflicts, else None."""
     from vigil import apply as applymod
 
     try:
@@ -336,23 +488,70 @@ def plan_now(folder: Path, by_hand: bool = True) -> tuple:
 
 
 def apply_plan(folder: Path, project, plan, early: list[str] | None, applied_by: str, by_hand: bool = True,
-               judged: dict | None = None) -> list[str]:
+               judged: dict | None = None) -> dict:
     """Execute a plan made by `plan_now`, as the tick would (no question); conflicts are reported, not forced.
     `by_hand` False (a --yes) holds what only the person's terminal yes loads. `judged`: the commit the question
-    showed, recorded in place of HEAD."""
+    showed, recorded in place of HEAD. Returns {early, done}: the conflict lines instead of an apply, or execute's
+    lines."""
     from vigil import apply as applymod
 
     if early:
-        return early
+        return {"early": early, "done": []}
     done = applymod.execute(plan, ended_by="trust" if applied_by == "trust" else "apply", person=by_hand, judged=judged)
     for c in plan.changes:
         if c.action in ("add", "update", "settings"):
             spec = state.read_spec(c.project, c.job)
             if spec and not spec.get("builtin"):  # vigil's own jobs come with every plan, from no folder
                 state.write_spec(dict(spec, applied_by=applied_by))
-    if not done:
-        return [f"{project.name}: nothing to apply, every job is installed as the file says"]
-    return [f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''} applied"] + [f"  {line.strip()}" for line in done]
+    return {"early": None, "done": done}
+
+
+def _project_name(folder: Path, jobs: list[dict]) -> str | None:
+    try:
+        return _check(folder, jobs)
+    except SetupError:
+        return None
+
+
+def setup_screen(folders: list[Path], previews: dict, st: dict, prepared: dict, names: dict, verbose: bool = False,
+                 asking: bool = True) -> consent.Screen:
+    """`vigil setup`'s one question for the repositories under the code folder: a line per folder, the marked lines of
+    all of them (each led by its folder), what the consent means from now on, and the question."""
+    s = consent.Screen()
+    s.title("vigil", "setup")
+    rows = []
+    for d in folders:
+        jobs = previews[d]
+        n = sum(1 for j in jobs if st[d][j["name"]][0] == "load")
+        rows.append([config.short(d), f"{len(jobs)} job{'s' if len(jobs) != 1 else ''}",
+                     f"loads {', '.join(j['name'] for j in jobs if st[d][j['name']][0] == 'load')}" if n
+                     else "loads nothing now"])
+    s.table("new", rows)
+    ranked = []
+    for d in folders:
+        for m in _marked(previews[d], st[d], "vigil setup -v"):
+            ranked.append(dict(m, text=f"{config.short(d)}: {m['text']}"))
+    ranked.sort(key=lambda m: m["rank"])
+    if verbose:
+        for d in folders:
+            s.line()
+            s.heading(config.short(d))
+            p = prepared[d] if not isinstance(prepared[d], SetupError) else None
+            _verbose_jobs(s, previews[d], st[d], p, names[d])
+    caution(s, ranked, "vigil setup -v", verbose)
+    s.note(*consent.standing(ranked, where="one of these folders"))
+    if verbose:
+        s.line()
+        for line in wrap(consent.FOLDER_CONSENT, 90):
+            s.note(line)
+        s.line()
+        s.note(f"Your yes is written to {config.path()} (trusted_roots).")
+    if asking:
+        s.line()
+        n = sum(1 for d in folders for j in previews[d] if st[d][j["name"]][0] == "load")
+        s.ask(f"Trust these {len(folders)} folder{'s' if len(folders) != 1 else ''} and load {n} job{'s' if n != 1 else ''}"
+              f"{consent.question_tail(ranked)}?")
+    return s
 
 
 def repositories_with_jobs(code: Path) -> list[Path]:
@@ -374,7 +573,7 @@ def _has_job_here(file: Path) -> bool:
 
 
 def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, ask=input, plugin: bool = True,
-          trust_dirs: list[Path] | None = None) -> list[str]:
+          trust_dirs: list[Path] | None = None, verbose: bool = False) -> list[str]:
     """Once per machine; every step says what it did; a second run finds everything done. On a terminal the
     repositories under the code folder that hold a job file are the candidates, named in one question (plus any
     `--trust` folder). With `--yes` (an installer, nobody reads the output first) only the `--trust` folders are
@@ -442,33 +641,30 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             except SetupError as e:
                 prepared[d] = e
         if candidates:
-            lines = [f"trust these {len(candidates)} folder{'s' if len(candidates) != 1 else ''}? Agent jobs there may act "
-                     f"as you without a prompt where the job says so, and {commit_words('one of them')}:"]
-            for d in candidates:
-                js = previews[d]
-                marks = sorted({r for j in js for r in j["hold"]})
-                lines.append(f"  {config.short(d)}: {len(js)} job{'s' if len(js) != 1 else ''}"
-                             + (f"; {', '.join(marks)}" if marks else ""))
+            names = {d: _project_name(d, previews[d]) for d in candidates}
+            st = {d: states(names[d], previews[d], None if isinstance(prepared[d], SetupError) else prepared[d])
+                  for d in candidates}
+
+            def build(v: bool, asking: bool = True) -> consent.Screen:
+                return setup_screen(candidates, previews, st, prepared, names, verbose=v, asking=asking)
+
             if yes:
-                out += lines
+                out += [line for line in build(verbose, asking=False) if line]
                 agreed = True
             else:
-                print("\n".join(lines))
-                try:
-                    agreed = ask("[y/N] ").strip().lower() in ("y", "yes")
-                except EOFError:
-                    agreed = False
+                agreed = _asked(lambda v: build(v or verbose), ask)
             if agreed:
                 for d in candidates:
                     try:
                         if isinstance(prepared[d], SetupError):
                             raise prepared[d]
-                        lines = consent_and_apply(d, by_hand=not yes, seen=seen[d], prepared=prepared[d])
+                        result = consent_and_apply(d, by_hand=not yes, seen=seen[d], prepared=prepared[d])
                     except SetupError as e:
-                        out.append(f"{config.short(d)}: {e}")
+                        out.append(f"✗ {config.short(d)}: {e}")
                         continue
-                    out.append(lines[0])
-                    out += ["  " + line for line in lines[1:]]
+                    shown = consent.Screen()
+                    after(shown, d, previews[d], st[d], result, False, False, verbose)
+                    out += [line.removeprefix("  ") for line in shown]
             else:
                 out.append("nothing trusted; `vigil trust <folder>` does one folder later")
         for d, h in held.items():

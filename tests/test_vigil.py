@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import io
 import hashlib
 import json
 import os
@@ -745,10 +747,15 @@ class ApplyTests(unittest.TestCase):
         (ann / "vigil" / "jobs.toml").write_text((ann / "vigil" / "jobs.toml").read_text().replace("1h", "3h"))
         code, out, err, asked = self._apply_all(tty=True)
         self.assertEqual(code, 0, err)
-        self.assertEqual(asked, ["\napply all 2 folders (2 jobs would run new code)? [y/N] "])  # one question
-        self.assertIn(f"{_config.short(str(bob.resolve()))}: unchanged", out)
-        self.assertIn(f"{_config.short(str(ann.resolve()))}:\n  update", out)
-        self.assertIn(f"{_config.short(str(self.proj.resolve()))}:\n  update", out)
+        self.assertEqual(len(asked), 1)  # one question, printed on the screen above the prompt
+        self.assertEqual(out.count("[y/N]"), 1)
+        self.assertIn("  Load these 2 jobs in 2 folders? [y/N]", out.splitlines())
+        self.assertIn("  ann/tick and demo/tick run code that changed since your last yes", out.splitlines())
+        self.assertIn(f"  · {_config.short(str(bob.resolve()))}: unchanged, 1 job", out.splitlines())
+        for folder in (ann, self.proj):
+            self.assertIn(f"  {_config.short(str(folder.resolve()))} ─", out)
+            self.assertIn(f"  ✓ {_config.short(str(folder.resolve()))}  1 change loaded", out.splitlines())
+        self.assertIn("  ~ tick  script  every 3 h  changed · test", out.splitlines())  # -v has what changed
         self.assertEqual(state.read_spec("demo", "tick")["schedule"]["every_s"], 7200)
         self.assertEqual(state.read_spec("ann", "tick")["schedule"]["every_s"], 10800)
         # a no on the one question applies nothing
@@ -1187,7 +1194,7 @@ class ApplyTests(unittest.TestCase):
                 backend.write_launcher({"project": "demo", "job": "tick", "why": "w"})
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-                self.assertEqual(main(["apply", "-f", f, "--yes", "--from-checkout"]), 0)
+                self.assertEqual(main(["apply", "-f", f, "--yes", "--from-checkout", "-v"]), 0)
             self.assertIn(f"launchers: each imports vigil from {backend.package_root()}, in the git working tree", out.getvalue())
         self.assertIsNotNone(state.read_spec("demo", "tick"))
         out = io.StringIO()
@@ -1715,7 +1722,7 @@ class ApplyTests(unittest.TestCase):
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="n"), \
                 contextlib.redirect_stdout(out):
             self.assertEqual(main(["apply", "-f", f]), 1)
-        self.assertIn("add       demo/tick  every 1h, owner role:dev, RUNS AT LOAD, runs /bin/sh tick.sh", out.getvalue())
+        self.assertIn("  + tick  script  every 1 h, and at load  test", out.getvalue().splitlines())
         self.assertNotIn("bootstrap", calls.read_text())  # plan listed launchd's jobs, loaded none
         self.assertIsNone(state.read_spec("demo", "tick"))
         # not a terminal (a session's apply): no question; without --yes nothing new loads, with it the plan line
@@ -1733,7 +1740,7 @@ class ApplyTests(unittest.TestCase):
                 mock.patch("builtins.input", side_effect=AssertionError("asked")), contextlib.redirect_stdout(out):
             self.assertEqual(main(["apply", "-f", f, "--yes"]), 0)
         text = out.getvalue()
-        self.assertLess(text.index("add       demo/tick"), text.index("applied: 1 change loaded"))
+        self.assertLess(text.index("+ tick  script  every 1 h, and at load"), text.index("1 change loaded"), text)
         self.assertIn("bootstrap", calls.read_text())
         self.assertIsNotNone(state.read_spec("demo", "tick"))
         # a terminal with --yes: no question either; an unchanged plan asks nothing
@@ -1757,7 +1764,8 @@ class ApplyTests(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             self.assertEqual(main(["apply", "-f", f]), 0)
         self.assertEqual(ask.call_count, 1)
-        self.assertIn("1 job that would run new code", ask.call_args[0][0])
+        self.assertIn("  tick runs code that changed since your last yes", out.getvalue().splitlines())
+        self.assertIn("Load 1 job in ", out.getvalue())
         self.assertEqual(state.read_spec("demo", "tick")["run"], ["/bin/echo", "tock"])
         # only the command changes (the plist names the launcher, so it stays the same): still a question
         self.jobs("""
@@ -2282,10 +2290,11 @@ class ApplyTests(unittest.TestCase):
         f = str(self.proj / "vigil" / "jobs.toml")
         at = (state.now() + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="n") as ask, \
-                contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(main(["once", at, "--run", "/bin/echo hi", "--owner", "me", "-f", f]), 1)
         self.assertEqual(ask.call_count, 1)  # the pulled-in job still asks; the typed one would not
-        self.assertIn("1 job that would run new code", ask.call_args[0][0])
+        self.assertIn("  + pulled ", out.getvalue())
+        self.assertIn("Load 2 jobs in ", out.getvalue())
         self.assertIsNone(state.read_spec("demo", "pulled"))
         text = (self.proj / "vigil" / "jobs.toml").read_text()
         self.assertIn('run = "/bin/echo hi"', text)
@@ -4679,7 +4688,7 @@ class ScriptsConsentTests(unittest.TestCase):
         from vigil import config, sync
 
         lines = self.scripts_trust()
-        self.assertIn("follow_scripts", lines[0])
+        self.assertIn(f"  ✓ {self.proj}  trusted for scripts", lines)
         self.assertIn(f'follow_scripts = ["{self.proj}"]', self.cfg.read_text())
         self.assertNotIn("trusted_roots", self.cfg.read_text())
         self.assertEqual(oct(self.cfg.stat().st_mode & 0o777), "0o600")
@@ -4809,26 +4818,30 @@ class ScriptsConsentTests(unittest.TestCase):
             setupmod.trust(self.proj, yes=True, tty=False, scripts=True)
         self.assertIn("bot: an agent job", str(e.exception))
         self.commit(self.JOB)
-        self.assertIn("follow_scripts", setupmod.trust(self.proj, yes=True, tty=False, scripts=True)[0])
+        self.assertIn(f"  ✓ {self.proj}  trusted for scripts", setupmod.trust(self.proj, yes=True, tty=False, scripts=True))
         self.assertNotIn("follow_pulls", self.cfg.read_text())
         # on a terminal, the person's yes takes --follow-pulls, also for a fully trusted folder
-        lines = setupmod.trust(self.proj, tty=True, scripts=True, follow_pulls=True, ask=lambda q: "y")
-        self.assertIn("follow_pulls", "\n".join(lines))
+        with contextlib.redirect_stdout(io.StringIO()):
+            lines = setupmod.trust(self.proj, tty=True, scripts=True, follow_pulls=True, ask=lambda q: "y")
+        self.assertIn("following pulls", "\n".join(lines))
         self.assertIn(f'follow_pulls = ["{self.proj}"]', self.cfg.read_text())
 
     def test_the_consent_question_says_what_it_allows(self):
         from vigil import setup as setupmod
 
         self.scripts_trust()
-        text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True))
-        self.assertIn("a commit here, by you or by a session, runs as you outside any session's sandbox, within five "
+        short = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True))
+        self.assertIn("a script can still start a session itself. Pulls and agent jobs wait.", short)
+        self.assertNotIn("someone else's commits runs too", short)
+        # the whole consent is on -v (and in --help and the README)
+        text = " ".join(l.strip() for l in setupmod.trust(self.proj, print_only=True, scripts=True, verbose=True))
+        self.assertIn("A commit here, by you or by a session, runs as you outside any session's sandbox, within five "
                       "minutes", text)
         self.assertIn("An agent job, or a job that declares the session it wakes, waits for your `vigil apply` on a terminal; "
                       "a script can still start one itself", text)
         self.assertIn("An unattended agent job needs the full `vigil trust`", text)
         self.assertNotIn("cannot start an agent", text)
         self.assertIn("by pull, merge or rebase waits", text)
-        self.assertNotIn("someone else's commits runs too", text)
         text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True, follow_pulls=True))
         self.assertIn("code that arrives here from someone else's commits runs too", text)
 
@@ -5085,7 +5098,7 @@ class ScriptsConsentTests(unittest.TestCase):
                 self.assertEqual(main(argv), 1, argv)
             self.assertEqual(ask.call_count, 1, argv)  # the plan is unchanged, and it still asks
             self.assertIn("lib.sh", out.getvalue())  # the line names the files
-            self.assertIn("pulled change", ask.call_args[0][0])
+            self.assertIn("pulled change", out.getvalue().split("[y/N]")[0].splitlines()[-1])  # in the question
             self.assertEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], head, argv)  # a no keeps the head
             self.assertEqual(sync.arrival(self.proj)[0], "pull")
         out = io.StringIO()
@@ -8458,15 +8471,13 @@ class SetupTests(unittest.TestCase):
 
         d = self.repo("alpha")
         out = setupmod.trust(d, yes=True, tty=False)
-        self.assertIn("added to trusted_roots", out[0])
+        self.assertEqual(out[3:5], [f"  ✓ {d}  trusted", "  + tick  loaded, runs every 1 min"])
         self.assertTrue(config.consented(d))
         self.assertIn("# mine", self.cfg.read_text())  # the person's lines stay
         self.assertEqual(state.read_spec("alpha", "tick")["applied_by"], "trust")
-        self.assertIn("alpha: 1 change applied", out[1])
         # again: known, nothing to apply
         out = setupmod.trust(d, yes=True, tty=False)
-        self.assertIn("already in trusted_roots", out[0])
-        self.assertIn("nothing to apply", out[1])
+        self.assertEqual(out[3:5], [f"  ✓ {d}  trusted already", "  · tick  unchanged, installed as the file says"])
 
     def test_trust_refuses_what_is_the_persons(self):
         from vigil import config, setup as setupmod
@@ -8480,15 +8491,18 @@ class SetupTests(unittest.TestCase):
             setupmod.trust(d, tty=False)  # off a terminal, no yes
         self.assertIn("asks the person", str(cm.exception))
         words = setupmod.trust(d, print_only=True)
-        self.assertIn("beta/bot: agent, at 02:00; may act as you without a prompt (nobody decides)", "\n".join(words))
+        self.assertIn("  !  bot acts as you without any prompt or check, on your default account", words)
         with self.assertRaises(setupmod.SetupError):
             setupmod.trust(self.code / "nothing", yes=True, tty=False)
         # on a terminal: the question, then a no changes nothing, a yes consents
-        self.assertEqual(setupmod.trust(d, tty=True, ask=lambda _: "n"), ["nothing changed"])
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            self.assertIn("  · nothing changed", setupmod.trust(d, tty=True, ask=lambda _: "n"))
+        self.assertIn("!  bot acts as you without any prompt or check, on your default account", shown.getvalue())
         self.assertFalse(config.consented(d))
-        out = setupmod.trust(d, tty=True, ask=lambda _: "y")
+        with contextlib.redirect_stdout(io.StringIO()):
+            out = setupmod.trust(d, tty=True, ask=lambda _: "y")
         self.assertTrue(config.consented(d))
-        self.assertIn("beta: 1 change applied", out[1])
+        self.assertIn("  + bot  loaded, runs daily 02:00", out)
 
     def test_the_question_says_what_any_commit_can_do(self):
         """The owner's verdict on the security critic's second run, 2026-11-17, finding 1: trust and setup say plainly
@@ -8496,20 +8510,25 @@ class SetupTests(unittest.TestCase):
         without a question; with the granted interpreter installed, that such a job can also read protected data."""
         from vigil import interp, setup as setupmod
 
+        # Since the suite's terminal look (2026-12-06): the short screen keeps the standing line and, with the granted
+        # interpreter, a caution line; the whole paragraph ("within five minutes") is on -v, in --help and the README.
         d = self.repo("iota")
-        commit = ("any commit to this folder, now and later and by anyone who can commit there, can add or change a job "
-                  "that runs code as you within five minutes, without a question")
-        protected = "such a job can also run with access to your protected data"
-        text = "\n".join(setupmod.trust(d, print_only=True))
-        self.assertIn(commit + ".", text)
+        standing = ["  From now on, a commit to this folder by anyone who can commit there",
+                    "  changes what runs as you, without asking."]
+        protected = "  !  any job here can reach your protected data (it can start vigil's granted interpreter)"
+        text = setupmod.trust(d, print_only=True)
+        self.assertEqual(text[text.index(standing[0]):][:2], standing)
         self.assertNotIn(protected, text)
+        whole = " ".join(l.strip() for l in setupmod.trust(d, print_only=True, verbose=True))
+        self.assertIn("any commit to it, now and later and by anyone who can commit there (a collaborator's commit you "
+                      "pull, a session working in the folder), can add or change a job that runs code as you within five "
+                      "minutes, without a question", whole)
         granted = interp.home() / "granted" / "bin" / "vigil-granted"
         granted.parent.mkdir(parents=True)
         granted.write_text("")
-        text = "\n".join(setupmod.trust(d, print_only=True))
-        self.assertIn(commit + ", and " + protected + " (any job can start vigil's granted interpreter itself).", text)
-        self.assertIn("can add or change a job that runs code as you within five minutes", setupmod.commit_words("one of them"))
-        self.assertTrue(setupmod.commit_words("one of them").startswith("any commit to one of them,"))
+        text = setupmod.trust(d, print_only=True)
+        self.assertIn(protected, text)
+        self.assertTrue(any(l.endswith("and load 1 job, with access to protected data? [y/N]") for l in text), text)
 
     def test_the_question_uses_the_name_load_accepts_and_cuts_only_why(self):
         """The owner's verdict on the security critic's third run, 2026-11-17, finding 1: the trust question takes the
@@ -8526,17 +8545,19 @@ class SetupTests(unittest.TestCase):
                 with self.assertRaisesRegex(JobFileError, "'project' must be one line without control characters"):
                     load(f)
                 with self.assertRaisesRegex(setupmod.SetupError, "without control characters"):
-                    setupmod.question(d, [])
+                    setupmod.trust(d, print_only=True)
         # the name the question shows is the one load gives (sanitized), and a why of the most load accepts stays
         # whole on a line that, with its reasons, is longer than that
         f.write_text(self.ATTENDED.format(name="Nu Two").replace('why = "w"', f'why = "{"y" * WHY_MAX}"'))
         self.assertEqual(load(f).name, "nu-two")
         (d / ".claude").mkdir()
         (d / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": ["Read"]}}))
-        line = next(l for l in setupmod.trust(d, print_only=True) if l.lstrip().startswith("nu-two/bot:"))
-        self.assertGreater(len(line), WHY_MAX + 60)
-        self.assertIn("allows Read without a prompt", line)
-        self.assertTrue(line.endswith(" — " + "y" * WHY_MAX), line[-40:])
+        # the suite's look (2026-12-06): a waiting job's row gives its reason, a loading job's row its whole why, and
+        # the rules stand in their own caution line, so cutting one never loses the other
+        shown = setupmod.trust(d, print_only=True)
+        line = next(l for l in shown if l.lstrip().startswith("+ bot "))
+        self.assertTrue(line.endswith("  " + "y" * WHY_MAX), line[-40:])
+        self.assertIn("  !  bot may edit files and read files as you without asking (read; .claude/settings.json)", shown)
         self.assertFalse(hasattr(setupmod, "project_name"))
 
     def test_a_cwd_with_a_newline_is_refused_and_never_reaches_a_unit_file(self):
@@ -8571,8 +8592,9 @@ class SetupTests(unittest.TestCase):
                 text = "\n".join(setupmod.trust(d, print_only=True))
                 self.assertNotIn("\n" + forged, text)
                 self.assertNotIn("\u2028", text)
-                line = next(l for l in text.splitlines() if l.lstrip().startswith("nu/tick:"))
-                self.assertLessEqual(len(line), 160)
+                line = next(l for l in text.splitlines() if l.lstrip().startswith("✗ tick "))  # refused, with load's sentence
+                self.assertIn(f"{field} must be one line without control characters", line)
+                self.assertLessEqual(len(line.split("  refused: ")[0]), 160)  # the file's own words are cut short
         f.write_text(self.JOB.format(name="nu").replace('kind = "script"', 'kind = "script\\n  (all jobs here are read-only)"'))
         with self.assertRaisesRegex(JobFileError, "kind"):
             load(f)
@@ -8932,8 +8954,8 @@ class SetupTests(unittest.TestCase):
 
         d = self.repo("delta", self.PROTECTED)
         words = "\n".join(setupmod.trust(d, print_only=True))
-        self.assertIn("delta/tick: script, every 1m; reads your protected data (Full Disk Access)", words)
-        self.assertIn("the jobs marked so may read your protected data, and your yes here loads them now.", words)
+        self.assertIn("  !  tick reads your protected data (Full Disk Access)", words.splitlines())
+        self.assertIn("and load 1 job, with access to protected data? [y/N]", words)
         with self.assertRaises(setupmod.SetupError) as cm:
             setupmod.trust(d, yes=True, tty=False)
         self.assertIn("tick reads protected data (Full Disk Access): that yes is theirs", str(cm.exception))
@@ -9044,8 +9066,8 @@ class SetupTests(unittest.TestCase):
                       "the tick does not load that", f["detail"])
         self.assertEqual(state.read_spec("zeta", "bot")["agent"]["folder_settings"], {"tree": None})  # as applied
         words = "\n".join(setupmod.trust(d, print_only=True))
-        self.assertIn("zeta/bot: agent, at 02:00; asks before it acts (acceptEdits); .claude/settings.json has hooks, commands Claude Code runs without a prompt", words)
-        self.assertIn("may run commands from the folder's Claude files without a prompt, and your yes here loads them now.", words)
+        self.assertIn("  !  bot: .claude/settings.json has hooks, commands Claude Code runs without a prompt", words.splitlines())
+        self.assertIn("and load 1 job, bot with its rules? [y/N]", words)
         # an installer's yes does not cover it
         self.cfg.write_text("# mine\n")
         with self.assertRaises(setupmod.SetupError) as cm:
@@ -9130,7 +9152,8 @@ class SetupTests(unittest.TestCase):
 
         d = self.repo("theta")
         setupmod.trust(d, yes=True, tty=False)  # a script job: an installer's yes
-        self.assertIn("Only a job that would act as you without a prompt", "\n".join(setupmod.trust(d, print_only=True)))
+        self.assertIn("an agent job (or the session a script wakes) turning to a mode without prompts",
+                      " ".join(l.strip() for l in setupmod.trust(d, print_only=True, verbose=True)))  # -v: the consent
         (d / "vigil" / "jobs.toml").write_text(self.JOB.format(name="theta") + self.UNATTENDED.format(name="theta").split("\n", 1)[1])
         self.commit(d, "a helper")
         f = sync.run_once()["folders"][0]
@@ -9384,8 +9407,8 @@ class SetupTests(unittest.TestCase):
         self.commit(d, "allow edits under home")
         words = f".claude/settings.json allows Edit(~/**) {why}"
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [words])
-        self.assertIn("mu/bot: agent, at 02:00; asks before it acts (acceptEdits); " + words,
-                      "\n".join(setupmod.trust(d, print_only=True)))
+        self.assertIn("  !  bot may edit files and use Edit(~/**) as you without asking (edit; .claude/settings.json)",
+                      setupmod.trust(d, print_only=True))
         with self.assertRaises(setupmod.SetupError) as cm:
             setupmod.trust(d, yes=True, tty=False)
         self.assertIn("bot its folder's Claude files carry commands (" + words, str(cm.exception))
@@ -9425,8 +9448,7 @@ class SetupTests(unittest.TestCase):
         f = sync.run_once()["folders"][0]
         self.assertEqual(f["state"], "held")  # waits for the person's yes
         self.assertIn("would act as you without a prompt", f["detail"])
-        self.assertIn("may act as you without a prompt (what its rules allow runs, nothing is asked)",
-                      "\n".join(setupmod.trust(d, print_only=True)))
+        self.assertIn("  !  bot acts as you without any prompt, on your default account", setupmod.trust(d, print_only=True))
 
     def test_the_tick_re_records_a_0_7_10_record_without_a_false_hold(self):
         """The leanness critic, 2026-11-16, finding 1: an install recorded by 0.7.9/0.7.10 (per-format shas) is read as
@@ -9485,7 +9507,9 @@ class SetupTests(unittest.TestCase):
         # trust, --print and --yes: the question shows the value as written, the apply refuses it with the sentence
         (bad / "vigil" / "jobs.toml").write_text(
             self.ATTENDED.format(name="bad").replace('permission = "acceptEdits"', 'permission = ["acceptEdits"]'))
-        self.assertIn("asks before it acts (['acceptEdits'])", "\n".join(setupmod.trust(bad, print_only=True)))
+        shown = "\n".join(setupmod.trust(bad, print_only=True))
+        self.assertIn("✗ bot  agent  daily 02:00  refused: the file does not apply: ", shown)
+        self.assertIn("job bot: permission must be a string", shown)
         self.assertEqual(main(["trust", str(bad), "--yes"]), 1)
         self.assertEqual(main(["apply", "--file", str(bad / "vigil" / "jobs.toml")]), 2)  # as for any file error
         # the tick: the bad folder first, the good one is still applied
@@ -10656,3 +10680,292 @@ class SystemdTests(unittest.TestCase):
             self.assertEqual(main(["python", "install"]), 0)
         self.assertIn("not needed on Linux", out.getvalue())
         self.assertIn("not needed on Linux", applymod.spec_summary({**self.spec('every = "1h"'), "protected": True}))
+
+
+class ConsentScreenTests(unittest.TestCase):
+    """The consent screens of `vigil trust` in the suite's terminal look (design/terminal of the suite, vigil's
+    docs/design/trust-screen.md): the plain text of each case is pinned, as the person sees it on a terminal."""
+
+    TICK = textwrap.dedent("""\
+        [job.tick]
+        kind = "script"
+        run = ["/bin/sh", "tick.sh"]
+        every = "1h"
+        host = "any"
+        owner = "role:dev"
+        why = "ticks the shop sync"
+    """)
+    ROUND = textwrap.dedent("""\
+        [job.round]
+        kind = "agent"
+        brief = "brief.md"
+        permission = "{mode}"
+        at = "02:00"
+        host = "any"
+        owner = "role:dev"
+        why = "{why}"
+    """)
+    FEED = textwrap.dedent("""\
+        [job.feed]
+        kind = "script"
+        run = ["/bin/sh", "tick.sh"]
+        every = "15m"
+        host = "any"
+        owner = "role:dev"
+        why = "feeds the demo board"
+    """)
+    READS = ([f"Read(./src/part{i}/**)" for i in range(14)] + [f"Grep(./docs/{i}/**)" for i in range(6)]
+             + ["Glob", "WebSearch"] + [f"WebFetch(domain:{d}.example)" for d in ("a", "b", "c", "d", "e")])
+
+    repo = SetupTests.repo
+    tearDown = SetupTests.tearDown
+
+    def setUp(self):
+        SetupTests.setUp(self)
+        home = self.tmp / "home"
+        (home / ".claude").mkdir(parents=True)
+        (home / ".claude.json").write_text("{}")
+        self.code = home / "code"
+        self.code.mkdir()
+        for k, v in {"HOME": str(home), "CLAUDE_PROFILE_HOME": str(home)}.items():
+            self._old.setdefault(k, os.environ.get(k))
+            os.environ[k] = v
+        from vigil import interp
+
+        self.granted = mock.patch.object(interp, "binary", lambda kind: None)
+        self.granted.start()
+        self.addCleanup(self.granted.stop)
+
+    def folder(self, name: str, jobs: str, rules: list[str] | None = None) -> Path:
+        text = 'project = "{name}"\n' + jobs.replace("{", "{{").replace("}", "}}").replace("{{name}}", "{name}")
+        d = self.code / name
+        if rules is not None:
+            (d / ".claude").mkdir(parents=True)
+            (d / ".claude" / "settings.json").write_text(json.dumps({"permissions": {"allow": rules}}))
+        return self.repo(name, text)
+
+    def screen(self, folder: Path, answers=("n",), **kw) -> str:
+        from vigil import setup as setupmod
+
+        given = iter(answers)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            shown = setupmod.trust(folder, tty=True, ask=lambda prompt: next(given), **kw)
+        return out.getvalue() + ("" if answers[-1] == "n" else shown.plain())
+
+    @staticmethod
+    def pinned(text: str) -> str:
+        return textwrap.indent(textwrap.dedent(text), "  ")
+
+    def round(self, mode="acceptEdits", why="reads the shop inbox", extra=""):
+        return self.ROUND.format(mode=mode, why=why) + extra
+
+    def test_a_one_script_job(self):
+        d = self.folder("shop", self.TICK)
+        self.assertEqual(self.screen(d), self.pinned("""
+              vigil  trust ~/code/shop
+
+              + tick  script  every 1 h  ticks the shop sync
+
+              From now on, a commit to this folder by anyone who can commit there
+              changes what runs as you, without asking.
+
+              Trust ~/code/shop and load 1 job? [y/N]
+              y yes · n no · v every detail
+
+        """))
+
+    def test_b_a_script_and_an_agent_with_rules(self):
+        d = self.folder("shop", self.TICK + self.round(), rules=["Bash(git:*)", "Edit"])
+        self.assertEqual(self.screen(d), self.pinned("""
+              vigil  trust ~/code/shop
+
+              + tick   script  every 1 h    ticks the shop sync
+              + round  agent   daily 02:00  reads the shop inbox
+
+              !  round may run any command and edit files as you without asking (git, edit; .claude/settings.json)
+
+              From now on, a commit to this folder by anyone who can commit there
+              changes what runs as you, including these rules, without asking.
+
+              Trust ~/code/shop and load 2 jobs, round with its rules? [y/N]
+              y yes · n no · v every detail
+
+        """))
+
+    def test_c_scripts_only(self):
+        """`--scripts` on a terminal loads the script job; the agent job waits for a look, as the screen says."""
+        from vigil import state
+
+        d = self.folder("shop", self.TICK + self.round(), rules=["Bash(git:*)", "Edit"])
+        self.assertEqual(self.screen(d, scripts=True), self.pinned("""
+              vigil  trust ~/code/shop --scripts
+
+              + tick   script  every 1 h    ticks the shop sync
+              · round  agent   daily 02:00  waits for vigil apply here: agent jobs need your look
+
+              From now on, commits made here change script jobs as you, without asking;
+              a script can still start a session itself. Pulls and agent jobs wait.
+
+              Trust scripts in ~/code/shop and load 1 job? [y/N]
+              y yes · n no · v every detail
+
+        """))
+        after = self.screen(d, answers=("y",), scripts=True)
+        self.assertIn("· round  waiting: agent jobs need your look", after)
+        self.assertIsNotNone(state.read_spec("shop", "tick"))
+        self.assertIsNone(state.read_spec("shop", "round"))  # the yes to scripts loads no session
+
+    def test_d_an_agent_without_prompts_and_28_rules_mostly_reads(self):
+        d = self.folder("demo", self.FEED + self.round("dontAsk", "reviews the night's changes"),
+                        rules=self.READS + ["Bash(mkdir:*)"])
+        self.assertEqual(self.screen(d), self.pinned("""
+              vigil  trust ~/code/demo
+
+              + feed   script  every 15 min  feeds the demo board
+              + round  agent   daily 02:00   reviews the night's changes
+
+              !  round acts as you without any prompt, on your default account
+              !  round's rules also let it run mkdir and read files and the web (28 rules: `vigil trust ~/code/demo -v`)
+
+              From now on, a commit to this folder by anyone who can commit there
+              changes what runs as you, including what round may do, without asking.
+
+              Trust ~/code/demo and load 2 jobs, round acting without prompts? [y/N]
+              y yes · n no · v every detail
+
+        """))
+
+    def test_e_the_granted_interpreter_installed(self):
+        from vigil import interp
+
+        d = self.folder("shop", self.TICK)
+        with mock.patch.object(interp, "binary", lambda kind: "/x/granted" if kind == "granted" else None):
+            text = self.screen(d)
+        self.assertEqual(text, self.pinned("""
+              vigil  trust ~/code/shop
+
+              + tick  script  every 1 h  ticks the shop sync
+
+              !  any job here can reach your protected data (it can start vigil's granted interpreter)
+
+              From now on, a commit to this folder by anyone who can commit there
+              changes what runs as you, without asking.
+
+              Trust ~/code/shop and load 1 job, with access to protected data? [y/N]
+              y yes · n no · v every detail
+
+        """))
+
+    def test_after_the_yes_a_job_skipped_for_a_missing_profile_is_named(self):
+        d = self.folder("shop", self.TICK + self.round(extra='profile = "bob"\n'))
+        text = self.screen(d, answers=("y",))
+        self.assertTrue(text.endswith(self.pinned("""
+              y yes · n no · v every detail
+
+              ✓ ~/code/shop  trusted
+              + tick   loaded, runs every 1 h
+              · round  skipped: no Claude profile "bob" on this Mac
+
+        """)), text)  # under the question: the result block alone, no second title
+        self.assertEqual(text.count("vigil  trust ~/code/shop"), 1, text)
+        self.assertIn('· round  agent   daily 02:00  skipped: no Claude profile "bob" on this Mac', text)  # asked so too
+
+    def apply(self, folder: Path, *flags: str, answer: str = "y") -> str:
+        from vigil import backend, config
+        from vigil.cli import main
+
+        out = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                mock.patch.object(backend, "FROM_CHECKOUT", True), mock.patch("builtins.input", return_value=answer), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), contextlib.chdir(folder):
+            main(["apply", *flags])
+        return out.getvalue()
+
+    def test_apply_shows_trusts_job_lines_and_asks_in_its_words(self):
+        """`vigil apply`: a row per job as trust shows it (name, kind, schedule, why), the marked lines, the question in
+        trust's words; after the yes the result block alone."""
+        d = self.folder("shop", self.TICK + self.round(), rules=["Bash(git:*)", "Edit"])
+        self.assertEqual(self.apply(d), self.pinned("""
+              vigil  apply ~/code/shop
+
+              + tick   script  every 1 h    ticks the shop sync
+              + round  agent   daily 02:00  reads the shop inbox
+
+              !  round may run any command and edit files as you without asking (git, edit; .claude/settings.json)
+
+              Load 2 jobs in ~/code/shop, round with its rules? [y/N]
+              y yes · n no · v every detail
+
+              ✓ ~/code/shop  2 changes loaded
+              + tick   loaded, runs every 1 h
+              + round  loaded, runs daily 02:00
+
+        """))
+
+    def test_apply_names_changed_code_and_v_keeps_the_launchers_the_change_and_the_plist_diff(self):
+        d = self.folder("shop", self.TICK)
+        self.apply(d)
+        f = d / "vigil" / "jobs.toml"
+        f.write_text(f.read_text().replace('every = "1h"', 'every = "3h"'))
+        text = self.apply(d, answer="n")
+        self.assertIn(self.pinned("""
+              ~ tick  script  every 3 h  changed · ticks the shop sync
+
+              tick runs code that changed since your last yes
+
+              Load 1 job in ~/code/shop? [y/N]
+        """), text)
+        for hidden in ("launchers:", "launchd agent changes", "<integer>"):
+            self.assertNotIn(hidden, text)
+        text = self.apply(d, "-v")
+        for want in ("  launchers: each imports vigil from ", "  tick ─", "      launchd agent changes; changed schedule: every 1h -> every 3h",
+                     "      every 3h, owner role:dev, runs /bin/sh tick.sh", "      - <integer>3600</integer>",
+                     "      + <integer>10800</integer>", "  ✓ ~/code/shop  1 change loaded"):
+            self.assertIn(want, text)
+
+    def test_v_shows_every_rule_the_consent_the_hashes_and_the_config_path(self):
+        from vigil import config
+
+        d = self.folder("demo", self.FEED + self.round("dontAsk", "reviews the night's changes"),
+                        rules=self.READS + ["Bash(mkdir:*)"])
+        text = self.screen(d, answers=("v", "n"))
+        short, full = text.split("y yes · n no · v every detail", 1)[0], text.split("y yes · n no · v every detail")[1]
+        self.assertNotIn("Bash(mkdir:*)", short)
+        for want in (".claude/settings.json: 28 allow rules", "Bash(mkdir:*): run mkdir", "WebSearch: read the web",
+                     "permission dontAsk", "Consent goes by folder.", f"Your yes is written to {config.path()}",
+                     "It records commit ", "vigil/jobs.toml sha ", "Trust ~/code/demo and load 2 jobs, round acting"):
+            self.assertIn(want, full)
+        self.assertEqual(self.screen(d, verbose=True).count("Bash(mkdir:*): run mkdir"), 1)  # -v: the same screen
+
+    def test_print_gives_the_same_screen_plain_without_the_key_hint(self):
+        from vigil import setup as setupmod
+
+        d = self.folder("shop", self.TICK)
+        printed = setupmod.trust(d, print_only=True)
+        self.assertIn("  Trust ~/code/shop and load 1 job? [y/N]", printed)
+        self.assertNotIn("y yes · n no · v every detail", "\n".join(printed))
+        self.assertNotIn("\x1b[", "\n".join(printed))
+
+    def test_colour_on_and_off(self):
+        """The plain text is the product: with colour on the same lines carry escape codes, and nothing else."""
+        import re as _re
+
+        from vigil import setup as setupmod
+
+        d = self.folder("shop", self.TICK + self.round(), rules=["Bash(git:*)", "Edit"])
+        printed = setupmod.trust(d, print_only=True)
+        screen = setupmod.consent_screen(d, setupmod.preview(d / "vigil" / "jobs.toml"),
+                                         {"tick": ("load", ""), "round": ("load", "")})
+        coloured, plain = io.StringIO(), io.StringIO()
+        screen.draw(coloured, env={"FORCE_COLOR": "1", "TERM": "xterm-256color"})
+        screen.draw(plain, env={"NO_COLOR": "1", "FORCE_COLOR": "1"})
+        self.assertIn("\x1b[", coloured.getvalue())
+        self.assertIn("┃", coloured.getvalue())  # the caution bar; `!` without colour
+        self.assertNotIn("\x1b[", plain.getvalue())
+        stripped = _re.sub(r"\x1b\[[0-9;]*m", "", coloured.getvalue()).replace("┃", "!").splitlines()
+        self.assertEqual(stripped[1], "   vigil   trust ~/code/shop")  # the label is padded, in its own colour
+        self.assertEqual(stripped[2:], plain.getvalue().splitlines()[2:])
+        self.assertEqual(plain.getvalue().splitlines(), list(screen))
+        self.assertIn("  !  round may run any command and edit files as you without asking (git, edit; .claude/settings.json)",
+                      printed)  # --print: the terminal's screen, plain
