@@ -3113,13 +3113,22 @@ class BoardTests(unittest.TestCase):
         state.write_spec(dict(fs, schedule={"every_s": 60}))  # what the default installed before 0.7.8
         plan = applymod.plan(vp)
         self.assertEqual([c.action for c in plan.changes], ["settings"], plan.changes[0].detail)
-        self.assertIn("schedule: every 1m -> every 5m", plan.changes[0].detail)
+        self.assertIn("every 1m → 5m, the default since 0.7.8", plan.changes[0].detail)
+        applymod.execute(plan)
+        self.assertEqual(state.read_spec("this-mac", "fleet-feed")["schedule"], {"every_s": 300})
+        # recorded at 60s with neither mark (before the default mark existed): the old default, moved too
+        unmarked = {k: v for k, v in state.read_spec("this-mac", "fleet-feed").items() if k != "default_every"}
+        state.write_spec(dict(unmarked, schedule={"every_s": 60}))
+        plan = applymod.plan(vp)
+        self.assertEqual([c.action for c in plan.changes], ["settings"], plan.changes[0].detail)
+        self.assertIn("every 1m → 5m, the default since 0.7.8", plan.changes[0].detail)
         applymod.execute(plan)
         self.assertEqual(state.read_spec("this-mac", "fleet-feed")["schedule"], {"every_s": 300})
         # --every 1m by hand is not marked and keeps its interval; so does a record from before the mark (unmarked too)
         self.assertEqual(main(["fleet", "connect", "--board", "ann/mac/fleet", "--every", "1m"]), 0)
         spec = state.read_spec("this-mac", "fleet-feed")
         self.assertNotIn("default_every", spec)
+        self.assertTrue(spec["every_set"])
         self.assertEqual(spec["schedule"], {"every_s": 60})
         self.assertEqual([c.action for c in applymod.plan(vp).changes], ["unchanged"])
         self.assertIn("removed this-mac/fleet-feed", board.disconnect("fleet"))

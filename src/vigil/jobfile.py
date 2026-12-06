@@ -82,6 +82,7 @@ class Job:
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
     default_every: bool = False  # a builtin installed without --every: its interval follows vigil's default on upgrade
+    every_set: bool = False  # a feed installed with --every: its interval is the person's, not a default that moves
     tools: tuple[str, ...] = ()  # the commands a builtin's run starts by name (vinea, claude), resolved at apply
 
     @property
@@ -134,6 +135,7 @@ class Job:
             **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
             **({"builtin": True, "board": self.board} if self.builtin else {}),
             **({"default_every": True} if self.builtin and self.default_every else {}),
+            **({"every_set": True} if self.builtin and self.every_set else {}),
         }
 
 

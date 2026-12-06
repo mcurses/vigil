@@ -248,6 +248,12 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
                 # one installed without --every follows the default (fleet-feed's moved from 1m to 5m in 0.7.8); one
                 # set by hand, or recorded before the mark (0.7.11), which cannot be told apart, keeps its interval
                 every = None if spec.get("default_every") else spec["schedule"]["every_s"]
+                # fleet-feed was recorded at 60s before the mark existed (0.7.8 moved the default to 5m); without
+                # either mark that 60 is the old default, not a choice
+                moved = (every == 60 and spec["job"] == "fleet-feed" and not spec.get("every_set")
+                         and not spec.get("default_every"))
+                if moved:
+                    every = None
                 if spec["job"] == "sync":
                     from vigil.sync import tick_job
 
@@ -262,6 +268,8 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
                 continue
             c = _plan_job(job, spec, loaded, force, [])
             c.detail = ("builtin" + (f", {c.detail}" if c.detail else "")) if c.action != "unchanged" else "builtin"
+            if moved and c.action != "unchanged":
+                c.detail = "builtin, every 1m → 5m, the default since 0.7.8"
             p.changes.append(c)  # the feeds are checked on every apply; the CLI prints their rows only when something is to do
             continue
         path, on_disk = backend.unit_path(spec["label"]), backend.read_installed(spec["label"])
