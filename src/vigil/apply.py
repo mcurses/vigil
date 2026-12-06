@@ -494,11 +494,16 @@ def _held(spec: dict, old_spec: dict | None, follows: bool = False) -> str | Non
             and account != old_account):
         # the profile is the account a session acts and spends as; the folder's yes never named another one
         return f"would {acts} and {spends} as another account (profile {old_account} \u2192 {account})"
+    # in a trusted folder these wait because no commit carries them, so `vigil undo` could not take them back; the
+    # line says so, so it does not read as the hold a trusted folder no longer has
+    beyond = "; no commit carries it, so it waits for your yes" if follows else ""
     cannot = _unrecordable(spec, old_spec)
     if cannot:
-        return f"vigil cannot record what this runs ({cannot})"
+        return f"vigil cannot record what this runs ({cannot}){beyond}"
     reasons = [where + r for where, r in _claude_reasons(spec, old_spec) if not follows or not _arrives(r)]
     if reasons:
+        if follows:
+            return "a file outside the folder's commits carries commands (" + "; ".join(reasons) + ")" + beyond
         return "its folder's Claude files carry commands (" + "; ".join(reasons) + ")"
     return None
 

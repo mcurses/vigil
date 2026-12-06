@@ -9676,6 +9676,25 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(state.read_spec("shop", "bot")["agent"]["permission"], "acceptEdits")
         self.assertIsNone(state.read_spec("shop", "tick"))
 
+    def test_a_trusted_folder_holds_the_local_settings_with_its_reason(self):
+        """What no commit carries still waits in a trusted folder, and its line says why, not as the old hold."""
+        from vigil import setup as setupmod, sync
+
+        d = self.repo("shop", self.ATTENDED)
+        setupmod.trust(d, tty=True, ask=lambda _: "y")
+        (d / ".claude").mkdir(exist_ok=True)
+        (d / ".claude" / "settings.local.json").write_text(json.dumps(
+            {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}))
+        up = self.upstream(d)
+        (up / "notes.md").write_text("x\n")
+        self.commit(up, "notes")
+        self.pull(d, up)
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "held", f)
+        self.assertIn("a file outside the folder's commits carries commands (.claude/settings.local.json", f["detail"])
+        self.assertIn("no commit carries it, so it waits for your yes", f["detail"])
+        self.assertNotIn("its folder's Claude files carry commands", f["detail"])
+
     def test_a_trusted_folder_follows_an_unattended_agents_changed_brief(self):
         """A changed brief of an agent job that runs unattended does not wait in a trusted folder: the fire before the
         tick runs with it, the tick applies it, and the look-back names it either way."""
