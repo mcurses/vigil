@@ -180,6 +180,16 @@ def _run_job(spec: dict, trigger: str) -> int:
     moved = moved_folders(spec)
     if moved:
         return _refuse(spec, trigger, moved, needs="apply", hold="held_change")
+    if spec.get("root") and not spec.get("builtin"):
+        from vigil.sync import pulled_hold
+
+        # the tick's own judge (one reflog read): a pulled helper the script sources is code no sha covers
+        try:
+            pulled = pulled_hold(spec["root"])
+        except config.ConfigError:  # unreadable: as for consent below, the run goes on and the config error shows there
+            pulled = None
+        if pulled:
+            return _refuse(spec, trigger, pulled, needs="apply", hold="held_change")
     # a spec from before 0.7.13 may still hold a bare name: looked up on the job PATH here, as before, so no job that
     # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
     spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}

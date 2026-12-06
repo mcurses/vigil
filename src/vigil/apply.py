@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import json
 import os
 import stat
 import sys
@@ -26,6 +27,7 @@ class Change:
     runs_new_code: bool = False  # an add, or an update that changes what runs: the gate asks about these
     held: str = ""  # a conflict that is the person's yes on a terminal: the reason (`_held`), not something to resolve
     local: bool = False  # held for the folder's untracked CLAUDE.local.md or local settings only (`_local_held`)
+    scope: str = ""  # "folder" when this hold stops every job of the folder, not only this one (sync._one_folder)
     prompt_keys: list = field(default_factory=list)  # runs_new_code for owner and/or why alone: no command, program, tool or schedule
 
 
@@ -267,8 +269,22 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
             p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
                                     f"not in this file, but installed from {spec.get('root')}; not removing it (--force would)"))
             continue
-        p.changes.append(Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file"))
-    return p
+        undone = None if by_hand else _undone_hold(spec, spec["project"], spec["job"], spec["label"], str(project.root),
+                                                   left=True)
+        p.changes.append(undone or Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file"))
+    if by_hand:
+        return p
+    # a job added beside an undone one that runs what the undone one ran is the undone job under another name
+    undone_runs = {json.dumps(sp.get("run")): sp["job"] for sp in own if undone_reason(sp) and sp.get("run")}
+    for i, c in enumerate(p.changes):
+        twin = undone_runs.get(json.dumps((c.spec or {}).get("run"))) if c.action == "add" else None
+        if twin:
+            why = f"runs what the undone {c.project}/{twin} ran"
+            p.changes[i] = Change("conflict", c.project, c.job, c.label,
+                                  f"{why}: `vigil apply` in {project.root} on a terminal loads it", held=why)
+    from vigil import sync
+
+    return sync.scoped(p, project.root)  # what the folder's consent holds for a terminal apply: shared by every path without one
 
 
 def _recorded_axos() -> str | None:
@@ -333,10 +349,9 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
             return Change("conflict", job.project, job.name, job.label,
                           f"{key}: no program {spec[key][0]} on the PATH a job runs with ({job_path()}); name it by its path")
     if not by_hand:  # --force resolves conflicts; it never stands in for the person's yes
-        undone = undone_reason(old_spec)
-        if undone:  # `vigil undo`: the person stopped this state; only their terminal apply brings a job back
-            return Change("conflict", job.project, job.name, job.label,
-                          f"{undone}: `vigil apply` in {spec['root']} on a terminal lifts it", held=undone)
+        undone = _undone_hold(old_spec, job.project, job.name, job.label, spec["root"])
+        if undone:
+            return undone
         held = _held(spec, old_spec)
         if held:
             return Change("conflict", job.project, job.name, job.label, f"{held}: {HELD_SUFFIX}", held=held)
@@ -485,6 +500,21 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
     return None
 
 
+def _undone_hold(old_spec: dict | None, project: str, job: str, label: str, root: str, left: bool = False) -> Change | None:
+    """The held conflict of a job `vigil undo` stopped, for every plan without a terminal: the person stopped this
+    state, and only their terminal apply brings the job back, in the file (`_plan_job`) or gone from it (`left`). A job
+    that left the file may come back under another name in the same commit, which the tick cannot tell: that hold is
+    the folder's."""
+    undone = undone_reason(old_spec)
+    if not undone:
+        return None
+    if left:
+        return Change("conflict", project, job, label,
+                      f"{undone}; the job left the file, and a job added in the same change may be it under another "
+                      f"name: `vigil apply` in {root} on a terminal lifts it", held=undone, scope="folder")
+    return Change("conflict", project, job, label, f"{undone}: `vigil apply` in {root} on a terminal lifts it", held=undone)
+
+
 def undone_reason(spec: dict | None) -> str | None:
     """The reason `vigil undo` held an installed job with ("undone by the person: …"), or None."""
     held = (spec or {}).get("held")
@@ -624,22 +654,24 @@ def tighten_plists() -> int:
     return n
 
 
-def execute(p: Plan, ended_by: str = "apply") -> list[str]:
+def execute(p: Plan, ended_by: str = "apply", person: bool = False) -> list[str]:
     """Carries out a plan. A job it records or removes ends the job's open hold (holds.py), and a folder it records
     ends that folder's hold; `ended_by` says who applied: "apply" at a terminal, "tick" by the tick, "trust" by
-    `vigil trust`."""
+    `vigil trust`. `person`: a person at a terminal said yes (no --yes); only then is the head of a folder whose
+    pulls wait recorded past a pull (`sync.remember_heads`)."""
     from vigil import holds, sync
 
     roots = [(c.spec or state.read_spec(c.project, c.job) or {}) for c in p.changes if c.action != "skip"]
     roots = [r.get("root") for r in roots if r.get("root") and not r.get("builtin")]
     done = _execute(p, [])
     try:
-        sync.remember_heads(roots)  # the commit each folder is at now: the tick reads git's reflog from there
+        sync.remember_heads(roots, person=person)  # the commit each folder is at now: the tick reads git's reflog from there
     except OSError:
         pass
     for c in p.changes:
         if c.action in ("add", "update", "settings", "remove"):
             holds.close(c.project, c.job, ended_by)
+            holds.close(c.project, c.job, ended_by, holds.TICK)
         if c.action in ("add", "update", "settings") and (c.spec or {}).get("root"):
             holds.close_folder(c.spec["root"], ended_by)
     return done
