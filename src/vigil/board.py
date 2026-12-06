@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vigil import config, cost, launchd, state, status as statusmod
+from vigil import config, cost, backend, state, status as statusmod
 from vigil.jobfile import RESERVED_PROJECT, Job, this_host
 from vigil.press import LIST_KEY
 from vigil.schedule import Schedule, format_duration
@@ -160,9 +160,9 @@ def connect(board_id: str, every_s: int | None = None, ask_to: str | None = None
 def _remove(spec: dict) -> bool:
     """Take a feed out: its launch agent, launcher, spec, and the definition rendered beside it (which names the board
     and the address questions go to; one left by a feed from before 0.6.0 may be readable by others)."""
-    if not launchd.unload(spec["label"]):
+    if not backend.unload(spec["label"]):
         return False  # launchd still holds it: the files stay, so it can be found and removed again
-    for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(spec["project"], spec["job"]),
+    for path in (*backend.unit_paths(spec["label"]), backend.launcher_path(spec["project"], spec["job"]),
                  state.job_dir(spec["project"], spec["job"]) / "board.json"):
         if path.exists():
             path.unlink()

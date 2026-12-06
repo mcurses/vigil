@@ -8,7 +8,7 @@ import stat
 import sys
 from dataclasses import dataclass, field
 
-from vigil import __version__, config, launchd, state
+from vigil import __version__, config, backend, state
 from vigil.jobfile import Project, host_matches, this_host
 from vigil.schedule import long_lived
 
@@ -171,13 +171,12 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
     apply without a terminal or with --yes, `vigil trust --yes`) it holds, as a conflict marked `held`, what needs the
     person's word (`_held`), and a terminal `vigil apply` loads it. `check_owner` asks axos whether each changed job's
     owner resolves; only `vigil apply` and `vigil diff` set it, so the tick starts no other tool."""
-    if sys.platform != "darwin":
-        raise SystemExit("vigil: only launchd (macOS) is supported so far; systemd comes later")
+    backend.require_supported()
     p = Plan()
     wanted: set[str] = set()
     owners: dict | None = {} if check_owner else None  # (owner, folder) -> the warning or None: one question each
     try:
-        loaded = launchd.require_loaded_labels()
+        loaded = backend.require_loaded_labels()
     except RuntimeError as e:
         raise SystemExit(f"vigil: {e}") from None
     for job in project.jobs:
@@ -259,8 +258,8 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
             c.detail = ("builtin" + (f", {c.detail}" if c.detail else "")) if c.action != "unchanged" else "builtin"
             p.changes.append(c)  # the feeds are checked on every apply; the CLI prints their rows only when something is to do
             continue
-        path = launchd.plist_path(spec["label"])
-        if path.exists() and launchd.sha(path.read_bytes()) != spec.get("installed_sha") and not force:
+        path, on_disk = backend.unit_path(spec["label"]), backend.read_installed(spec["label"])
+        if on_disk is not None and backend.sha(on_disk) != spec.get("installed_sha") and not force:
             p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
                                     f"job left the file, but {path} was edited by hand; not removing it"))
             continue
@@ -329,7 +328,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     spec = job.to_spec()
     for key in ("run", "precheck"):
         if spec.get(key) and "/" not in spec[key][0]:
-            from vigil.launchd import job_path
+            from vigil.backend import job_path
 
             return Change("conflict", job.project, job.name, job.label,
                           f"{key}: no program {spec[key][0]} on the PATH a job runs with ({job_path()}); name it by its path")
@@ -341,13 +340,14 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         if local:
             return Change("conflict", job.project, job.name, job.label,
                           f"{local}: run `vigil apply` in {spec['root']}", held=local, local=True)
-    new = launchd.render(spec)
-    path = launchd.plist_path(job.label)
+    new = backend.render(spec)
+    path = backend.unit_path(job.label)
     recorded = (old_spec or {}).get("installed_sha")
-    if path.is_symlink():  # vigil writes plists, never links: a link there points launchd elsewhere
-        return Change("conflict", job.project, job.name, job.label,
-                      f"{path} is a symbolic link, not a file vigil wrote; remove it, then apply again")
-    existing = path.read_bytes() if path.exists() else None
+    for unit in backend.unit_paths(job.label):
+        if unit.is_symlink():  # vigil writes unit files, never links: a link there points the scheduler elsewhere
+            return Change("conflict", job.project, job.name, job.label,
+                          f"{unit} is a symbolic link, not a file vigil wrote; remove it, then apply again")
+    existing = backend.read_installed(job.label)
 
     if old_spec and old_spec.get("root") != spec["root"] and not force:
         # the same project name from another folder (a second clone, or a repo that borrows the name) must not
@@ -367,16 +367,16 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     if once_at and once_at <= state.now() and not force:
         return Change("conflict", job.project, job.name, job.label,
                       f"its time {spec['schedule']['once_at']} has passed; it would run right now (pass --force for that)")
-    if existing is not None and launchd.sha(existing) != recorded and existing != new:
+    if existing is not None and backend.sha(existing) != recorded and existing != new:
         why = "edited by hand since vigil installed it" if recorded else "exists and was not installed by vigil"
         c = Change("conflict" if not force else "update", job.project, job.name, job.label, f"{path} {why}")
         c.plist_diff = _diff(existing, new, path)
         c.spec, c.new_plist = spec, new
         return c
-    launcher = launchd.launcher_path(job.project, job.name)
+    launcher = backend.launcher_path(job.project, job.name)
     launcher_recorded = (old_spec or {}).get("launcher_sha")
     launcher_edited = (launcher_recorded and launcher.exists()
-                       and launchd.sha(launcher.read_bytes()) != launcher_recorded)
+                       and backend.sha(launcher.read_bytes()) != launcher_recorded)
     if launcher_edited and not force:
         # the plist only names the launcher; whoever rewrites the launcher changes what every fire runs
         return Change("conflict", job.project, job.name, job.label,
@@ -387,7 +387,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     if existing is None:
         c = Change("add", job.project, job.name, job.label, spec_summary(spec))
     elif existing != new:
-        c = Change("update", job.project, job.name, job.label, "launchd agent changes" + also)
+        c = Change("update", job.project, job.name, job.label, ("launchd agent" if backend.name() == "launchd" else "systemd unit") + " changes" + also)
         c.plist_diff = _diff(existing, new, path)
     elif launcher_edited:
         c = Change("update", job.project, job.name, job.label, "its launcher was edited by hand; rewriting it" + also)
@@ -565,7 +565,7 @@ def ask_words(changes, prompt: bool = False) -> str:
 
 
 def _launcher_sha(spec: dict) -> str:
-    return launchd.sha(launchd.launcher_script(spec).encode())
+    return backend.sha(backend.launcher_script(spec).encode())
 
 
 def _stamped(spec: dict, **more) -> dict:
@@ -578,21 +578,16 @@ def _stamped(spec: dict, **more) -> dict:
 def install(spec: dict, plist: bytes | None = None) -> None:
     """Write a job's launcher, plist and spec, and load the agent. The sha of both the plist and the launcher is
     recorded: a later diff treats a hand edit of either as a conflict."""
-    path = launchd.plist_path(spec["label"])
-    path.parent.mkdir(parents=True, exist_ok=True)
     jdir = state.ensure_dir(state.job_dir(spec["project"], spec["job"]))
     # launchd creates its log with the default umask (0644); create it first so it stays private
     state.private_open(jdir / "launchd.log", "a").close()
-    launchd.write_launcher(spec)
-    plist = plist if plist is not None else launchd.render(spec)
-    # it names the project's folder and command; launchd reads it as this user: private from the first byte
-    tmp = path.with_name(path.name + ".tmp")
-    with state.private_open(tmp, "w", fresh=True) as f:
-        f.write(plist.decode())
-    os.replace(tmp, path)
-    state.write_spec(_stamped(spec, installed_sha=launchd.sha(plist), launcher_sha=_launcher_sha(spec),
+    backend.write_launcher(spec)
+    plist = plist if plist is not None else backend.render(spec)
+    # it names the project's folder and command; the scheduler reads it as this user: private from the first byte
+    backend.write_installed(spec["label"], plist)
+    state.write_spec(_stamped(spec, installed_sha=backend.sha(plist), launcher_sha=_launcher_sha(spec),
                               applied_at=state.iso(state.now())))
-    launchd.load(spec["label"], path)
+    backend.load(spec["label"])
 
 
 def tighten_plists() -> int:
@@ -602,14 +597,14 @@ def tighten_plists() -> int:
     for spec in state.installed_specs():
         if not spec.get("label"):
             continue
-        path = launchd.plist_path(spec["label"])
-        try:
-            mode = stat.S_IMODE(path.stat().st_mode)
-        except OSError:
-            continue
-        if mode & 0o077:
-            path.chmod(0o600)
-            n += 1
+        for path in backend.unit_paths(spec["label"]):
+            try:
+                mode = stat.S_IMODE(path.stat().st_mode)
+            except OSError:
+                continue
+            if mode & 0o077:
+                path.chmod(0o600)
+                n += 1
     return n
 
 
@@ -620,7 +615,7 @@ def execute(p: Plan) -> list[str]:
             install(c.spec, c.new_plist)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
         elif c.action == "settings":
-            launchd.write_launcher(c.spec)
+            backend.write_launcher(c.spec)
             old = state.read_spec(c.project, c.job) or {}
             spec = _stamped(c.spec, installed_sha=old.get("installed_sha"), launcher_sha=_launcher_sha(c.spec),
                             applied_at=old.get("applied_at") or state.iso(state.now()))
@@ -635,7 +630,7 @@ def execute(p: Plan) -> list[str]:
             # script running, which the new `run` would no longer recognise as the job's. The spec given is the one
             # installed before this change, since the check of whose process it is compares with its `run`.
             if (c.runs_new_code and not c.prompt_keys and long_lived(c.spec["schedule"])
-                    and c.label in (launchd.loaded_labels() or {})):
+                    and c.label in (backend.loaded_labels() or {})):
                 from vigil.runner import _stop_wrapper
 
                 said = _stop_wrapper(old) if old.get("project") else "not running"
@@ -645,8 +640,8 @@ def execute(p: Plan) -> list[str]:
             # the launcher is rewritten on every apply (it is deterministic and the write is atomic) and its sha
             # recorded, so an install from before 0.4.1 gets the hand-edit check too
             old = state.read_spec(c.project, c.job) or {}
-            launcher = launchd.launcher_path(c.project, c.job)
-            text = launchd.launcher_script(c.spec)
+            launcher = backend.launcher_path(c.project, c.job)
+            text = backend.launcher_script(c.spec)
             differed = launcher.exists() and launcher.read_text() != text
             # unchanged but for a sha an older vigil cut to 12 characters: the full one is stored now
             full = {k: c.spec[k] for k in ("agent", "programs") if k in c.spec and old.get(k) != c.spec[k]}
@@ -659,15 +654,15 @@ def execute(p: Plan) -> list[str]:
                 old = _stamped(old, **full)
                 state.write_spec(old)
             if differed or not launcher.exists() or old.get("launcher_sha") != _launcher_sha(c.spec):
-                launchd.write_launcher(c.spec)
+                backend.write_launcher(c.spec)
                 state.write_spec(_stamped(old, launcher_sha=_launcher_sha(c.spec)))
                 if differed:
                     done.append(f"{'launcher':9} {c.project}/{c.job}  rewritten: it differed from what vigil writes")
         elif c.action == "remove":
-            if not launchd.unload(c.label):  # keep the files: launchd would fire a launcher that is gone
+            if not backend.unload(c.label):  # keep the files: launchd would fire a launcher that is gone
                 done.append(f"{'not removed':9} {c.project}/{c.job}  launchd still holds it; its files are kept")
                 continue
-            for path in (launchd.plist_path(c.label), launchd.launcher_path(c.project, c.job)):
+            for path in (*backend.unit_paths(c.label), backend.launcher_path(c.project, c.job)):
                 if path.exists():
                     path.unlink()
             state.remove_spec(c.project, c.job)
@@ -727,8 +722,8 @@ def upgrade_only(old: dict, c: Change) -> list[tuple[str, str, str | None]] | No
     if c.action == "unchanged":
         if any(k in new and old.get(k) != new[k] for k in ("agent", "programs")) or spec_unreadable(old):
             what.append(("spec", "", None))
-    launcher = launchd.launcher_path(c.project, c.job)
-    if (not launcher.exists() or launcher.read_text() != launchd.launcher_script(new)
+    launcher = backend.launcher_path(c.project, c.job)
+    if (not launcher.exists() or launcher.read_text() != backend.launcher_script(new)
             or old.get("launcher_sha") != _launcher_sha(new)):
         what.append(("launcher", "", None))
     return what
@@ -740,7 +735,8 @@ def spec_summary(spec: dict) -> str:
     if spec.get("run_at_load") or long_lived(spec["schedule"]):
         parts.append("RUNS AT LOAD")  # the first fire comes with the apply, not at the next scheduled time
     if spec.get("protected"):
-        parts.append("PROTECTED DATA (runs on vigil's granted interpreter)")
+        parts.append("PROTECTED DATA (runs on vigil's granted interpreter)" if backend.name() == "launchd" else
+                     "protected = true: not needed on Linux (no Full Disk Access to grant; runs like every job)")
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
         if spec.get("wakes"):

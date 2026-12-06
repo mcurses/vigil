@@ -275,7 +275,7 @@ def _complete_once(spec: dict) -> None:
 
     The record comes first: when launchd started this run, the bootout ends this very process (SIGTERM, ignored here
     so the log line still gets written), and the state must already say done by then."""
-    from vigil import launchd
+    from vigil import backend
 
     project, job = spec["project"], spec["job"]
     state.mark_done(project, job)
@@ -283,8 +283,8 @@ def _complete_once(spec: dict) -> None:
     sys.stderr.flush()
     old = signal.signal(signal.SIGTERM, signal.SIG_IGN)
     try:
-        if launchd.unload(spec["label"]):
-            for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(project, job)):
+        if backend.unload(spec["label"]):
+            for path in (*backend.unit_paths(spec["label"]), backend.launcher_path(project, job)):
                 try:
                     path.unlink()
                 except FileNotFoundError:
@@ -663,9 +663,9 @@ def _session_env() -> dict:
 
     PYTHONDONTWRITEBYTECODE: a Python helper a skill runs writes no __pycache__ into the skill's folder, which would
     otherwise drift from what apply recorded after the first run (it reaches a profile's daemon this call starts)."""
-    from vigil import launchd
+    from vigil import backend
 
-    env = {k: v for k, v in os.environ.items() if k in launchd.ENV_KEEP}
+    env = {k: v for k, v in os.environ.items() if k in backend.ENV_KEEP}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     return env
 
@@ -979,9 +979,9 @@ def stop_job(spec: dict) -> str:
     job is also taken out of launchd first, which would otherwise start it again within its restart delay; `vigil
     apply` loads it again."""
     if long_lived(spec["schedule"]):
-        from vigil import launchd
+        from vigil import backend
 
-        gone = launchd.unload(spec["label"])
+        gone = backend.unload(spec["label"])
         return _stop_wrapper(spec) + ("; taken out of launchd, which would restart it: `vigil apply` brings it back"
                                       if gone else "; launchd still holds it and will restart it")
     return _stop_wrapper(spec)
@@ -1065,7 +1065,7 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
     it in a new session), its parent is that wrapper or, the wrapper having died, launchd (pid 1), and its command line
     is the job's `run` as apply recorded it, or a watched trigger's precheck (a script started through its #! line
     shows its interpreter first)."""
-    from vigil import launchd
+    from vigil import backend
     from vigil.jobfile import resolve_program
 
     if not _same_process(pid, start):
@@ -1086,9 +1086,9 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
         rest = words[1:]
         while rest and rest[0].startswith("-") and rest[0] != "-m":
             rest = rest[1:]
-        if not words or not rest or not _an_interpreter(words[0], launchd.launcher_path(p, j)):
+        if not words or not rest or not _an_interpreter(words[0], backend.launcher_path(p, j)):
             return False
-        if rest[0] == str(launchd.launcher_path(p, j)):
+        if rest[0] == str(backend.launcher_path(p, j)):
             return True
         if rest[:2] == ["-m", "vigil"] or os.path.basename(rest[0]) == "vigil":
             args = rest[2:] if rest[0] == "-m" else rest[1:]

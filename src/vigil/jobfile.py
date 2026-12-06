@@ -485,7 +485,7 @@ def resolve_program(argv: list[str] | None) -> list[str] | None:
     found stays bare, and apply refuses it."""
     import shutil
 
-    from vigil.launchd import job_path
+    from vigil.backend import job_path
 
     if not argv or "/" in argv[0]:
         return argv
@@ -503,7 +503,7 @@ def resolve_tool(name: str) -> str | None:
     The path is kept as found, not its real path: claude's installer updates by moving the link's target."""
     import shutil
 
-    from vigil.launchd import job_path
+    from vigil.backend import job_path
 
     found = os.environ.get(TOOL_ENV.get(name, "")) or shutil.which(name) or shutil.which(name, path=job_path())
     if not found:

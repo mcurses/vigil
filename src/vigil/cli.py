@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from vigil import __version__, apply as applymod, config, launchd, runner, state, status as statusmod, sync as syncmod
+from vigil import __version__, apply as applymod, config, backend, runner, state, status as statusmod, sync as syncmod
 from vigil.config import ConfigError
 from vigil.jobfile import JobFileError, find_job_file, is_job_ref, load
 from vigil.schedule import ScheduleError, format_duration
@@ -79,9 +79,9 @@ def cmd_apply(args) -> int:
     tty, yes = config.person_at_terminal(), getattr(args, "yes", False)
     # a launcher imports the vigil that wrote it: one from a git working tree runs that tree's uncommitted code at every
     # fire, so it takes the person's --from-checkout
-    launchd.FROM_CHECKOUT = launchd.FROM_CHECKOUT or getattr(args, "from_checkout", False)
-    tree = launchd.checkout_of(launchd.package_root())
-    if tree and not launchd.FROM_CHECKOUT:
+    backend.FROM_CHECKOUT = backend.FROM_CHECKOUT or getattr(args, "from_checkout", False)
+    tree = backend.checkout_of(backend.package_root())
+    if tree and not backend.FROM_CHECKOUT:
         print(f"vigil: nothing applied; this vigil runs from the git working tree {tree}, and every launcher it writes "
               "would import that code at each fire: apply with the installed vigil, or pass --from-checkout to mean it",
               file=sys.stderr)
@@ -149,9 +149,9 @@ def cmd_apply_all(args) -> int:
     from vigil.jobfile import JOB_FILE
 
     tty, yes = config.person_at_terminal(), getattr(args, "yes", False)
-    launchd.FROM_CHECKOUT = launchd.FROM_CHECKOUT or getattr(args, "from_checkout", False)
-    tree = launchd.checkout_of(launchd.package_root())
-    if tree and not launchd.FROM_CHECKOUT:
+    backend.FROM_CHECKOUT = backend.FROM_CHECKOUT or getattr(args, "from_checkout", False)
+    tree = backend.checkout_of(backend.package_root())
+    if tree and not backend.FROM_CHECKOUT:
         print(f"vigil: nothing applied; this vigil runs from the git working tree {tree}, and every launcher it writes "
               "would import that code at each fire: apply with the installed vigil, or pass --from-checkout to mean it",
               file=sys.stderr)
@@ -160,7 +160,7 @@ def cmd_apply_all(args) -> int:
     if not roots:
         print("no folder has a job installed on this Mac")
         return 0
-    if note := launchd.source_note(launchd.package_root()):
+    if note := backend.source_note(backend.package_root()):
         print(f"launchers: each {note}")
 
     def own(c) -> bool:
@@ -276,7 +276,7 @@ def _print_plan(plan, verbose: bool, grouped: bool = False) -> None:
             print("no jobs")
     elif grouped:
         pass
-    elif note := launchd.source_note(launchd.package_root()):
+    elif note := backend.source_note(backend.package_root()):
         print(f"launchers: each {note}")
     for c in plan.changes:
         if c.action == "unchanged" and c.detail == "builtin":
@@ -302,7 +302,7 @@ STATE_LEGEND = {
     "watching": "a watched trigger's loop is waiting for its precheck to say there is work",
     "capped": "a watched trigger reached its max_per_day; it runs again after midnight",
     "unloaded": "installed, but launchd doesn't have it: vigil apply",
-    "unknown": "launchctl gave no listing, so whether launchd has it can't be said (a login session? launchctl on PATH?)",
+    "unknown": "the scheduler gave no listing (launchctl list, systemctl --user list-units), so whether it has the job can't be said (a login session? the program on PATH?)",
     "unreadable": "its spec.json can't be read (-v says why); the other jobs are unaffected",
 }
 
@@ -313,6 +313,11 @@ def _ago(iso: str | None, now) -> str:
         return "-"
     secs = (now - t).total_seconds()
     return f"{format_duration(abs(secs))} ago" if secs >= 0 else f"in {format_duration(-secs)}"
+
+
+def _scheduler_lines(data: dict) -> None:
+    for note in (data.get("scheduler") or {}).get("notes") or []:
+        print(f"{data['scheduler']['name']}: {note}")
 
 
 def _protect_line() -> None:
@@ -353,6 +358,7 @@ def cmd_status(args) -> int:
         else:
             print("no jobs installed on this machine: in a project, `vigil init` writes an annotated vigil/jobs.toml "
                   "and `vigil apply` installs its jobs")
+        _scheduler_lines(data)
         _protect_line()
         return 0
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
@@ -397,6 +403,7 @@ def cmd_status(args) -> int:
         trouble = attention(sync.get("report"))
         print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
                               else "every consented folder's job file is applied as committed (vigil sync lists them)"))
+    _scheduler_lines(data)
     _protect_line()
     if args.verbose:
         for line in statusmod.quiet_lines(data["jobs"]):  # an older vigil's records: the jobs run as they are
@@ -417,9 +424,11 @@ def cmd_status(args) -> int:
                     print(f"  runs as {ip['real']}: vigil's granted interpreter, the one to allow under {SETTINGS}")
                 elif kind == "plain":
                     print(f"  runs as {ip['real']}: vigil's interpreter without grants (protected = true moves a job to the granted one)")
-                else:
+                elif backend.name() == "launchd":
                     print(f"  runs as {ip['real']}{via}: macOS grants folder and disk access per program; `vigil python install` "
                           "gives vigil interpreters of its own, so a grant never goes to this shared one")
+                else:
+                    print(f"  runs as {ip['real']}{via}")
             if j.get("launcher_source"):
                 print(f"  its launcher {j['launcher_source']}")
             if j.get("unhashed"):
@@ -591,6 +600,10 @@ def cmd_python(args) -> int:
     """`vigil python`: the interpreters macOS sees running the jobs, vigil's own two copies."""
     from vigil import interp
 
+    if backend.name() != "launchd":
+        print("vigil python: not needed on Linux: it has no Full Disk Access or privacy grants to give a program, so "
+              "every job, protected = true or not, runs on the interpreter vigil runs with")
+        return 0
     if args.python_cmd == "install":
         for line in interp.install():
             print(line)
@@ -854,10 +867,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="vigil",
         formatter_class=_Help,
-        description="Per-project background jobs on launchd, with heartbeats: a project lists its jobs in "
+        description="Per-project background jobs on launchd (macOS) or systemd user units (Linux), with heartbeats: a project lists its jobs in "
                     "vigil/jobs.toml, apply installs them on this Mac, status says whether each is ok, failing or late.",
         epilog="Start here: `vigil init` writes an annotated vigil/jobs.toml in this project. "
-               "Jobs run while the Mac is awake: launchd fires a missed time on wake, nothing runs while the Mac is off. "
+               "Jobs run while the Mac is awake: launchd fires a missed time on wake, nothing runs while the Mac is off "
+               "(Linux: see the README's systemd section). "
                "AXOS (role) is optional: agent jobs run without it.",
     )
     ap.add_argument("--version", action=_Version, help="the installed version (and whether this checkout differs)")

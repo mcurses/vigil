@@ -389,6 +389,36 @@ differs, or no repository, refuses the run (failed, with the command that record
 again this way, only by `vigil apply` or the tick's commit gate. Files the script imports, sources or reads are not covered: a protected job's script should be
 self-contained, or its helpers live where only you write.
 
+## Linux (systemd)
+
+On Linux vigil installs each job as systemd user units, driven by `systemctl --user`; on macOS it stays launchd. The
+platform picks the scheduler; the job file, `vigil apply`, `vigil status` and the board are the same on both. A job's
+units are `~/.config/systemd/user/vigil-<project>-<job>.service`, plus a `.timer` when it runs on a schedule. Each file
+is private (0600), and `vigil apply` runs `daemon-reload`, then `enable --now` on them.
+
+| In the job file | launchd | systemd |
+|---|---|---|
+| `every = "5m"` | `StartInterval` | timer: `OnActiveSec` and `OnUnitActiveSec` |
+| `at`, `calendar` | `StartCalendarInterval` | timer: one `OnCalendar` per entry, `Persistent=true` |
+| `keepalive = true`, `restart_delay` | `KeepAlive`, `ThrottleInterval` | service: `Restart=always`, `RestartSec`, enabled at login |
+| `when = "precheck"` (the watch loop) | like keepalive | like keepalive |
+| `run_at_load`, a one-off `once = true` | `RunAtLoad` | the service is enabled at login too |
+
+What differs:
+
+- A calendar time missed while the machine was off runs once when it is back (`Persistent=true`); launchd catches up
+  only on a time missed while asleep.
+- An interval counts time awake: on systemd a suspended machine does not advance it, on launchd a fire due during
+  sleep comes on wake.
+- `restart_delay` on systemd is the wait after the job exits; on launchd it is the least time between two starts.
+- The units name no background priority (launchd's `ProcessType=Background`).
+- `protected = true` and `vigil python` are macOS's Full Disk Access; on Linux they say "not needed on Linux".
+- User units stop when the person's last session ends, and start at the next login, unless lingering is on for the
+  account. Turning it on is the person's own step, once: `loginctl enable-linger`. vigil never runs it; `vigil status`
+  says when it is off.
+
+The tests use a fake systemctl and a temp unit folder (`VIGIL_SYSTEMCTL`, `VIGIL_SYSTEMD_USER_DIR`).
+
 ## Notes that stop a run, and notes that do not
 
 Every note vigil makes about an installed job falls in one of two kinds. Only the first is shown by `vigil status`,
@@ -577,10 +607,9 @@ by its pid and its start time, so a pid that another process got later is never 
 PYTHONPATH=src python3 -m unittest -v tests/test_vigil.py
 ```
 
-The tests replace launchctl with a fake that records calls, so nothing gets installed.
+The tests replace launchctl and systemctl with fakes that record calls, so nothing gets installed.
 
 ## Not yet
 
-- systemd on Linux.
 - Choosing the account with the most usage left.
 - Keepalive agent jobs, such as a role that should always have a session.

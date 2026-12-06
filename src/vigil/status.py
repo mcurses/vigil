@@ -10,7 +10,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from vigil import config, launchd, state
+from vigil import config, backend, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, acting, changed_program_files, this_host
 from vigil.runner import CAUSES, WATCH_FAILING_AFTER, _int_or_zero, _same_process, healthy_life_s, known_cause, \
     known_needs, unconsented
@@ -60,7 +60,7 @@ def interpreter(project: str, job: str) -> dict | None:
     """The program macOS sees running the job: the launcher's interpreter (its shebang), and what that resolves to.
     Folder and disk access (TCC) is granted per program, so this is the one to allow when a job needs it."""
     try:
-        first = launchd.launcher_path(project, job).read_text().splitlines()[0]
+        first = backend.launcher_path(project, job).read_text().splitlines()[0]
     except (OSError, IndexError):
         return None
     if not first.startswith("#!"):
@@ -257,14 +257,15 @@ def collect(project: str | None = None, owner: str | None = None) -> dict:
     """Every installed job's status. owner keeps the jobs whose owner contains the text (case-insensitive), so
     `--owner human:ann` or `--owner ann` answers "which jobs are mine"."""
     now = state.now()
-    loaded = launchd.loaded_labels()
+    loaded = backend.loaded_labels()
     jobs = [job_status(s, loaded, now) for s in state.installed_specs(project, include_unreadable=True)]
     if owner:
         jobs = [j for j in jobs if owner.lower() in (j.get("owner") or "").lower()]
     from vigil import sync
 
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
-            "launchctl": "ok" if loaded is not None else "unavailable", "jobs": jobs,
+            "launchctl": "ok" if loaded is not None else "unavailable",
+            "scheduler": {"name": backend.name(), "notes": backend.notes()}, "jobs": jobs,
             "sync": {"on": sync.connected() is not None, "report": sync.last_report()}}
 
 
@@ -285,20 +286,20 @@ def _launcher(spec: dict) -> dict:
 
     out = {"launcher": None, "launcher_source": None, "unhashed": None if spec.get("builtin") else unhashed_script(spec)}
     try:
-        text = launchd.launcher_path(spec["project"], spec["job"]).read_text()
+        text = backend.launcher_path(spec["project"], spec["job"]).read_text()
     except (OSError, UnicodeDecodeError):
         return out  # no launcher: the state says unloaded or the like
-    root = launchd.imported_root(text)
+    root = backend.imported_root(text)
     if root:
-        out["launcher_source"] = launchd.source_note(root)
+        out["launcher_source"] = backend.source_note(root)
     try:
-        today = launchd.launcher_script(spec, root)
+        today = backend.launcher_script(spec, root)
     except Exception:
         return out
     if text != today:
         where = "any folder" if spec.get("builtin") else spec.get("root") or "its folder"
         recorded = spec.get("launcher_sha")
-        if recorded and launchd.sha(text.encode()) != recorded:
+        if recorded and backend.sha(text.encode()) != recorded:
             # not an upgrade: something other than vigil wrote what every fire runs; shown
             out["launcher"] = f"launcher edited by hand since vigil wrote it: `vigil apply --force` in {where} rewrites it"
         else:

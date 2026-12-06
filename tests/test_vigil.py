@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from vigil import agent, apply as applymod, launchd, runner, state, status as statusmod
+from vigil import agent, apply as applymod, backend, launchd, runner, state, status as statusmod
 from vigil.jobfile import JobFileError, load
 from vigil.schedule import Schedule, ScheduleError, parse_duration
 
@@ -32,7 +32,7 @@ _SANDBOX = tempfile.mkdtemp()
 os.environ["VIGIL_STATE_DIR"] = os.path.join(_SANDBOX, "state")
 os.environ["VIGIL_LAUNCH_AGENTS_DIR"] = os.path.join(_SANDBOX, "agents")
 # the suite runs vigil from this checkout; its launchers go to temporary state folders, never to launchd
-launchd.FROM_CHECKOUT = True
+backend.FROM_CHECKOUT = True
 # the suite may run inside a Claude Code session; a test that wants "a person at a terminal" mocks isatty, and the
 # ancestry check is tested on its own (ConfigTests)
 from vigil import config as _config
@@ -130,7 +130,7 @@ class LauncherTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             spec = {"project": "p", "job": "j", "why": "w"}
             launcher = Path(tmp) / "vigil-p-j"
-            launcher.write_text(launchd.launcher_script(spec))
+            launcher.write_text(backend.launcher_script(spec))
             launcher.chmod(0o700)
             planted = Path(tmp) / "vigil"
             planted.mkdir()
@@ -140,7 +140,7 @@ class LauncherTests(unittest.TestCase):
             env = dict(os.environ, PYTHONPATH=tmp)  # the folder beside it, and through the environment
             res = subprocess.run([str(launcher), "_run", "p/j"], capture_output=True, text=True, env=env)
             self.assertNotIn("HIJACKED", res.stdout + res.stderr)
-            self.assertTrue(launchd.launcher_script(spec).startswith(f"#!{sys.executable} -I -S\n"))
+            self.assertTrue(backend.launcher_script(spec).startswith(f"#!{sys.executable} -I -S\n"))
 
 
 class DurationTests(unittest.TestCase):
@@ -765,10 +765,10 @@ class ApplyTests(unittest.TestCase):
         bob = self._other_folder("bob", "bob")
         applymod.execute(applymod.plan(load(ann / "vigil" / "jobs.toml")))
         applymod.execute(applymod.plan(load(bob / "vigil" / "jobs.toml")))
-        launcher = launchd.launcher_path("demo", "tick")  # unchanged, its launcher an older vigil's: rewritten
+        launcher = backend.launcher_path("demo", "tick")  # unchanged, its launcher an older vigil's: rewritten
         older = launcher.read_text().replace(" -I -S\n", " -I\n", 1)
         launcher.write_text(older)
-        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=launchd.sha(older.encode())))
+        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=backend.sha(older.encode())))
         (bob / "vigil" / "jobs.toml").unlink()  # gone: refused
         (ann / "vigil" / "jobs.toml").write_text((ann / "vigil" / "jobs.toml").read_text().replace(
             '"/bin/sh", "tick.sh"', '"/bin/sh", "other.sh"'))  # new code, no terminal, no --yes: refused
@@ -967,10 +967,10 @@ class ApplyTests(unittest.TestCase):
         from vigil.cli import main
 
         applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
-        launcher = launchd.launcher_path("demo", "tick")
+        launcher = backend.launcher_path("demo", "tick")
         older = launcher.read_text().replace(" -I -S\n", " -I\n", 1)
         launcher.write_text(older)
-        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=launchd.sha(older.encode())))
+        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=backend.sha(older.encode())))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["status"])
@@ -1089,9 +1089,9 @@ class ApplyTests(unittest.TestCase):
     def test_edited_launcher_is_a_conflict_and_apply_rewrites_it(self):
         p = self.jobs(self.JOB.format(every="1m"))
         applymod.execute(applymod.plan(p))
-        launcher = launchd.launcher_path("demo", "tick")
+        launcher = backend.launcher_path("demo", "tick")
         good = launcher.read_text()
-        self.assertEqual(state.read_spec("demo", "tick")["launcher_sha"], launchd.sha(good.encode()))
+        self.assertEqual(state.read_spec("demo", "tick")["launcher_sha"], backend.sha(good.encode()))
         launcher.write_text(good.replace("import sys\n", "import sys\nopen('/tmp/marker', 'w')\n"))
         plan = applymod.plan(p)
         self.assertEqual([c.action for c in plan.changes], ["conflict"])
@@ -1109,7 +1109,7 @@ class ApplyTests(unittest.TestCase):
         plan = applymod.plan(p)
         self.assertEqual([c.action for c in plan.changes], ["unchanged"])
         self.assertEqual(applymod.execute(plan), [])
-        self.assertEqual(state.read_spec("demo", "tick")["launcher_sha"], launchd.sha(good.encode()))
+        self.assertEqual(state.read_spec("demo", "tick")["launcher_sha"], backend.sha(good.encode()))
         launcher.write_text(good + "# extra\n")
         self.assertEqual([c.action for c in applymod.plan(p).changes], ["conflict"])
 
@@ -1176,25 +1176,25 @@ class ApplyTests(unittest.TestCase):
 
         self.jobs(self.JOB.format(every="1h"))
         f = str(self.proj / "vigil" / "jobs.toml")
-        self.assertIsNotNone(launchd.checkout_of(launchd.package_root()))  # the suite runs from this checkout
-        with mock.patch.object(launchd, "FROM_CHECKOUT", False):
+        self.assertIsNotNone(backend.checkout_of(backend.package_root()))  # the suite runs from this checkout
+        with mock.patch.object(backend, "FROM_CHECKOUT", False):
             err = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
                 self.assertEqual(main(["apply", "-f", f, "--yes"]), 1)
             self.assertIn("runs from the git working tree", err.getvalue())
             self.assertIsNone(state.read_spec("demo", "tick"))
-            with self.assertRaises(launchd.CheckoutError):  # every other writer of a launcher refuses the same
-                launchd.write_launcher({"project": "demo", "job": "tick", "why": "w"})
+            with self.assertRaises(backend.CheckoutError):  # every other writer of a launcher refuses the same
+                backend.write_launcher({"project": "demo", "job": "tick", "why": "w"})
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(main(["apply", "-f", f, "--yes", "--from-checkout"]), 0)
-            self.assertIn(f"launchers: each imports vigil from {launchd.package_root()}, in the git working tree", out.getvalue())
+            self.assertIn(f"launchers: each imports vigil from {backend.package_root()}, in the git working tree", out.getvalue())
         self.assertIsNotNone(state.read_spec("demo", "tick"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["status", "-v"])
-        self.assertIn(f"its launcher imports vigil from {launchd.package_root()}", out.getvalue())
-        self.assertIsNone(launchd.source_note("/opt/tools/vigil/lib/python3.13/site-packages"))  # an installed one
+        self.assertIn(f"its launcher imports vigil from {backend.package_root()}", out.getvalue())
+        self.assertIsNone(backend.source_note("/opt/tools/vigil/lib/python3.13/site-packages"))  # an installed one
 
     def test_status_marks_a_launcher_an_older_vigil_wrote(self):
         """The security review of 2026-11-17, fourth run, finding 4: a launcher written before the no-site flag stays
@@ -1207,10 +1207,10 @@ class ApplyTests(unittest.TestCase):
 
         applymod.execute(applymod.plan(self.jobs(self.JOB.format(every="1h"))))
         self.assertIsNone(statusmod.collect()["jobs"][0]["launcher"])
-        launcher = launchd.launcher_path("demo", "tick")
+        launcher = backend.launcher_path("demo", "tick")
         older = launcher.read_text().replace(" -I -S\n", " -I\n", 1)  # as 0.7.13 wrote it, and recorded it
         launcher.write_text(older)
-        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=launchd.sha(older.encode())))
+        state.write_spec(dict(state.read_spec("demo", "tick"), launcher_sha=backend.sha(older.encode())))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             main(["status"])
@@ -1251,7 +1251,7 @@ class ApplyTests(unittest.TestCase):
             d = state.job_dir("demo", job)
             d.mkdir(parents=True, exist_ok=True)
             (d / "spec.json").write_text(json.dumps(dict(state.read_spec("demo", "real"), job=job, label=label,
-                                                         installed_sha=launchd.sha(other.read_bytes()))))
+                                                         installed_sha=backend.sha(other.read_bytes()))))
             self.assertIsNone(state.read_spec("demo", job))
         plan = applymod.plan(load(self.proj / "vigil" / "jobs.toml"))
         self.assertEqual([], [c for c in plan.changes if c.action == "remove"])
@@ -1647,7 +1647,7 @@ class ApplyTests(unittest.TestCase):
         fire. Apply records the path once; a name not found refuses at apply; an older spec with a bare name still runs
         (looked up as before), status names it, and the tick records the path as a quiet settings change."""
         from vigil import runner
-        from vigil.launchd import job_path
+        from vigil.backend import job_path
 
         project = self.jobs("""
             project = "demo"
@@ -2726,7 +2726,7 @@ class BoardTests(unittest.TestCase):
         state.write_spec(spec)
         applymod.execute(applymod.plan(vp))
         self.assertIsNotNone(state.read_spec("this-mac", "board-feed")["launcher_sha"])
-        launcher = launchd.launcher_path("this-mac", "board-feed")
+        launcher = backend.launcher_path("this-mac", "board-feed")
         launcher.write_text(launcher.read_text() + "# edited\n")
         plan = applymod.plan(vp)
         self.assertEqual(plan.changes[0].action, "conflict")
@@ -3366,7 +3366,7 @@ class PressTests(unittest.TestCase):
                              meum=str(_fake_tool(self.tmp, "meum", "opened")))
         state.write_spec(feed)
         for name in ("j", "k"):  # the launchers apply wrote (a press starts the job's own)
-            lp = launchd.launcher_path("demo", name)
+            lp = backend.launcher_path("demo", name)
             lp.parent.mkdir(parents=True, exist_ok=True)
             lp.write_text("#!/bin/sh\n")
         self.spawned = []
@@ -3459,7 +3459,7 @@ class PressTests(unittest.TestCase):
         self.press(k, "open", cwd="/", command="vigil apply --yes")
         after = self.feed()
         # the job's own launcher, the trigger in the environment (not on the command line: `vigil stop` takes the launcher)
-        self.assertEqual(self.spawned, [([str(launchd.launcher_path("demo", "j"))], "board")])
+        self.assertEqual(self.spawned, [([str(backend.launcher_path("demo", "j"))], "board")])
         told = self.log("axos")
         self.assertEqual(len(told), 1)
         argv = told[0]
@@ -3509,15 +3509,15 @@ class PressTests(unittest.TestCase):
         me = pwd.getpwuid(os.getuid())  # launchd's values from the account record, not the shell's that ran the feed
         self.assertEqual((env["USER"], env["LOGNAME"], env["HOME"], env["SHELL"]), (me.pw_name, me.pw_name, me.pw_dir, me.pw_shell))
         self.assertNotEqual(env.get("TMPDIR"), "/var/folders/x/T/")
-        self.assertEqual(env["PATH"], launchd.job_path())
+        self.assertEqual(env["PATH"], backend.job_path())
         self.assertEqual(env["VIGIL_STATE_DIR"], str(state.state_root()))
         self.assertEqual(env["VIGIL_TRIGGER"], "board")
-        self.assertEqual(set(env) - set(launchd.ENV_KEEP), {"VIGIL_STATE_DIR", "VIGIL_TRIGGER"})
+        self.assertEqual(set(env) - set(backend.ENV_KEEP), {"VIGIL_STATE_DIR", "VIGIL_TRIGGER"})
         # the installed plists are unchanged: the same bytes, with only PATH and the state folder
         after = launchd.render(state.read_spec("demo", "j"))
         self.assertEqual(after, before)
         self.assertEqual(plistlib.loads(after)["EnvironmentVariables"],
-                         {"PATH": launchd.job_path(), "VIGIL_STATE_DIR": str(state.state_root())})
+                         {"PATH": backend.job_path(), "VIGIL_STATE_DIR": str(state.state_root())})
         self.assertEqual(after, plistlib.dumps(dict(plistlib.loads(after)), sort_keys=True))
 
     def test_a_last_board_run_in_the_future_does_not_block_run_now(self):
@@ -4208,12 +4208,12 @@ class SyncTests(unittest.TestCase):
 
         self.commit(self.JOB)
         sync.run_once()
-        launcher = launchd.launcher_path("demo", "tick")
+        launcher = backend.launcher_path("demo", "tick")
         older = launcher.read_text().replace(" -I -S\n", " -I\n", 1)
         self.assertNotEqual(older, launcher.read_text())
         launcher.write_text(older)
         spec = {k: v for k, v in state.read_spec("demo", "tick").items() if k != "vigil_version"}
-        state.write_spec(dict(spec, launcher_sha=launchd.sha(older.encode()), applied_by="ann", **spec_fields))
+        state.write_spec(dict(spec, launcher_sha=backend.sha(older.encode()), applied_by="ann", **spec_fields))
         (self.tmp / "calls.log").write_text("")
         return launcher, older
 
@@ -4240,7 +4240,7 @@ class SyncTests(unittest.TestCase):
 
         self._older_launcher(run=["sh", "tick.sh"])
         (entry,) = sync.run_once()["folders"]
-        path = shutil.which("sh", path=launchd.job_path())
+        path = shutil.which("sh", path=backend.job_path())
         self.assertEqual(state.read_spec("demo", "tick")["run"], [path, "tick.sh"])
         self.assertEqual(state.read_spec("demo", "tick")["applied_by"], "ann")  # a settings change keeps who applied it
         self.assertEqual(entry["done"], [f"demo/tick: re-recorded after the upgrade to {__version__}: launcher, spec, "
@@ -4264,7 +4264,7 @@ class SyncTests(unittest.TestCase):
             plan, upgraded = sync._upgrades(applymod.Plan([elsewhere]), entry)
         self.assertEqual((plan.changes, upgraded, entry["_upgraded"]), ([], set(), []))
         on_its_path = applymod.Change("settings", "demo", "tick", old["label"], "",
-                                      spec=dict(old, tools={"sh": shutil.which("sh", path=launchd.job_path())}))
+                                      spec=dict(old, tools={"sh": shutil.which("sh", path=backend.job_path())}))
         plan, upgraded = sync._upgrades(applymod.Plan([on_its_path]), entry)
         self.assertEqual(upgraded, {("demo", "tick")})
 
@@ -4299,7 +4299,7 @@ class SyncTests(unittest.TestCase):
 
         self._older_launcher()
         old = state.read_spec("demo", "tick")
-        sh = shutil.which("sh", path=launchd.job_path())
+        sh = shutil.which("sh", path=backend.job_path())
 
         def change(tools):
             return applymod.Change("settings", "demo", "tick", old["label"], "", spec=dict(old, tools=tools))
@@ -4377,7 +4377,7 @@ class SyncTests(unittest.TestCase):
         from vigil import sync
 
         launcher, older = self._older_launcher()
-        with mock.patch.object(launchd.os, "replace", side_effect=OSError("disk full")):
+        with mock.patch.object(backend.os, "replace", side_effect=OSError("disk full")):
             (entry,) = sync.run_once()["folders"]
         self.assertEqual(entry["state"], "failed")
         self.assertEqual(launcher.read_text(), older)
@@ -4486,7 +4486,7 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
         self.assertEqual(sync.last_report()["folders"][0]["state"], "unchanged")
         # a hand edit of the launcher is a conflict: the folder is left alone and named
-        launcher = launchd.launcher_path("demo", "tick")
+        launcher = backend.launcher_path("demo", "tick")
         launcher.write_text(launcher.read_text() + "# edited\n")
         self.commit(self.JOB.replace('"1m"', '"2m"'))
         rep = sync.run_once()
@@ -4725,7 +4725,7 @@ class InterpTests(unittest.TestCase):
                   "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": False,
                   "programs": {}}
         self.assertEqual(interp.interpreter_for(script), sys.executable)  # nothing installed: as before
-        self.assertTrue(launchd.launcher_script(script).startswith(f"#!{sys.executable} -I -S\n"))
+        self.assertTrue(backend.launcher_script(script).startswith(f"#!{sys.executable} -I -S\n"))
         self.assertEqual(main(["python"]), 0)
         lines = interp.install()
         self.assertEqual([interp.binary(k).name for k in ("plain", "granted")], ["vigil-plain", "vigil-granted"])
@@ -4739,7 +4739,7 @@ class InterpTests(unittest.TestCase):
         # a plain job runs on the plain copy, a protected one on the granted copy; the launcher says so
         self.assertEqual(interp.interpreter_for(script), str(interp.binary("plain")))
         self.assertEqual(interp.interpreter_for(dict(script, protected=True)), str(interp.binary("granted")))
-        self.assertTrue(launchd.launcher_script(dict(script, protected=True)).startswith(f"#!{interp.binary('granted')} -I -S\n"))
+        self.assertTrue(backend.launcher_script(dict(script, protected=True)).startswith(f"#!{interp.binary('granted')} -I -S\n"))
         self.assertEqual(interp.kind_of(str(interp.binary("granted"))), "granted")
         self.assertIsNone(interp.kind_of(sys.executable))
         self.assertTrue(interp.install())  # idempotent
@@ -4791,7 +4791,7 @@ class InterpTests(unittest.TestCase):
                   "cwd": str(self.tmp), "timeout_s": None,
                   "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {}, "protected": True,
                   "programs": {}}
-        self.assertTrue(launchd.launcher_script(script).startswith(f"#!{interp.binary('granted')} -I -S\n"))
+        self.assertTrue(backend.launcher_script(script).startswith(f"#!{interp.binary('granted')} -I -S\n"))
         state.write_spec(script)
         lib = self.tmp / "state" / "python" / "granted" / "lib"
         with mock.patch.object(sys, "executable", str(interp.binary("granted"))):
@@ -5117,7 +5117,7 @@ class AgentRunTests(unittest.TestCase):
         wrapper only when an interpreter's first script argument is exactly the launcher's path (or vigil given the
         job); one that names the launcher elsewhere on its command line (`tail -f`, a Python given other code) is not."""
         spec = self.spec()
-        launcher = launchd.launcher_path(spec["project"], spec["job"])
+        launcher = backend.launcher_path(spec["project"], spec["job"])
         launcher.parent.mkdir(parents=True, exist_ok=True)
         launcher.write_text("import time\ntime.sleep(30)\n")
         procs = {"wrapper": [sys.executable, "-I", str(launcher)],
@@ -7302,8 +7302,8 @@ class RunnerTests(unittest.TestCase):
         """The security critic, 2026-11-25, findings 2 and 5: the job's own launcher with VIGIL_TRIGGER=board in the
         environment is a run `vigil stop` recognises, and the trigger reaches the run."""
         state.write_spec(self.spec(["/bin/sleep", "30"]))
-        with mock.patch.object(launchd, "FROM_CHECKOUT", True):
-            launcher = launchd.write_launcher(state.read_spec("demo", "j"))
+        with mock.patch.object(backend, "FROM_CHECKOUT", True):
+            launcher = backend.write_launcher(state.read_spec("demo", "j"))
         proc = subprocess.Popen([str(launcher)], env=dict(os.environ, VIGIL_TRIGGER="board"), start_new_session=True)
         for _ in range(50):
             if state.read_heartbeat("demo", "j").get("state") == "running":
@@ -9385,3 +9385,272 @@ def shlex_q(s: str) -> str:
     import shlex
 
     return shlex.quote(s)
+
+
+def _fake_systemctl(dirpath: Path, units: Path) -> Path:
+    """A systemctl stand-in for `--user` calls: it records each call, keeps the started units in a json file, and
+    answers list-units and show from the unit files in `units` (a started long-lived service runs as pid 4242)."""
+    dirpath.mkdir(parents=True, exist_ok=True)
+    script = dirpath / "systemctl"
+    script.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import sys, json, pathlib, re, fnmatch
+        db = pathlib.Path({str(dirpath / 'active.json')!r})
+        units = pathlib.Path({str(units)!r})
+        active = json.loads(db.read_text()) if db.exists() else []
+        with open({str(dirpath / 'calls.log')!r}, 'a') as f:
+            f.write(' '.join(sys.argv[1:]) + '\\n')
+        assert sys.argv[1] == '--user', sys.argv
+        cmd, args = sys.argv[2], [a for a in sys.argv[3:] if not a.startswith('--')]
+        def desc(name):
+            m = re.search(r'^Description=(.*)$', (units / name).read_text(), re.M)
+            return m.group(1) if m else ''
+        if cmd == 'daemon-reload':
+            pass
+        elif cmd == 'enable':
+            for name in args:
+                if not (units / name).exists():
+                    print(f'Unit file {{name}} does not exist.', file=sys.stderr)
+                    sys.exit(1)
+                active.append(name)
+        elif cmd == 'disable':
+            for name in args:
+                if not (units / name).exists() and name not in active:
+                    print(f'Unit file {{name}} does not exist.', file=sys.stderr)
+                    sys.exit(1)
+                active = [a for a in active if a != name]
+        elif cmd == 'list-units':
+            for name in sorted(p.name for p in units.glob('*') if fnmatch.fnmatch(p.name, args[0])):
+                on = name in active
+                sub = ('waiting' if name.endswith('.timer') else 'running') if on else 'dead'
+                if on or (name.endswith('.service') and (units / (name[:-8] + '.timer')).exists()):
+                    print(f"{{name}} loaded {{'active' if on else 'inactive'}} {{sub}} {{desc(name)}}")
+        elif cmd == 'show':
+            for name in args:
+                print(f'MainPID={{4242 if name in active else 0}}')
+                print(f'Id={{name}}')
+                print()
+        else:
+            sys.exit(2)
+        db.write_text(json.dumps(sorted(set(active))))
+    """))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+class SystemdTests(unittest.TestCase):
+    """The Linux backend, on any platform: the platform reads linux, systemctl is a fake, units go to a temp folder."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.units = self.tmp / "units"
+        self.env = {
+            "VIGIL_STATE_DIR": str(self.tmp / "state"),
+            "VIGIL_SYSTEMD_USER_DIR": str(self.units),
+            "VIGIL_SYSTEMCTL": str(_fake_systemctl(self.tmp / "ctl", self.units)),
+        }
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+        self.addCleanup(self._restore)
+        patcher = mock.patch.object(backend, "_platform", return_value="linux")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.proj = self.tmp / "proj"
+        (self.proj / "vigil").mkdir(parents=True)
+        (self.proj / "tick.sh").write_text("echo tick\n")
+
+    def _restore(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def calls(self) -> list[str]:
+        log = self.tmp / "ctl" / "calls.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def jobs(self, schedule: str | None, extra: str = ""):
+        body = 'project = "demo"\n'
+        if schedule is not None:
+            body += textwrap.dedent(f"""\
+                [job.tick]
+                kind = "script"
+                run = ["/bin/sh", "tick.sh"]
+                host = "any"
+                owner = "role:dev"
+                why = "test"
+            """) + schedule + "\n" + extra + "\n"
+        (self.proj / "vigil" / "jobs.toml").write_text(body)
+        return load(self.proj / "vigil" / "jobs.toml")
+
+    def spec(self, schedule: str, extra: str = "") -> dict:
+        return self.jobs(schedule, extra).jobs[0].to_spec()
+
+    def files(self, schedule: str, extra: str = "") -> dict[str, str]:
+        from vigil import systemd
+
+        return {k: v.decode() for k, v in systemd._split(backend.render(self.spec(schedule, extra))).items()}
+
+    def test_the_platform_picks_the_backend(self):
+        from vigil import systemd
+
+        self.assertEqual(backend.name(), "systemd")
+        self.assertIs(backend._module(), systemd)
+        self.assertEqual(backend.unit_paths("vigil.demo.tick"),
+                         [self.units / "vigil-demo-tick.service", self.units / "vigil-demo-tick.timer"])
+        with mock.patch.object(backend, "_platform", return_value="darwin"):
+            self.assertEqual(backend.name(), "launchd")
+            self.assertIs(backend._module(), launchd)
+            self.assertEqual(backend.unit_path("vigil.demo.tick").suffix, ".plist")
+        with mock.patch.object(backend, "_platform", return_value="win32"):
+            self.assertIsNone(backend.name())
+            with self.assertRaises(SystemExit):
+                backend.require_supported()
+
+    def test_a_sandbox_is_the_systemd_variables_outside_the_users_unit_folders(self):
+        from vigil import config
+
+        self.assertTrue(config.sandboxed())
+        home = self.tmp / "home"
+        for k, v in (("VIGIL_SYSTEMD_USER_DIR", str(home / ".config" / "systemd" / "user")),
+                     ("VIGIL_SYSTEMD_USER_DIR", str(home / ".local" / "share" / "systemd" / "user")),
+                     ("VIGIL_SYSTEMCTL", "/usr/bin/systemctl")):
+            with mock.patch.dict(os.environ, {k: v}), mock.patch.object(config, "_account_home", return_value=home):
+                self.assertFalse(config.sandboxed(), v)
+        with mock.patch.dict(os.environ):
+            os.environ.pop("VIGIL_SYSTEMCTL")
+            self.assertFalse(config.sandboxed())
+
+    def test_an_interval_is_a_timer_from_load_and_from_each_start(self):
+        f = self.files('every = "5m"')
+        self.assertEqual(sorted(f), ["vigil-demo-tick.service", "vigil-demo-tick.timer"])
+        service, timer = f["vigil-demo-tick.service"], f["vigil-demo-tick.timer"]
+        launcher = backend.launcher_path("demo", "tick")
+        self.assertIn(f'ExecStart="{launcher}"\n', service)
+        self.assertIn("Description=vigil job demo/tick\n", service)
+        self.assertIn(f"WorkingDirectory={self.proj.resolve()}\n", service)
+        self.assertIn(f'"VIGIL_STATE_DIR={state.state_root()}"', service)
+        self.assertIn("StandardOutput=append:", service)
+        self.assertNotIn("Restart=", service)
+        self.assertNotIn("[Install]", service)  # the timer starts it, not the login
+        self.assertIn("OnActiveSec=300\nOnUnitActiveSec=300\n", timer)
+        self.assertNotIn("OnBootSec", timer)  # a boot time already past at load would fire at once
+        self.assertNotIn("Persistent", timer)  # it applies to OnCalendar only
+        self.assertIn("Unit=vigil-demo-tick.service\n", timer)
+        self.assertIn("WantedBy=timers.target", timer)
+
+    def test_a_calendar_is_on_calendar_and_persistent(self):
+        timer = self.files('calendar = [{ hour = 9, minute = 30, weekday = 1 }, { day = 1, hour = 0, minute = 0 }]'
+                           )["vigil-demo-tick.timer"]
+        self.assertIn("OnCalendar=Mon *-*-* 09:30:00\nOnCalendar=*-*-01 00:00:00\nPersistent=true\n", timer)
+        self.assertIn("OnCalendar=*-*-* 07:05:00\n", self.files('at = "07:05"')["vigil-demo-tick.timer"])
+        self.assertIn("OnCalendar=Sun *-*-* *:15:00\n",
+                      self.files('calendar = { minute = 15, weekday = 7 }')["vigil-demo-tick.timer"])
+
+    def test_keepalive_and_a_watch_loop_restart_with_the_delay_and_run_at_load(self):
+        f = self.files("keepalive = true", 'restart_delay = "30s"')
+        self.assertEqual(sorted(f), ["vigil-demo-tick.service"])
+        service = f["vigil-demo-tick.service"]
+        self.assertIn("StartLimitIntervalSec=0\n", service)
+        self.assertIn("Restart=always\nRestartSec=30\n", service)
+        self.assertIn("[Install]\nWantedBy=default.target\n", service)
+        (self.proj / "watch.sh").write_text("exit 1\n")
+        watch = self.files('when = "precheck"', 'precheck = ["/bin/sh", "watch.sh"]')
+        self.assertEqual(sorted(watch), ["vigil-demo-tick.service"])
+        self.assertIn("Restart=always\nRestartSec=10\n", watch["vigil-demo-tick.service"])
+
+    def test_run_at_load_and_a_one_off_enable_the_service_beside_the_timer(self):
+        f = self.files('every = "1h"', "run_at_load = true")
+        self.assertIn("WantedBy=default.target", f["vigil-demo-tick.service"])
+        self.assertNotIn("Restart=", f["vigil-demo-tick.service"])
+        when = (dt.datetime.now() + dt.timedelta(days=2)).replace(second=0, microsecond=0)
+        once = self.files(f'at = "{when:%Y-%m-%d %H:%M}"\nonce = true')
+        self.assertIn(f"OnCalendar=*-{when:%m-%d %H:%M}:00\nPersistent=true", once["vigil-demo-tick.timer"])
+        self.assertIn("WantedBy=default.target", once["vigil-demo-tick.service"])
+
+    def test_install_update_and_remove_through_systemctl(self):
+        plan = applymod.plan(self.jobs('every = "1m"'))
+        self.assertEqual([c.action for c in plan.changes], ["add"])
+        applymod.execute(plan)
+        service, timer = backend.unit_paths("vigil.demo.tick")
+        self.assertTrue(service.exists() and timer.exists())
+        for p in (service, timer):
+            self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
+        self.assertIn("--user daemon-reload", self.calls())
+        self.assertIn("--user enable --now vigil-demo-tick.timer", self.calls())
+        self.assertEqual(backend.loaded_labels(), {"vigil.demo.tick": None})
+        self.assertEqual([c.action for c in applymod.plan(self.jobs('every = "1m"')).changes], ["unchanged"])
+
+        plan = applymod.plan(self.jobs('every = "2m"'))
+        self.assertEqual([c.action for c in plan.changes], ["update"])
+        self.assertTrue(plan.changes[0].detail.startswith("systemd unit changes"), plan.changes[0].detail)
+        self.assertIn("+OnActiveSec=120", plan.changes[0].plist_diff)
+        applymod.execute(plan)
+        self.assertIn("--user disable --now --no-block vigil-demo-tick.timer vigil-demo-tick.service", self.calls())
+        self.assertIn("OnUnitActiveSec=120", timer.read_text())
+        self.assertIn("vigil.demo.tick", backend.loaded_labels())
+
+        # a scheduled job turned keepalive: its timer is stopped and removed, its service enabled and running
+        applymod.execute(applymod.plan(self.jobs("keepalive = true")))
+        self.assertFalse(timer.exists())
+        self.assertIn("--user disable --now vigil-demo-tick.timer", self.calls())
+        self.assertEqual(self.calls()[-1], "--user enable --now vigil-demo-tick.service")
+        self.assertEqual(backend.loaded_labels(), {"vigil.demo.tick": 4242})
+
+        plan = applymod.plan(self.jobs(None))
+        self.assertEqual([c.action for c in plan.changes], ["remove"])
+        applymod.execute(plan)
+        self.assertFalse(service.exists())
+        self.assertFalse(backend.launcher_path("demo", "tick").exists())
+        self.assertEqual(backend.loaded_labels(), {})
+        self.assertEqual(state.installed_specs("demo"), [])
+
+    def test_a_hand_edited_unit_is_a_conflict(self):
+        applymod.execute(applymod.plan(self.jobs('every = "1m"')))
+        timer = backend.unit_paths("vigil.demo.tick")[1]
+        timer.write_text(timer.read_text().replace("OnActiveSec=60", "OnActiveSec=1"))
+        plan = applymod.plan(self.jobs('every = "1m"'))
+        self.assertEqual([c.action for c in plan.changes], ["conflict"])
+        self.assertIn("edited by hand", plan.changes[0].detail)
+
+    def test_a_unit_name_two_jobs_share_is_refused(self):
+        from vigil import systemd
+
+        base = self.spec('every = "1m"')
+        mine = {**base, "project": "demo", "job": "tick-x", "label": "vigil.demo.tick-x"}
+        clash = {**base, "project": "demo-tick", "job": "x", "label": "vigil.demo-tick.x"}
+        self.assertEqual(systemd.unit_base(mine["label"]), systemd.unit_base(clash["label"]))
+        backend.write_installed(mine["label"], backend.render(mine))
+        with self.assertRaisesRegex(RuntimeError, "share the unit name"):
+            backend.write_installed(clash["label"], backend.render(clash))
+
+    def test_no_listing_is_unknown_and_status_says_when_lingering_is_off(self):
+        import pwd
+
+        from vigil import systemd
+
+        with mock.patch.dict(os.environ, {"VIGIL_SYSTEMCTL": str(self.tmp / "missing")}):
+            self.assertIsNone(backend.loaded_labels())
+            self.assertFalse(backend.unload("vigil.demo.tick"))
+        linger = self.tmp / "linger"
+        linger.mkdir()
+        with mock.patch.object(systemd, "LINGER_DIR", linger):
+            notes = statusmod.collect()["scheduler"]
+            self.assertEqual(notes["name"], "systemd")
+            self.assertIn("loginctl enable-linger", notes["notes"][0])
+            self.assertIn("vigil never runs it", notes["notes"][0])
+            (linger / pwd.getpwuid(os.getuid()).pw_name).touch()
+            self.assertEqual(statusmod.collect()["scheduler"]["notes"], [])
+
+    def test_protected_and_vigil_python_say_not_needed_on_linux(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["python", "install"]), 0)
+        self.assertIn("not needed on Linux", out.getvalue())
+        self.assertIn("not needed on Linux", applymod.spec_summary({**self.spec('every = "1h"'), "protected": True}))
