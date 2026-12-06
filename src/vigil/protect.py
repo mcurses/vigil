@@ -9,7 +9,6 @@ import os
 import shlex
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from vigil import config
@@ -105,9 +104,23 @@ def state() -> str | None:
         return "unprotected"
     except OSError:
         return "changed"
+    if not _root_owned(t):  # a file or folder the account owns is one a session could rewrite
+        return "changed"
     if data == render().encode():
         return "protected"
     return "protected_claude" if data == render(True).encode() else "changed"
+
+
+def _owner_uid(path: Path) -> int | None:
+    """The uid owning path, None when it cannot be read. A test patches this where it cannot chown."""
+    try:
+        return path.stat().st_uid
+    except OSError:
+        return None
+
+
+def _root_owned(t: Path) -> bool:
+    return all(_owner_uid(p) == 0 for p in (t, t.parent, t.parent.parent))
 
 
 def status_line() -> str | None:
@@ -119,8 +132,8 @@ def status_line() -> str | None:
             "changed": "changed since vigil wrote it (vigil protect)", None: None}[st]
 
 
-def _run_sudo(script: str, args: list[str]) -> None:
-    res = subprocess.run([*_sudo(), "sh", "-c", script, "vigil-protect", *args])
+def _run_sudo(script: str, args: list[str], stdin: bytes | None = None) -> None:
+    res = subprocess.run([*_sudo(), "sh", "-c", script, "vigil-protect", *args], input=stdin)
     if res.returncode != 0:
         raise ProtectError(f"sudo failed (exit {res.returncode}); nothing was changed that vigil can vouch for")
 
@@ -174,18 +187,17 @@ def install(ask=None, claude_settings: bool = False) -> list[str]:
     print("\n".join(lines))
     if not _confirm("write it?", ask):
         return ["nothing written"]
-    with tempfile.TemporaryDirectory() as tmp:
-        src = Path(tmp) / DROPIN
-        src.write_text(text)
-        if not isinstance(json.loads(src.read_text()), dict):  # a malformed managed file stops Claude Code from starting
-            raise ProtectError("the generated file is not a JSON object; nothing written")
-        _run_sudo('install -d -m 755 "$1" && install -m 644 "$2" "$3"', [str(t.parent), str(src), str(t)])
+    if not isinstance(json.loads(text), dict):  # a malformed managed file stops Claude Code from starting
+        raise ProtectError("the generated file is not a JSON object; nothing written")
+    _run_sudo('install -d -m 755 "$1" && cat > "$2.new" && chmod 644 "$2.new" && mv "$2.new" "$2"',
+              [str(t.parent), str(t)], stdin=text.encode())
     try:
         back = t.read_bytes()
     except OSError as e:
         raise ProtectError(f"wrote {t} but cannot read it back: {e}") from None
     if sha(back) != sha(text):
-        raise ProtectError(f"{t} differs from what vigil wrote (sha {sha(back)[:12]}, expected {sha(text)[:12]})")
+        raise ProtectError(f"{t} differs from what vigil wrote (sha {sha(back)[:12]}, expected {sha(text)[:12]}): "
+                           "run `vigil protect off` now")
     return [f"written and read back: {t} (sha {sha(back)[:12]}, mode 644, root's)"]
 
 
