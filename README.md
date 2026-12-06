@@ -526,7 +526,7 @@ vigil cannot record (see above). `--scripts` loosens nothing on it.
 
 `vigil trust <folder> --scripts` says, before the yes: "This consent covers script jobs only: a commit here, by you or
 by a session, runs as you outside any session's sandbox, within five minutes" (and, while the granted interpreter
-exists, that such a job can also read your protected data), "It cannot start an agent that acts without asking", and
+exists, that such a job can also read your protected data), "an agent job, or a job that declares the session it wakes, waits for your `vigil apply` on a terminal; a script can still start one itself" (an unattended agent job needs the full `vigil trust`), and
 that a change arriving by pull, merge or rebase waits for you. A file with an unattended job is refused up front.
 `--yes` (a tool that asked in its own words) may grant `--scripts`, never an agent job.
 
@@ -550,7 +550,7 @@ guard against a pull you did not look at, not against someone working against yo
 
 **What consent protects, honestly.** Consent decides which folder's commits may change what runs as you. It does not
 stop someone with commit rights there (their commit, once here, is yours), nor a session on this Mac that edits vigil's
-files (the config, the state folder; `vigil protect` narrows that). A commit by a session, in a folder whose consent
+files (the config, the state folder). `vigil protect` narrows that for the config only: the state folder (heads, holds, the undo mark, the applied record) is not covered. A commit by a session, in a folder whose consent
 the tick follows, runs outside that session's sandbox: it runs as you, from launchd.
 
 **The applied record.** Each change the tick applies in a `--scripts` or fully trusted folder is one line in

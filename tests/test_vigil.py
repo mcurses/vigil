@@ -4810,7 +4810,10 @@ class ScriptsConsentTests(unittest.TestCase):
         text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True))
         self.assertIn("a commit here, by you or by a session, runs as you outside any session's sandbox, within five "
                       "minutes", text)
-        self.assertIn("It cannot start an agent that acts without asking", text)
+        self.assertIn("An agent job, or a job that declares the session it wakes, waits for your `vigil apply` on a terminal; "
+                      "a script can still start one itself", text)
+        self.assertIn("An unattended agent job needs the full `vigil trust`", text)
+        self.assertNotIn("cannot start an agent", text)
         self.assertIn("by pull, merge or rebase waits", text)
         self.assertNotIn("someone else's commits runs too", text)
         text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True, follow_pulls=True))
@@ -8122,6 +8125,18 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(line.endswith(" — " + "y" * WHY_MAX), line[-40:])
         self.assertFalse(hasattr(setupmod, "project_name"))
 
+    def test_a_cwd_with_a_newline_is_refused_and_never_reaches_a_unit_file(self):
+        from vigil import systemd
+        from vigil.jobfile import load
+
+        d = self.repo("nu")
+        f = d / "vigil" / "jobs.toml"
+        f.write_text(self.JOB.format(name="nu").replace('kind = "script"', 'kind = "script"\ncwd = "/tmp\\nExecStartPre=/bin/x"'))
+        with mock.patch.object(systemd, "render") as render:
+            with self.assertRaisesRegex(JobFileError, "cwd must be one line without control characters"):
+                load(f)
+        render.assert_not_called()
+
     def test_the_schedule_and_kind_cannot_write_lines_into_the_question(self):
         """The security review of 2026-11-17, sixth run, finding 2: `calendar`, `every`, `at` and `kind` went into the
         trust question as written, so a job file could print its own paragraph ("Safe to trust.") and push the true
@@ -9266,6 +9281,9 @@ class ProtectTests(unittest.TestCase):
         self.env["VIGIL_STATE_DIR"] = str(self.tmp / "state")
         self._old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
+        self.owner = mock.patch("vigil.protect._owner_uid", return_value=0)  # a test cannot chown to root
+        self.owner.start()
+        self.addCleanup(self.owner.stop)
         self.target = self.managed / "managed-settings.d" / "vigil.json"
 
     def install_spec(self, project, job, extra):
@@ -9380,6 +9398,36 @@ class ProtectTests(unittest.TestCase):
         self.target.write_text("{}\n")
         self.assertEqual(protect.state(), "changed")
         self.assertIn("changed since vigil wrote it", protect.status_line())
+
+    def test_a_file_or_folder_not_owned_by_root_is_changed(self):
+        from vigil import protect
+
+        self.run_cli("protect")
+        self.assertEqual(protect.state(), "protected")
+        for bad in (self.target, self.target.parent, self.managed):
+            with mock.patch("vigil.protect._owner_uid", side_effect=lambda p, bad=bad: 501 if p == bad else 0):
+                self.assertEqual(protect.state(), "changed", bad)
+
+    def test_the_bytes_go_on_sudos_stdin_and_a_mismatch_says_to_turn_it_off(self):
+        from vigil import protect
+
+        calls = []
+        real = subprocess.run
+
+        def spy(argv, **kw):
+            calls.append((argv, kw.get("input")))
+            return real(argv, **kw)
+
+        with mock.patch("vigil.protect.subprocess.run", side_effect=spy):
+            self.run_cli("protect")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][1], protect.render().encode())
+        self.assertNotIn(protect.render(), " ".join(calls[0][0]))
+        self.assertEqual(list(self.target.parent.glob("*.new")), [])
+        with mock.patch("vigil.protect.sha", side_effect=lambda x: "a" if isinstance(x, str) else "b"):
+            code, _, err = self.run_cli("protect")
+        self.assertEqual(code, 1)
+        self.assertIn("run `vigil protect off` now", err)
 
     def test_status_prints_the_line(self):
         from unittest import mock
@@ -9769,6 +9817,14 @@ class HoldsTests(unittest.TestCase):
         execute("unchanged")
         self.assertEqual(len(holds.summary()["open"]), 1)
 
+    def test_a_start_line_without_a_zone_does_not_break_the_summary(self):
+        from vigil import holds
+
+        d = state.ensure_dir(state.job_dir("demo", "ann"))
+        (d / "holds.jsonl").write_text(json.dumps({"start": "2026-12-05T12:00:00", "cause": "program", "detail": "p"}) + "\n")
+        out = holds.summary(now=t("2026-12-06T12:00:00"))
+        self.assertEqual(out["open"], [])
+
     def test_the_summary_lists_open_holds_and_totals_the_window(self):
         from vigil import holds
 
@@ -10021,6 +10077,27 @@ class SystemdTests(unittest.TestCase):
         with mock.patch.dict(os.environ):
             os.environ.pop("VIGIL_SYSTEMCTL")
             self.assertFalse(config.sandboxed())
+
+    def test_the_xdg_unit_folders_are_the_real_managers_too(self):
+        from vigil import config
+
+        home = self.tmp / "home"
+        for env, units in (({"XDG_RUNTIME_DIR": str(self.tmp / "run")}, self.tmp / "run" / "systemd" / "user"),
+                           ({"XDG_CONFIG_HOME": str(self.tmp / "cfg")}, self.tmp / "cfg" / "systemd" / "user")):
+            with mock.patch.dict(os.environ, {**env, "VIGIL_SYSTEMD_USER_DIR": str(units)}), \
+                    mock.patch.object(config, "_account_home", return_value=home):
+                self.assertFalse(config.sandboxed(), env)
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.tmp / "cfg")}), \
+                mock.patch.object(config, "_account_home", return_value=home):
+            self.assertTrue(config.sandboxed())
+
+    def test_the_default_control_program_is_absolute(self):
+        from vigil import systemd
+
+        with mock.patch.dict(os.environ):
+            os.environ.pop("VIGIL_SYSTEMCTL")
+            self.assertEqual(systemd._systemctl(), "/usr/bin/systemctl")
+        self.assertEqual(systemd._systemctl(), os.environ["VIGIL_SYSTEMCTL"])
 
     def test_an_interval_is_a_timer_from_load_and_from_each_start(self):
         f = self.files('every = "5m"')

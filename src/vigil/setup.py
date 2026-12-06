@@ -148,8 +148,8 @@ def question(folder: Path, jobs: list[dict], scripts: bool = False, follow_pulls
 # the words of `vigil trust --scripts`, the narrower consent
 SCRIPTS_WORDS = ("This consent covers script jobs only: a commit here, by you or by a session, runs as you outside any "
                  "session's sandbox, within five minutes")
-NO_AGENT_WORDS = ("It cannot start an agent that acts without asking: an agent job here waits for your `vigil apply` on a "
-                  "terminal, and one that would act without a prompt needs the full `vigil trust`")
+NO_AGENT_WORDS = ("An agent job, or a job that declares the session it wakes, waits for your `vigil apply` on a terminal; "
+                  "a script can still start one itself. An unattended agent job needs the full `vigil trust`")
 PULLS_WAIT_WORDS = "A change that reaches this folder by pull, merge or rebase waits for your `vigil apply` on a terminal"
 PULLS_WORDS = "With --follow-pulls, code that arrives here from someone else's commits runs too"
 
@@ -200,7 +200,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         acting = [j["name"] for j in jobs if j["unattended"]]
         if acting:
             raise SetupError(f"{', '.join(acting)} would act as you without a prompt: that needs the full `vigil trust "
-                             f"{config.short(folder)}`; --scripts cannot start an agent that acts without asking")
+                             f"{config.short(folder)}`; --scripts does not cover it")
     seen = sync.trust_snapshot(folder)  # the bytes the question shows: the tick applies those and no others
     text = question(folder, jobs, scripts=scripts, follow_pulls=follow_pulls)
     if print_only:
