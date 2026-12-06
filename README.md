@@ -474,7 +474,12 @@ symlink (git does not gate its target), and a folder that is not inside a git re
 pass says so. A folder with no `.git` in it or above it is no repository (an installed tool's own folder): `vigil trust` records the sha of each file the tick would load there (the job file, briefs, the scripts the jobs start from, an agent's folder Claude files), and the tick applies those bytes only; a changed file is held, shown in `vigil sync` and `vigil status`, until `vigil trust` runs again (a folder trusted by a vigil before 0.7.13 has no record and is held the same way); where a `.git` exists and git fails, the folder reads uncommitted ("git failed: …") and nothing is applied. Nothing is forced: a conflict (a launcher edited by hand, a
 job installed from another folder, an agent whose session would work outside its repo) leaves the whole folder
 untouched, and the folder shows in `vigil sync`, in `vigil status` and under "Needs a look" on the boards until a
-person resolves it there with `vigil apply`. Six things a commit alone never loads, because consent by folder never
+person resolves it there with `vigil apply`. A change that waits for your yes holds only its own job where the tick
+can tell which job it touches (the job's recorded spec, scripts, brief or Claude files: a job turning protected, an
+agent job of a `--scripts` folder, an undone job, a job's untracked local files), and the other jobs' changes are
+applied in the same pass; the whole folder waits where it cannot tell (a conflict, a pull where pulls wait, an undone
+job that left the file, a job file that does not load, an uncommitted file). Every hold line says how many jobs it
+stops: "holds 1 of 3 jobs: demo/bot: ..." or "holds the folder's 3 jobs: ...". Six things a commit alone never loads, because consent by folder never
 named them: a job turning `protected = true` (it would run on the Full Disk Access interpreter), an agent job turning
 unattended (`auto`, `bypassPermissions` or `dontAsk`, new or changed from an attended mode: the folder's yes may have been given
 when no job there acted without a prompt), and a folder's Claude files that run commands (a hook, a settings key not
@@ -536,17 +541,24 @@ its kind, never by the commit's author field, which anyone can set:
 
 | Reflog kind | Counts as |
 |---|---|
-| `commit`, `commit (amend)`, `commit (initial)`, `cherry-pick` | a commit made here: followed |
-| `pull`, `merge`, `rebase`, `reset`, `checkout`, `commit (merge)`, and any other kind | arrived from elsewhere: waits |
+| `commit`, `commit (amend)`, `commit (initial)` | a commit made here: followed |
+| `pull`, `merge`, `rebase`, `reset`, `checkout`, `cherry-pick`, `commit (merge)`, and any other kind | arrived from elsewhere: waits |
 | no recorded commit, or the recorded one no longer in the reflog | arrived from elsewhere: waits |
 
-A change that arrived from elsewhere waits, with the folder `held` and the command that loads it, until a terminal
-`vigil apply`, unless the folder is in `follow_pulls` (`vigil trust <folder> --scripts --follow-pulls`, which says
-"code that arrives here from someone else's commits runs too"; the person's yes on a terminal, never `--yes`). Plain
+A change that arrived from elsewhere holds the whole folder, with the folder `held` ("holds the folder's 3 jobs: a
+change reached the folder by pull (lib.sh) ...", naming the files `git diff --name-only` lists since the recorded
+commit) and the command that loads it, until a terminal `vigil apply`, unless the folder is in `follow_pulls`
+(`vigil trust <folder> --scripts --follow-pulls`, which says "code that arrives here from someone else's commits runs
+too"; the person's yes on a terminal, never `--yes`). The hold is the folder's, changed plan or not, because a pulled
+file may be a helper a script sources or imports, which vigil records for no job: every scheduled fire of the folder's
+jobs is refused while it lasts, and no apply without a person at a terminal (the tick, `--yes`, `--all`, `vigil trust
+--yes`) records the folder's head past the pull. Plain
 `vigil trust <folder> --follow-pulls` writes `follow_pulls` for a fully trusted folder as well; a fully trusted folder
-does not hold pulls today, so there it is recorded and changes nothing yet. The reflog is a local file: it tells a
-`git pull` from a commit made here, but a session or a program on this Mac can rewrite it on purpose, so it is a
-guard against a pull you did not look at, not against someone working against you on this Mac.
+does not hold pulls today, so there it is recorded and changes nothing yet. A commit made here of content fetched from
+elsewhere (`git merge --squash` then `git commit`, `git checkout <ref> -- <path>` then a commit, a submodule bump)
+counts as made here: the reflog sees a commit. The reflog check catches an accidental pull; it is no wall against a
+session that means to get round it (it can commit the same content itself, or rewrite the reflog). It is a guard
+against a pull you did not look at, not against someone working against you on this Mac.
 
 **What consent protects, honestly.** Consent decides which folder's commits may change what runs as you. It does not
 stop someone with commit rights there (their commit, once here, is yours), nor a session on this Mac that edits vigil's
@@ -562,8 +574,11 @@ report; it carries no wording of its own.
 **Undo.** `vigil undo <job>`, on a terminal only, takes the job out of launchd, stops a run that is going, and marks
 the job held "undone by the person: <the change>" (the tick's last applied change of that job, from the record). It
 touches neither the repository nor the job's files and never runs an older version: the tick does not load the job
-again and a fire is refused, until your `vigil apply` in the folder on a terminal lifts it. The history of holds
-records it as `held_change`, ended by `apply`. A per-job `hold = "always"` (a job the tick never follows) is not built.
+again and a fire is refused, until your `vigil apply` in the folder on a terminal lifts it. `vigil status` shows it
+on the job's line as "held: undone by you, Sun 14:03". The job's hold is its own: the tick applies the folder's other
+jobs' changes in the same pass. Two shapes of the same job under another name wait too: a commit that takes the undone
+job out of the file holds the whole folder (a job added with it may be the same one renamed), and a new job whose `run`
+is the undone job's is held. The history of holds records it as `held_change`, ended by `apply`. A per-job `hold = "always"` (a job the tick never follows) is not built.
 
 ## Commands
 
@@ -671,8 +686,10 @@ the record in `holds.jsonl` in the job's state folder, append-only: one line whe
 of `program`, `brief`, `folder_files`, `consent`, `held_change`, and the refusal as `detail`) and one when it closes
 (`end`, `ended_by` one of `apply`, `tick`, `trust`, `cleared`, and `runs`, the refused runs of the episode, the
 deduplicated repeats included). It closes when a `vigil apply`, the tick or `vigil trust` records the job, or at the
-first run that is no longer refused for a hold. The tick's own folder holds (a folder in `held` or `conflict` in the
-tick's report) are kept the same way in the tick's folder, with a `folder` key on both lines. `vigil status` prints one
+first run that is no longer refused for a hold. The tick's own folder holds (a folder held or in `conflict` whole in
+the tick's report) are kept the same way in the tick's folder, with a `folder` key on both lines. A job the tick holds
+alone while it applies the folder's other jobs is kept in that job's own file with `"by": "tick"` on both lines; a run
+of the job's installed version does not close it, only an apply that records the job or a pass that no longer holds it. `vigil status` prints one
 line when a hold is open or one closed in the last 7 days ("waited for you: 2 holds open (longest 5d, consent); 7 days:
 4 holds, 31h, 212 refused runs"), and "Needs a look" on both boards carries the same words as one item; on a quiet
 week neither shows anything. `vigil status --json` has it as `holds`. The record changes nothing about what a run does.
