@@ -13,8 +13,9 @@ add colour and spacing to them.
   1. acts without a prompt, and as which account: every such job on this one line, a job without any check
      (bypassPermissions) first;
   2. may run any command: every job whose rules allow any command, or hold a rule shown as written, on this one line,
-     right after the first; such a job says its other rules here too, and each rule that lets it run any command is
-     named, never counted;
+     right after the first; such a job says its other rules here too. A rule shown as written is named once, at most
+     3 per job; past that the line says "and N more", its bracket gives the count of rules and the one command that
+     shows all, and the line still says the job may run any command;
      a Claude file that carries a command (a hook, an MCP server, a status line) counts as any command too: one line
      for every such job, directly under the rules one, naming the file and the kind, never counted away;
      then, of the same rank: may run named commands (one line for every job) and may edit files (one line);
@@ -25,7 +26,8 @@ add colour and spacing to them.
      says its reads on that line, so a read-only folder does not carry the same mark as a writing one.
 - A line naming several jobs says after it where each job's rules come from ("ann: ls in .claude/settings.json; bob:
   cat in .claude/settings.json").
-- In `vigil setup` each job is named with its folder (`shop/nightly`), and the row of a folder says which of its jobs
+- In `vigil setup` each job is named by its folder as the row shows it (`~/code/shop/nightly`, so two folders with the same last name
+  stay apart), and the row of a folder says which of its jobs
   act without a prompt or may run any command. `vigil apply --all` names each job with its project.
 - A line too long for the screen wraps under its mark with a hanging indent; it is never cut. A job's description
   wraps under its column.

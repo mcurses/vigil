@@ -8,8 +8,9 @@ gravest kind first; at most three kinds, then a count:
 1. a job acts without a prompt, and as which account: one line for every such job, the jobs without any check
    named first;
 2. it may run any command: one line for every job whose rules allow any command or hold a rule shown as written; the
-   job's other rules are said on it too. Neither this line nor the first is ever behind the count, and every rule on
-   it that lets a job run any command is named, never counted. A Claude file that carries a command (a hook, an MCP
+   job's other rules are said on it too. Neither this line nor the first is ever behind the count. A rule shown as
+   written is named once on it, at most RAW_SHOWN (3) per job; past that the line says how many more there are and
+   gives the one command that shows all, and still says the job may run any command. A Claude file that carries a command (a hook, an MCP
    server, a status line) counts as any command too: one line for every such job, directly under the rules one, naming
    the file and the kind, never counted away. Then the narrower kinds of the same rank: named commands (one line) and
    edit files (one line);
@@ -55,6 +56,7 @@ SCRIPTS_CONSENT = (
     "code that arrives here from someone else's commits runs too.")
 PULLS_LINE = "With --follow-pulls, code that arrives here from someone else's commits runs too."
 
+RAW_SHOWN = 3  # rules shown as written that a marked line names per job; the rest are counted, with the command
 RAW_MAX = 60  # a rule shown as written: one line, cut, so a settings file cannot write the screen's own lines
 
 
@@ -320,22 +322,18 @@ def _short_rule(rule: str) -> str:
     return m.group(1).lower()
 
 
-def _source(rules: list, command: str, keep: list = ()) -> tuple[str, str] | str:
+def _source(rules: list, command: str) -> tuple[str, str] | str:
     """Where a job's part of a marked line comes from: (its rules by name, their files) for up to three rules, else
-    their count and `-v`; the rules in `keep` (those that let it run any command) are named, never counted."""
+    their count and the command that shows them."""
     if len(rules) <= 3:
         return (", ".join(dict.fromkeys(_short_rule(r) for _f, r in rules)),
                 ", ".join(dict.fromkeys(f for f, _r in rules)))
-    kept = list(dict.fromkeys(_short_rule(r) for _f, r in rules if (_f, r) in keep))
-    n = len([x for x in rules if x not in keep])
-    if not kept:
-        return f"{len(rules)} rules: `{command}`"
-    return f"{', '.join(kept)} and {n} more rule{'s' if n != 1 else ''}: `{command}`"
+    return f"{len(rules)} rules: `{command}`"
 
 
 def _bracket(parts: list[dict], command: str) -> str:
     """The bracket after a marked line of rules: for one job its rules and files, for several each job's."""
-    said = [(p["name"], _source(p["rules"], command, p["keep"])) for p in parts if p["rules"]]
+    said = [(p["name"], _source(p["rules"], command)) for p in parts if p["rules"]]
     if not said:
         return ""
     if len(parts) == 1:
@@ -347,14 +345,19 @@ def _bracket(parts: list[dict], command: str) -> str:
 
 def _rules_line(kind: str, parts: list[dict], command: str) -> dict:
     """One marked line for one kind of rules (`any`, `named`, `edit`, `reads`), naming every job it holds for: what
-    they may do (every rule shown as written is named, never counted), then where each job's rules come from."""
+    they may do (a rule shown as written is named, up to RAW_SHOWN per job, then counted), then where each job's rules come from."""
     wide = any(p["any"] for p in parts)
     runs = list(dict.fromkeys(r for p in parts for r in p["runs"]))
     verbs = (["run any command"] if wide else []) + ([f"run {join_and(runs)}"] if runs and not wide else [])
     verbs += ["edit files"] if any(p["edit"] for p in parts) else []
-    verbs += [f"use {r}" for r in dict.fromkeys(r for p in parts for r in p["raw"])]
+    every = list(dict.fromkeys(r for p in parts for r in p["raw"]))
+    shown = list(dict.fromkeys(r for p in parts for r in p["raw"][:RAW_SHOWN]))
+    more = len(every) - len(shown)
+    verbs += ["run any command"] if more and not wide and "run any command" not in verbs else []  # the limit hides no kind
+    verbs += [f"use {', '.join(shown) + f' and {more} more' if more else join_and(shown)}"] if shown else []
     verbs += [_reads([w for p in parts for w in p["reads"]])]
     names = [p["name"] for p in parts]
+    # past RAW_SHOWN the job has more than three rules, so its bracket gives their count and the command for all
     text = f"{join_and(names)} may {join_and(verbs)} as you without asking{_bracket(parts, command)}"
     return {"rank": 5 if kind == "reads" else 2, "wide": kind == "any", "text": text, "names": names, "rules": True}
 
@@ -364,14 +367,14 @@ def _rule_parts(name: str, c: dict) -> dict:
     written) says all its rules on that line; else named commands and edits are a line each, and its reads join the
     first of them; a job that only reads is on the reads line."""
     def part(rules, **said):
-        return dict({"name": name, "any": False, "runs": [], "edit": False, "raw": [], "reads": [], "keep": []},
+        return dict({"name": name, "any": False, "runs": [], "edit": False, "raw": [], "reads": []},
                     rules=[(f, r) for f, r, *_ in rules], **said)
 
     each = c["each"]
     reads = [e for e in each if e[2] in ("read files", "read the web")]
     if any(e[3] for e in each):
         return {"any": part(each, any="run any command" in c["words"], edit="edit files" in c["words"],
-                            raw=c["raw"], reads=c["reads"], keep=[(f, r) for f, r, _w, wide in each if wide],
+                            raw=c["raw"], reads=c["reads"],
                             runs=[w[4:] for w in c["words"] if w.startswith("run ") and w != "run any command"])}
     out = {}
     named = [e for e in each if (e[2] or "").startswith("run ")]
@@ -426,7 +429,7 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
     first (`ordered`). Each is {rank, text, names} and what kind of line it is (rules, wide, files, protected,
     account); the line for the jobs that act without a prompt also has its `parts`. `command` is where the full list
     of rules is, named when a job has more than three. A caller that shows jobs of several folders names each view
-    `folder/job`."""
+    `~/code/folder/job`, the folder as its row shows it."""
     acting: dict = {}  # (gravity, script, mode, account, model) -> the names: the parts of the one rank-1 line
     kinds: dict = {"any": [], "named": [], "edit": [], "reads": []}  # kind -> each job's part of that one line
     out: list[dict] = []

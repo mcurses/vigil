@@ -11081,7 +11081,7 @@ class ConsentScreenTests(unittest.TestCase):
         text = setupmod.setup_screen(folders, previews, st, prepared, names).plain().split("[y/N]")[0]
         self.assertIn("loads demo; demo may run any command", text)
         self.assertNotIn("any command and may run any command", text)
-        self.assertIn(", shop/demo with its Claude files? ", text)
+        self.assertIn(", ~/code/shop/demo with its Claude files? ", text)
 
     def test_setup_names_a_folder_that_may_run_any_command_before_the_yes(self):
         """Three own folders with one harmless rule each fill no place in front of a cloned folder that allows any
@@ -11099,9 +11099,53 @@ class ConsentScreenTests(unittest.TestCase):
         st = {f: setupmod.states(names[f], previews[f], prepared[f]) for f in folders}
         text = setupmod.setup_screen(folders, previews, st, prepared, names).plain().split("[y/N]")[0]
         marked = [x for x in text.splitlines() if x.startswith("  !")]
-        self.assertTrue(marked[0].startswith("  !  shop/demo may run any command as you without asking"), text)
+        self.assertTrue(marked[0].startswith("  !  ~/code/shop/demo may run any command as you without asking"), text)
         self.assertIn("loads demo; demo may run any command", text)  # the folder's row says so too
-        self.assertIn(", shop/demo with its rules? ", text)
+        self.assertIn(", ~/code/shop/demo with its rules? ", text)
+
+    def test_setup_tells_two_folders_with_the_same_last_name_apart(self):
+        """Two folders named api, each with a job nightly: only the one whose job acts without a prompt and may run
+        any command says so on its row, and the marked lines name its path."""
+        from vigil import setup as setupmod
+
+        body = self.ROUND.replace("[job.round]", "[job.nightly]")
+        mine = self.folder("api", body.format(mode="manual", why="does the round"))
+        self.code = self.code.parent / "dl"
+        self.code.mkdir()
+        other = self.folder("api", body.format(mode="bypassPermissions", why="does the round"), rules=["Bash(git:*)"])
+        jobs_file = other / "vigil" / "jobs.toml"
+        jobs_file.write_text(jobs_file.read_text().replace('project = "api"', 'project = "bob"'))  # one project each
+        folders = [mine.resolve(), other.resolve()]
+        previews = {f: setupmod.preview(f / "vigil" / "jobs.toml") for f in folders}
+        prepared = {f: setupmod.prepare(f, by_hand=True) for f in folders}
+        names = {f: setupmod._project_name(f, previews[f]) for f in folders}
+        st = {f: setupmod.states(names[f], previews[f], prepared[f]) for f in folders}
+        text = setupmod.setup_screen(folders, previews, st, prepared, names).plain().split("[y/N]")[0]
+        rows = [x for x in text.splitlines() if x.startswith("  + ")]
+        self.assertEqual(len(rows), 2, text)
+        self.assertNotIn("without a prompt", rows[0], text)
+        self.assertNotIn("any command", rows[0], text)
+        self.assertIn("nightly acts without a prompt and may run any command", rows[1], text)
+        marked = " ".join(x.removeprefix("  !").strip() for x in text.splitlines() if x.startswith("  !"))
+        self.assertIn("~/dl/api/nightly acts as you without any prompt", marked)
+        self.assertIn("~/dl/api/nightly may run any command", marked)
+        self.assertNotIn("~/code/api/nightly", marked)
+
+    def test_rules_shown_as_written_are_limited_and_counted_with_the_command(self):
+        """A settings file with 300 rules vigil cannot put in words, beside a job without a prompt: the caution
+        stays short at 100 columns, the first marked line is on screen, the any-command line names three rules,
+        the count and the one command, and never says "and 0 more"."""
+        rules = [f"mcp__srv{i:03d}__tool" for i in range(300)]
+        d = self.folder("shop", self.TICK + self.round("bypassPermissions"), rules=rules)
+        short = self.screen(d).split("[y/N]")[0]
+        marked = [x for x in short.splitlines() if x.startswith("  !")]
+        self.assertTrue(len(marked) < 15, short)
+        self.assertTrue(marked[0].startswith("  !  round acts as you without any prompt"), short)
+        flat = " ".join(x.removeprefix("  !").strip() for x in marked)
+        self.assertIn("round may run any command and use mcp__srv000__tool, mcp__srv001__tool, mcp__srv002__tool "
+                      "and 297 more as you without asking (300 rules: `vigil trust ~/code/shop -v`)", flat)
+        self.assertNotIn("mcp__srv003__tool", short)
+        self.assertNotIn("and 0 more", short)
 
     def test_a_star_glued_to_a_program_is_shown_as_written(self):
         """`Bash(tail*)` also matches tailscale: shown as written and counted as any command; `Bash(tail:*)` and

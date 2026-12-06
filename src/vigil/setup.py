@@ -527,11 +527,16 @@ def setup_screen(folders: list[Path], previews: dict, st: dict, prepared: dict, 
                  asking: bool = True) -> consent.Screen:
     """`vigil setup`'s one question for the repositories under the code folder: a line per folder (saying which of its
     jobs act without a prompt or may run any command), the marked lines of all of them, one per kind, each job named
-    `folder/job`, what the consent means from now on, and the question."""
+    by its folder as the row shows it, `~/code/shop/job`, what the consent means from now on, and the question."""
     s = consent.Screen()
     s.title("vigil", "setup")
-    covered = [dict(j, name=f"{d.name}/{j['name']}") for d in folders for j in previews[d]
-               if st[d][j["name"]][0] in ("load", "same")]  # each job named with its folder: names repeat across them
+    owner = {}  # a view's name -> (its folder, its job): the folder as its row shows it, so equal last names stay apart
+    covered = []
+    for d in folders:
+        for j in previews[d]:
+            if st[d][j["name"]][0] in ("load", "same"):
+                owner[f"{config.short(d)}/{j['name']}"] = (d, j["name"])
+                covered.append(dict(j, name=f"{config.short(d)}/{j['name']}"))
     ranked = consent.marks(covered, reaches_protected=_reaches_protected(), command="vigil setup -v",
                            here="in these folders")
     rows = []
@@ -543,10 +548,10 @@ def setup_screen(folders: list[Path], previews: dict, st: dict, prepared: dict, 
         for m in ranked:
             if m["rank"] == 1 or m.get("wide"):
                 for n in m["names"]:
-                    if n.startswith(f"{d.name}/"):
+                    if owner.get(n, (None,))[0] == d:
                         why = "acts without a prompt" if m["rank"] == 1 else "may run any command"
-                        if why not in said.setdefault(n[len(d.name) + 1:], []):
-                            said[n[len(d.name) + 1:]].append(why)
+                        if why not in said.setdefault(owner[n][1], []):
+                            said[owner[n][1]].append(why)
         fact += "".join(f"; {n} {consent.join_and(whys)}" for n, whys in said.items())
         rows.append([config.short(d), f"{len(jobs)} job{'s' if len(jobs) != 1 else ''}", fact])
     s.table("new", rows)
