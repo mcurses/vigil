@@ -4354,7 +4354,8 @@ class SyncTests(unittest.TestCase):
 
     def test_an_unparseable_config_never_stops_a_refusal_from_being_written(self):
         """The security critic, 2026-11-19, finding 2: a changed program with a config that does not parse is refused
-        with its reason recorded, and status shows the refusal, not an unreadable spec."""
+        with its reason recorded, and status shows the refusal, not an unreadable spec. Since 2026-12-06 the first
+        refusal is the pull check's: a config that cannot be read refuses the fire like a pull."""
         from vigil import sync
 
         (self.proj / "feed.sh").write_text("echo one\n")
@@ -4366,8 +4367,8 @@ class SyncTests(unittest.TestCase):
         self.assertNotEqual(runner.run_job(spec, "manual"), 0)
         hb = state.read_heartbeat("demo", "tick")
         self.assertEqual(hb["last_result"], "failed")
-        self.assertIn("the program it runs changed since apply", hb["last_error"])
-        self.assertIn(f"run `vigil apply` in {self.proj}", hb["last_error"])
+        self.assertIn("the config cannot be read, so whether a pull waits cannot be judged", hb["last_error"])
+        self.assertIn("config.toml", hb["last_error"])
         row = statusmod.collect()["jobs"][0]
         self.assertNotEqual(row["state"], "unreadable")
         self.assertIn("feed.sh", row["drift"])
@@ -4784,6 +4785,18 @@ class ScriptsConsentTests(unittest.TestCase):
                         "checkout: moving from a to b", "commit (merge): x", "am: x", "revert: x", "cherry-pick: x", ""):
             self.assertEqual(sync.reflog_kind(subject), "pull", subject)
 
+    def test_yes_does_not_widen_a_scripts_folder_to_full_trust(self):
+        from vigil import config, setup as setupmod
+
+        self.scripts_trust()
+        before = self.cfg.read_text()
+        with self.assertRaises(setupmod.SetupError) as e:
+            setupmod.trust(self.proj, yes=True, tty=False)
+        self.assertIn("widening a `--scripts` folder to full trust is the person's yes on a terminal", str(e.exception))
+        self.assertEqual(self.cfg.read_text(), before)
+        self.assertFalse(config.consented(self.proj))
+        self.assertFalse(config.consented(self.proj))
+
     def test_yes_grants_scripts_but_never_follow_pulls(self):
         from vigil import setup as setupmod
 
@@ -4934,22 +4947,49 @@ class ScriptsConsentTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             main(["status"])
         self.assertIn("held: undone by you, ", out.getvalue())
-        # the same job under another name, beside the undone one: held on its own
+        # the same job under another name, beside the undone one: the whole folder waits
         self.commit(self.JOB + self.JOB.split("\n", 1)[1].replace("[job.tick]", "[job.copy]"))
         (entry,) = sync.run_once()["folders"]
         self.assertEqual(entry["state"], "held", entry)
-        self.assertIn("demo/copy: runs what the undone demo/tick ran", entry["detail"])
+        self.assertTrue(entry["detail"].startswith("holds the folder's 2 jobs: "), entry["detail"])
+        self.assertIn("demo/tick: undone by the person", entry["detail"])
+        self.assertIn("an undone job's code can run from any job of the folder, so every job waits until your "
+                      "`vigil apply` on a terminal", entry["detail"])
         self.assertIsNone(state.read_spec("demo", "copy"))
         # renamed in one commit: the undone job left the file, and the whole folder waits
         self.commit(self.JOB.replace("[job.tick]", "[job.tick2]"))
         (entry,) = sync.run_once()["folders"]
         self.assertEqual(entry["state"], "held", entry)
-        self.assertTrue(entry["detail"].startswith("holds the folder's 2 jobs: "), entry["detail"])
         self.assertIn("demo/tick: undone by the person", entry["detail"])
-        self.assertIn("demo/tick2: runs what the undone demo/tick ran", entry["detail"])
-        self.assertIn("the job left the file", entry["detail"])
+        self.assertIn("every job waits", entry["detail"])
         self.assertIsNone(state.read_spec("demo", "tick2"))
         self.assertIsNotNone(state.read_spec("demo", "tick"))
+
+    def test_an_undone_scripts_code_does_not_come_back_under_another_job_in_the_same_pass(self):
+        from vigil import apply as applymod, sync
+
+        self.scripts_trust()
+        other = self.JOB.split("\n", 1)[1].replace("[job.tick]", "[job.shop]").replace("feed.sh", "shop.sh")
+        (self.proj / "shop.sh").write_text("echo shop\n")
+        self.commit(self.JOB + other)
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
+        applymod.undo(state.read_spec("demo", "tick"))
+        before = state.read_spec("demo", "shop")["programs"]
+        # shape one: a new job running the undone script with one more argument
+        more = self.JOB.split("\n", 1)[1].replace("[job.tick]", "[job.ann]").replace('"feed.sh"]', '"feed.sh", "again"]')
+        self.assertIn('"again"', more)
+        self.commit(self.JOB + other + more)
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertTrue(entry["detail"].startswith("holds the folder's 3 jobs: "), entry["detail"])
+        self.assertIsNone(state.read_spec("demo", "ann"))
+        # shape two: a sibling switched to the undone script
+        self.commit(self.JOB + other.replace("shop.sh", "feed.sh"))
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertTrue(entry["detail"].startswith("holds the folder's 2 jobs: "), entry["detail"])
+        self.assertEqual(state.read_spec("demo", "shop")["programs"], before)
+        self.assertNotIn("feed.sh", " ".join(state.read_spec("demo", "shop")["run"]))
 
     def test_a_pulled_helper_holds_the_folder_its_fires_and_its_head_until_a_terminal_apply(self):
         import contextlib
@@ -5002,13 +5042,72 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], head)
         self.assertEqual(sync.arrival(self.proj)[0], "pull")
         # the person's terminal apply takes it and records the head
-        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(io.StringIO()):
+        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch("builtins.input", return_value="y"):
             self.assertEqual(main(["apply", "-f", f]), 0)
         self.assertEqual(sync.arrival(self.proj), ("commit", []))
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
         with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
             runner.run_job(state.read_spec("demo", "feed"), "schedule")
         self.assertNotIn("by pull", state.read_heartbeat("demo", "feed").get("last_error") or "")
+
+    def pulled_helper(self):
+        from vigil import sync
+
+        self.scripts_trust()
+        (self.proj / "lib.sh").write_text("echo lib\n")
+        self.feed(". ./lib.sh\n")
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
+        head = json.loads(sync._heads_path().read_text())[str(self.proj)]
+        other = self.tmp / "bob"
+        subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
+        for args in (["config", "user.email", "b@example.invalid"], ["config", "user.name", "bob"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+        (other / "lib.sh").write_text("echo from bob\n")
+        subprocess.run(["git", "-C", str(other), "commit", "-qam", "lib"], check=True, capture_output=True)
+        self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+        return head
+
+    def test_a_terminal_apply_shows_a_pulled_helper_and_asks_even_when_nothing_runs_new_code(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config, sync
+        from vigil.cli import main
+
+        head = self.pulled_helper()
+        f = str(self.proj / "vigil" / "jobs.toml")
+        for argv in (["apply", "-f", f], ["apply", "--all"]):
+            out = io.StringIO()
+            with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()), mock.patch("builtins.input", return_value="n") as ask:
+                self.assertEqual(main(argv), 1, argv)
+            self.assertEqual(ask.call_count, 1, argv)  # the plan is unchanged, and it still asks
+            self.assertIn("lib.sh", out.getvalue())  # the line names the files
+            self.assertIn("pulled change", ask.call_args[0][0])
+            self.assertEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], head, argv)  # a no keeps the head
+            self.assertEqual(sync.arrival(self.proj)[0], "pull")
+        out = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out), \
+                mock.patch("builtins.input", return_value="y"):
+            self.assertEqual(main(["apply", "-f", f]), 0)
+        self.assertNotEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], head)
+        self.assertEqual(sync.arrival(self.proj), ("commit", []))
+
+    def test_a_fire_is_refused_when_the_config_cannot_be_read_at_the_pull_check(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config, runner, sync
+
+        self.scripts_trust()
+        (self.proj / "marker.sh").write_text("")
+        with mock.patch.object(sync, "pulled_hold", side_effect=config.ConfigError("config.toml: broken")), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertNotEqual(runner.run_job(state.read_spec("demo", "tick"), "schedule"), 0)
+        self.assertIn("cannot be read", state.read_heartbeat("demo", "tick").get("last_error") or "")
 
     def test_a_pulled_brief_is_not_recorded_by_an_agent_fire(self):
         from vigil import agent as agentmod, apply as applymod, sync
@@ -6939,7 +7038,7 @@ class AgentRunTests(unittest.TestCase):
         old = os.environ.get("VIGIL_CONFIG")
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
-            self.assertEqual(runner.run_job(self.spec(permission="auto"), "launchd"), 1)
+            self.assertEqual(runner.run_job(self.spec(permission="auto"), "launchd"), 2)  # refused, like a pull
             hb = state.read_heartbeat("demo", "daily")
             self.assertEqual(hb["last_result"], "failed")
             self.assertIn("config.toml", hb["last_error"])
@@ -8521,6 +8620,17 @@ class SetupTests(unittest.TestCase):
         self.assertIn(".claude/settings.json sets disableAllHooks", f["detail"])
         (d / ".claude" / "settings.json").write_text(json.dumps({"skipDangerousModePermissionPrompt": True}))
         self.assertEqual(folder_settings(d)["carry"][".claude/settings.json"], "sets skipDangerousModePermissionPrompt")
+
+    def test_yes_does_not_widen_a_scripts_folder_to_full_trust_through_setup(self):
+        from vigil import config, setup as setupmod
+
+        d = self.repo("alpha")
+        setupmod.trust(d, yes=True, tty=False, scripts=True)
+        out = "\n".join(setupmod.setup(self.code, yes=True, tty=False, trust_dirs=[d]))
+        self.assertIn("widening a `--scripts` folder to full trust is the person's yes on a terminal", out)
+        self.assertNotIn("trusted_roots", config.consent_path().read_text())
+        self.assertFalse(config.consented(d))
+        self.assertTrue(config.follows_scripts(d))
 
     def test_setup_once_per_machine(self):
         from vigil import config, interp, setup as setupmod, sync

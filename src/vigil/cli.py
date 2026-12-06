@@ -102,6 +102,11 @@ def cmd_apply(args) -> int:
     sys.stdout.flush()
     # `vigil once` passes the entry typed at this terminal; off one, a session typed it, and it asks like any other
     asked = [c for c in plan.changes if c.runs_new_code and not (tty and c.job == getattr(args, "yes_for", None))]
+    # a by-hand plan skips `scoped`, so the pull is judged here: the person is shown it (it names the files) and the yes
+    # takes it, also when nothing runs new code; the head is recorded past it only by that yes (`execute(person=...)`)
+    pull = syncmod.pulled_hold(project.root) if tty and not yes else None
+    if pull:
+        print(f"\n{pull}")
     if asked and not yes and not tty:
         if syncmod.tick_would_apply(project, plan, forced=args.force):
             every = syncmod.tick_every()
@@ -115,9 +120,11 @@ def cmd_apply(args) -> int:
               f"ask: say to the person what it installs and why, and on their yes run `vigil apply --yes`{why_not_tick}",
               file=sys.stderr)
         return 1
-    if asked and not yes:
+    if (asked or pull) and not yes:
+        take = "take the pulled change named above as your own, so the folder's jobs run it"
+        words = (f"load {applymod.ask_words(asked, prompt=True)}" + (f", and {take}" if pull else "")) if asked else take
         try:
-            answer = input(f"\nload {applymod.ask_words(asked, prompt=True)}? [y/N] ")
+            answer = input(f"\n{words}? [y/N] ")
         except EOFError:
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
@@ -170,6 +177,7 @@ def cmd_apply_all(args) -> int:
     todo: list[tuple[str, applymod.Plan]] = []
     own_changes: dict[tuple[str, str], object] = {}
     asked: list = []
+    pulled: list[str] = []  # folders whose pulled change the yes would take (a by-hand plan skips `scoped`)
     for root in roots:
         where = config.short(root)
         try:
@@ -184,6 +192,9 @@ def cmd_apply_all(args) -> int:
             if own(c):
                 own_changes.setdefault((c.project, c.job), c)
         mine = applymod.Plan([c for c in plan.changes if not own(c)])
+        pull = syncmod.pulled_hold(root) if tty and not yes and not mine.conflicts else None
+        if pull:
+            pulled.append(where)
         if mine.conflicts:
             print(f"\n{where}: refused")
             _print_plan(mine, verbose=True, grouped=True)
@@ -191,7 +202,7 @@ def cmd_apply_all(args) -> int:
                             if any(c.held for c in mine.conflicts) else "a conflict: resolve it there, or pass --force there"))
             continue
         if all(c.action == "unchanged" for c in mine.changes):
-            print(f"\n{where}: unchanged")
+            print(f"\n{where}: unchanged" + (f"\n{pull}" if pull else ""))
             todo.append((where, mine))  # an unchanged job still gets its launcher and full shas recorded, as apply does
             continue
         new_code = [c for c in mine.changes if c.runs_new_code]
@@ -214,7 +225,7 @@ def cmd_apply_all(args) -> int:
                 refused.append((where, f"{applymod.ask_words(new_code)}: run `vigil apply --all` in a terminal tab"))
             continue
         asked += new_code
-        print(f"\n{where}:")
+        print(f"\n{where}:" + (f"\n{pull}" if pull else ""))
         _print_plan(mine, verbose=False, grouped=True)
         todo.append((where, mine))
     ours = applymod.Plan(list(own_changes.values()))
@@ -237,9 +248,11 @@ def cmd_apply_all(args) -> int:
         todo.append((OWN_JOBS_WORDS, ours))  # unchanged, not shown: apply rewrites a launcher an older vigil wrote
     sys.stdout.flush()
     changing = [w for w, p in todo if any(c.action != "unchanged" for c in p.changes)]
-    if changing and tty and not yes:
-        n = len(changing)
-        also = f" ({applymod.ask_words(asked)})" if asked else ""
+    if (changing or pulled) and tty and not yes:
+        n = len(set(changing) | set(pulled))
+        notes = ([applymod.ask_words(asked)] if asked else []) + (
+            [f"and take the pulled change of {', '.join(pulled)} as your own, so its jobs run it"] if pulled else [])
+        also = f" ({'; '.join(notes)})" if notes else ""
         try:
             answer = input(f"\napply all {n} folder{'s' if n != 1 else ''}{also}? [y/N] ")
         except EOFError:

@@ -186,8 +186,8 @@ def _run_job(spec: dict, trigger: str) -> int:
         # the tick's own judge (one reflog read): a pulled helper the script sources is code no sha covers
         try:
             pulled = pulled_hold(spec["root"])
-        except config.ConfigError:  # unreadable: as for consent below, the run goes on and the config error shows there
-            pulled = None
+        except config.ConfigError as e:  # unreadable: pulls cannot be judged, so the fire is refused like a pull
+            pulled = f"the config cannot be read, so whether a pull waits cannot be judged: {str(e)[:200]}"
         if pulled:
             return _refuse(spec, trigger, pulled, needs="apply", hold="held_change")
     # a spec from before 0.7.13 may still hold a bare name: looked up on the job PATH here, as before, so no job that

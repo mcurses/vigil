@@ -552,11 +552,11 @@ commit) and the command that loads it, until a terminal `vigil apply`, unless th
 too"; the person's yes on a terminal, never `--yes`). The hold is the folder's, changed plan or not, because a pulled
 file may be a helper a script sources or imports, which vigil records for no job: every scheduled fire of the folder's
 jobs is refused while it lasts, and no apply without a person at a terminal (the tick, `--yes`, `--all`, `vigil trust
---yes`) records the folder's head past the pull. Plain
+--yes`) records the folder's head past the pull. A terminal `vigil apply` or `vigil apply --all` prints the pull with its files and puts it into its y/N question, also when nothing runs new code; on no, nothing is applied and the head stays. Plain
 `vigil trust <folder> --follow-pulls` writes `follow_pulls` for a fully trusted folder as well; a fully trusted folder
 does not hold pulls today, so there it is recorded and changes nothing yet. A commit made here of content fetched from
 elsewhere (`git merge --squash` then `git commit`, `git checkout <ref> -- <path>` then a commit, a submodule bump)
-counts as made here: the reflog sees a commit. The reflog check catches an accidental pull; it is no wall against a
+counts as made here: the reflog sees a commit. Code that a submodule or a nested repository fetches is not seen as a pull. The reflog check catches an accidental pull; it is no wall against a
 session that means to get round it (it can commit the same content itself, or rewrite the reflog). It is a guard
 against a pull you did not look at, not against someone working against you on this Mac.
 
@@ -575,10 +575,9 @@ report; it carries no wording of its own.
 the job held "undone by the person: <the change>" (the tick's last applied change of that job, from the record). It
 touches neither the repository nor the job's files and never runs an older version: the tick does not load the job
 again and a fire is refused, until your `vigil apply` in the folder on a terminal lifts it. `vigil status` shows it
-on the job's line as "held: undone by you, Sun 14:03". The job's hold is its own: the tick applies the folder's other
-jobs' changes in the same pass. Two shapes of the same job under another name wait too: a commit that takes the undone
-job out of the file holds the whole folder (a job added with it may be the same one renamed), and a new job whose `run`
-is the undone job's is held. The history of holds records it as `held_change`, ended by `apply`. A per-job `hold = "always"` (a job the tick never follows) is not built.
+on the job's line as "held: undone by you, Sun 14:03". While a job is undone the whole folder waits: the tick cannot tell which jobs a change touches, and an undone job's code
+can move to any job (a new job running the script with one more argument, a sibling switched to the script, a job
+renamed), so no job of the folder is applied until your `vigil apply` there on a terminal. The history of holds records it as `held_change`, ended by `apply`. A per-job `hold = "always"` (a job the tick never follows) is not built.
 
 ## Commands
 
