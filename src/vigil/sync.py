@@ -906,13 +906,6 @@ def _pulled_paths(root: Path, ranges: list[tuple[str, str]]) -> set[str]:
     return {os.path.join(top, f) for f in _pulled_files(root, ranges)[0]}
 
 
-SEEN_DAYS = 30
-
-
-def _seen_path() -> Path:
-    return state.job_dir(PROJECT, JOB) / "seen.json"
-
-
 def remote_url(root) -> str | None:
     """The URL the folder pulls from: its branch's upstream remote, else `origin`, else its one remote; without the
     credentials a URL may carry (`https://user:token@host/...` reads `https://host/...`). None without a remote."""
@@ -941,13 +934,8 @@ def strip_credentials(url: str) -> str:
 
 def _pull_record(root: Path, how: str, kinds: list[str], ranges: list[tuple[str, str]]) -> dict:
     """The applied.jsonl line of a pull that passes (counted, and named when unusual): the files, the commits'
-    authors, the remote; `unusual` when the remote or an author was not seen in the folder in the last 30 days (the
-    tick's `seen.json`, seeded on first sight with the remote and the authors of the folder's last 30 days of
-    history). Updates what was seen."""
-    import datetime as dt
-
-    now = state.now()
-    cutoff = now - dt.timedelta(days=SEEN_DAYS)
+    authors, the remote; `unusual` when the pull changed a file that is not a document (`DOCUMENT_SUFFIXES`, the same
+    list the pull screen uses), up to three named."""
     authors: list[str] = []
     for old, new in ranges:
         try:
@@ -955,40 +943,14 @@ def _pull_record(root: Path, how: str, kinds: list[str], ranges: list[tuple[str,
         except (OSError, subprocess.TimeoutExpired):
             continue
         authors += [a for a in res.stdout.split() if a not in authors]
-    url = remote_url(root)
-    data = state.read_json(_seen_path()) or {}
-    mine = data.get(str(root))
-    if not isinstance(mine, dict):
-        mine = {"remotes": {url: state.iso(now)} if url else {}, "authors": {}}
-        base = ranges[0][0] if ranges else "HEAD"
-        try:
-            res = _git(root, "log", f"--since={SEEN_DAYS}.days", "--format=%ae", base, "--")
-            mine["authors"] = {a: state.iso(now) for a in res.stdout.split()}
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-
-    def seen(kind: str, key: str) -> bool:
-        try:
-            at = state.parse_iso((mine.get(kind) or {}).get(key))
-        except (TypeError, ValueError):
-            return False
-        return at is not None and at >= cutoff
-
+    files = _pulled_files(root, ranges)[0]
+    code = [f for f in files if Path(f).suffix.lower() not in DOCUMENT_SUFFIXES]
     unusual = []
-    new_authors = [a for a in authors if not seen("authors", a)]
-    if new_authors:
-        unusual.append(f"by an author not seen here in {SEEN_DAYS} days ({', '.join(new_authors[:3])}"
-                       + (f" and {len(new_authors) - 3} more" if len(new_authors) > 3 else "") + ")")
-    if url and not seen("remotes", url):
-        unusual.append(f"from a remote not seen here in {SEEN_DAYS} days ({url})")
-    for a in authors:
-        mine.setdefault("authors", {})[a] = state.iso(now)
-    if url:
-        mine.setdefault("remotes", {})[url] = state.iso(now)
-    data[str(root)] = mine
-    state.write_json(_seen_path(), data)
-    return {"at": state.iso(now), "folder": str(root), "job": None, "action": "pull",
-            "files": _pulled_files(root, ranges)[0][:50], "authors": authors[:20], "remote": url, "commit": _head(root),
+    if code:
+        unusual.append("changed a file that is not a document (" + ", ".join(code[:3])
+                       + (f" and {len(code) - 3} more" if len(code) > 3 else "") + ")")
+    return {"at": state.iso(state.now()), "folder": str(root), "job": None, "action": "pull",
+            "files": files[:50], "authors": authors[:20], "remote": remote_url(root), "commit": _head(root),
             "arrived": how, "reflog": kinds, "consent": consent_of(root), "unusual": unusual}
 
 

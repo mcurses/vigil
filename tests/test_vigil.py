@@ -4183,7 +4183,7 @@ class SyncTests(unittest.TestCase):
 
     def test_status_counts_the_last_day_and_names_an_unusual_pull(self):
         """The look-back: `vigil status` says how much the tick applied in the last day and in how many folders, and names each
-        unusual change in words: a pull by an author not seen in the folder in 30 days, a program a pull changed, a
+        unusual change in words: a pull that changed a file that is not a document, a program a pull changed, a
         program that was not there at the last apply."""
         from vigil import sync
 
@@ -4192,8 +4192,9 @@ class SyncTests(unittest.TestCase):
         self._pull_from_bob()
         self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
         text = self._status()
-        self.assertIn("look-back: 3 changes applied in 1 folder in the last 24 hours; 2 worth a look:", text)
-        self.assertIn(": a pull by an author not seen here in 30 days (bob@example.invalid)", text)
+        self.assertIn("look-back: 3 changes applied in 1 folder in the last 24 hours; 3 worth a look:", text)
+        self.assertIn("demo/tick: starts a new program (tick.sh)", text)
+        self.assertIn(": a pull changed a file that is not a document (tick.sh)", text)
         self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
         self.assertNotIn("secret", sync.applied_path().read_text())
         self.assertEqual(sync.remote_url(self.proj), "https://example.invalid/shop.git")
@@ -4203,7 +4204,7 @@ class SyncTests(unittest.TestCase):
         self.commit(self.JOB.replace('"tick.sh"', '"new.sh"'))
         sync.run_once()
         text = self._status()
-        self.assertEqual(text.count("by an author not seen"), 1)
+        self.assertEqual(text.count("a pull changed a file that is not a document"), 2)
         self.assertIn("demo/tick: starts a new program (new.sh)", text)
 
     def _upstream_of_bob(self):
@@ -4327,7 +4328,7 @@ class SyncTests(unittest.TestCase):
         self.commit(self.JOB)
         sync.run_once()
         sync._append_applied([{"at": state.iso(state.now()), "folder": str(self.proj), "action": "pull",
-                               "arrived": "pull", "unusual": ["a pull by an author not seen here in 30 days "
+                               "arrived": "pull", "unusual": ["changed a file that is not a document "
                                                               "(x\x1b[1A\x1b[2K@e.com)"]}])
         text = self._status(terminal=True)
         self.assertIn("@e.com", text)
@@ -4347,11 +4348,13 @@ class SyncTests(unittest.TestCase):
 
         self.commit(self.JOB)
         sync.run_once()
-        self.assertEqual(line(), [])  # a quiet day: a new job alone is nothing to look at
+        self.assertIn("starts a new program (tick.sh)", line()[0])  # a new job's program is one the record did not hold
+        self._status(terminal=True)
+        self.assertEqual(line(), [])  # seen: a quiet day puts nothing there
         self._pull_from_bob()
         sync.run_once()
         self.assertEqual(len(line()), 1)
-        self.assertIn("a pull by an author not seen here in 30 days (bob@example.invalid)", line()[0])
+        self.assertIn("a pull changed a file that is not a document (tick.sh)", line()[0])
         self.assertEqual(line(state.now() + dt.timedelta(days=1, minutes=1)), [])  # after a day
         self._status(terminal=False)
         self.assertEqual(len(line()), 1)  # a session's status is not the person's look
