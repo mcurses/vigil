@@ -755,7 +755,7 @@ class ApplyTests(unittest.TestCase):
         for folder in (ann, self.proj):
             self.assertIn(f"  {_config.short(str(folder.resolve()))} ─", out)
             self.assertIn(f"  ✓ {_config.short(str(folder.resolve()))}  1 change loaded", out.splitlines())
-        self.assertIn("  ~ tick  script  every 3 h  changed · test", out.splitlines())  # -v has what changed
+        self.assertIn("  ~ tick  script  every 3 h  changed", out.splitlines())  # a description under 12 characters is dropped
         self.assertEqual(state.read_spec("demo", "tick")["schedule"]["every_s"], 7200)
         self.assertEqual(state.read_spec("ann", "tick")["schedule"]["every_s"], 10800)
         # a no on the one question applies nothing
@@ -1767,7 +1767,9 @@ class ApplyTests(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             self.assertEqual(main(["apply", "-f", f]), 0)
         self.assertEqual(ask.call_count, 1)
-        self.assertIn("  tick runs code that changed since your last yes", out.getvalue().splitlines())
+        # the changed program stands under its heading, which says what the repeat line said
+        self.assertIn("  Changed since your last apply ", out.getvalue().replace("─", ""))
+        self.assertNotIn("tick runs code that changed since your last yes", out.getvalue())
         self.assertIn("Load 1 job in ", out.getvalue())
         self.assertEqual(state.read_spec("demo", "tick")["run"], ["/bin/echo", "tock"])
         # only the command changes (the plist names the launcher, so it stays the same): still a question
@@ -5400,10 +5402,10 @@ class PulledScreenTests(unittest.TestCase):
         self.assertEqual(len(self.section(out, "Pulled into this folder")), 1)
         self.assertRegex(self.section(out, "Pulled into this folder")[0],
                          rf'^  \+ lib\.sh  \+1 −0  "Fix the retry loop" by bob, {self.TIME}$')
-        self.assertIn("  !  These files came by pull, not by a commit made here, and this folder's consent covers only",
-                      lines)
-        at = lines.index("  No: every job of this folder waits until you apply.")
-        self.assertEqual(lines[at - 1], "  Yes: every job of this folder runs with these files, its scheduled runs too.")
+        self.assertIn("  !  vigil asks because this code came from another copy of the repository.", lines)
+        self.assertNotIn("consent covers only", out)
+        at = lines.index("  No: tick waits until you apply.")
+        self.assertEqual(lines[at - 1], "  Yes: tick runs with these files from now on.")
         self.assertIn("[y/N]", lines[at + 2])
         self.assertNotIn("git's reflog", out)  # the long sentence went to `-v`
         self.assertIn("git's reflog", self.ask(("v", "n")))
@@ -5440,6 +5442,9 @@ class PulledScreenTests(unittest.TestCase):
         at = lines.index("  No: tick does not run until you apply.")
         self.assertEqual(lines[at - 1], "  Yes: tick runs this code from now on.")
         self.assertNotIn("Pulled into", out)
+        self.assertNotIn("tick runs code that changed since your last yes", out)  # the heading says it
+        self.assertNotIn("settings change · w", out)  # a clipped description under 12 characters goes with its separator
+        self.assertIn("settings change", out)
         # committed since the last apply: the commit says who and when
         self.git("-c", "user.name=cid", "commit", "-qam", "Feed twice")
         (line,) = self.section(self.ask(), "Changed since your last apply")
@@ -5494,7 +5499,7 @@ class PulledScreenTests(unittest.TestCase):
         for width in (80, 100):
             out = self.ask(width=width)
             self.assertIn("Pulled into this folder, not written here", out)
-            self.assertIn("No: every job of this folder waits until you apply.", out)
+            self.assertIn("No: tick waits until you apply.", out)
             for line in out.splitlines():
                 self.assertLessEqual(len(line), width, (width, line))
             for line in self.section(out, "Pulled into this folder"):
@@ -5504,6 +5509,82 @@ class PulledScreenTests(unittest.TestCase):
         for width in (80, 100):
             for line in self.ask(width=width).splitlines():
                 self.assertLessEqual(len(line), width, (width, line))
+
+    def jobs_text(self, names: list[str], extra: str = "") -> str:
+        """A job file of these script jobs (project demo)."""
+        return 'project = "demo"\n' + "".join(
+            f'[job.{n}]\nkind = "script"\nhost = "any"\nrun = ["/bin/sh", "feed.sh"]\nevery = "1m"\n'
+            f'owner = "role:dev"\nwhy = "w"\n{extra}\n' for n in names)
+
+    def pulled_lines(self, names: list[str], granted: bool = False, extra: str = "") -> list[str]:
+        """The question for a folder whose job file, with these jobs, came by pull along with a helper file."""
+        from vigil import interp
+
+        self.trust_scripts()
+        self.bring([({"lib.sh": "echo from bob\n", "vigil/jobs.toml": self.jobs_text(names, extra)},
+                     "Fix the retry loop", "bob")])
+        with mock.patch.object(interp, "binary", return_value=Path("/x/granted") if granted else None):
+            return self.ask().splitlines()
+
+    def test_yes_and_no_name_up_to_three_jobs_and_count_more(self):
+        lines = self.pulled_lines(["nightly", "tick"])
+        at = lines.index("  No: nightly and tick wait until you apply.")
+        self.assertEqual(lines[at - 1], "  Yes: nightly and tick run with these files from now on.")
+
+    def test_yes_and_no_for_seven_jobs_say_all_and_the_count(self):
+        lines = self.pulled_lines([f"job{i}" for i in range(7)])
+        at = lines.index("  No: all 7 jobs of this folder wait until you apply.")
+        self.assertEqual(lines[at - 1], "  Yes: all 7 jobs of this folder run with these files from now on.")
+
+    def test_a_protected_line_stands_alone_where_a_job_can_reach_protected_data(self):
+        protected = lambda lines: [ln for ln in lines if ln.startswith("  !") and "protected data" in ln]
+        # the granted interpreter is installed: any job can reach it
+        lines = self.pulled_lines(["tick"], granted=True)
+        self.assertEqual(protected(lines), ["  !  any job here can reach your protected data (it can start vigil's "
+                                            "granted interpreter)"])
+        self.assertNotIn("came from another copy of the repository", protected(lines)[0])
+        self.assertIn("  !  vigil asks because this code came from another copy of the repository.", lines)
+
+    def test_no_protected_line_where_no_job_can_reach_protected_data(self):
+        lines = self.pulled_lines(["tick"])
+        self.assertEqual([ln for ln in lines if "protected" in ln], [])
+        self.assertIn("  !  vigil asks because this code came from another copy of the repository.", lines)
+
+    def test_a_job_that_declares_full_disk_access_gets_its_own_protected_line(self):
+        lines = self.pulled_lines(["tick"], extra="protected = true")
+        (line,) = [ln for ln in lines if ln.startswith("  !") and "protected data" in ln]
+        self.assertIn("tick reads your protected data (Full Disk Access)", line)
+        self.assertIn("  !  vigil asks because this code came from another copy of the repository.", lines)
+
+    def test_apply_all_shows_a_jobs_own_changed_code_as_apply_in_the_folder_does(self):
+        from vigil import config, termlook
+        from vigil.cli import main
+
+        self.ask(("y",))  # the person's first apply records feed.sh
+        (self.proj / "feed.sh").write_text("echo two\necho more\n")
+        self.git("-c", "user.name=cid", "commit", "-qam", "Feed twice")
+
+        def ask_all(width=80):
+            class Tty(io.StringIO):
+                def isatty(self):
+                    return True
+
+            out = Tty()
+            with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(io.StringIO()), mock.patch("builtins.input", side_effect=["n"]), \
+                    mock.patch.object(termlook.shutil, "get_terminal_size", return_value=os.terminal_size((width, 24))):
+                main(["apply", "--all"])
+            return out.getvalue()
+
+        out = ask_all()
+        (line,) = self.section(out, "Changed since your last apply")
+        self.assertRegex(line, rf'^  ~ feed\.sh  \+2 −1  "Feed twice" by cid, {self.TIME}$')
+        lines = out.splitlines()
+        at = lines.index("  No: tick does not run until you apply.")
+        self.assertEqual(lines[at - 1], "  Yes: tick runs this code from now on.")
+        self.assertNotIn("tick runs code that changed since your last yes", out)
+        for ln in lines:
+            self.assertLessEqual(len(ln), 80, ln)
 
     def test_when_words(self):
         from vigil import sync
