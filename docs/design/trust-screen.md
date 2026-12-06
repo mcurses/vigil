@@ -15,8 +15,9 @@ add colour and spacing to them.
   2. may run any command: every job whose rules allow any command, or hold a rule shown as written, on this one line,
      right after the first; such a job says its other rules here too, and each rule that lets it run any command is
      named, never counted;
-     then, of the same rank: may run named commands (one line for every job), may edit files (one line), and a Claude
-     file that carries a command;
+     a Claude file that carries a command (a hook, an MCP server, a status line) counts as any command too: one line
+     for every such job, directly under the rules one, naming the file and the kind, never counted away;
+     then, of the same rank: may run named commands (one line for every job) and may edit files (one line);
   3. reads protected data: for a job that declares it, and for the whole folder where vigil's granted interpreter is
      installed, since any job can start it;
   4. wakes a session with another model or account;

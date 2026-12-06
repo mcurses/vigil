@@ -9067,8 +9067,8 @@ class SetupTests(unittest.TestCase):
                       "the tick does not load that", f["detail"])
         self.assertEqual(state.read_spec("zeta", "bot")["agent"]["folder_settings"], {"tree": None})  # as applied
         words = "\n".join(setupmod.trust(d, print_only=True))
-        self.assertIn("  !  bot: .claude/settings.json has hooks, commands Claude Code runs without a prompt", words.splitlines())
-        self.assertIn("and load 1 job, bot with its rules? [y/N]", words)
+        self.assertIn("  !  bot may run any command as you through Claude files (.claude/settings.json has hooks,", words.splitlines())
+        self.assertIn("and load 1 job, bot with its Claude files? [y/N]", words)
         # an installer's yes does not cover it
         self.cfg.write_text("# mine\n")
         with self.assertRaises(setupmod.SetupError) as cm:
@@ -11033,6 +11033,55 @@ class ConsentScreenTests(unittest.TestCase):
         self.assertIn("ann, bob and cid may run ls, cat and mkdir as you without asking", short)
         self.assertNotIn(" more", short)
         self.assertIn("load 4 jobs, demo with its rules? ", short)
+
+    HOOK = {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}
+
+    def test_claude_files_that_carry_a_command_are_one_line_never_counted_away(self):
+        """A hook, an MCP server or a status line counts as any command: one wide line under the rules one, naming
+        the jobs and the file, so with the line for a job without a prompt and the rules line it is never behind
+        the count."""
+        modes = {"ann": ("bypassPermissions", {}), "bob": ("manual", {"permissions": {"allow": ["Bash"]}}),
+                 "cid": ("manual", self.HOOK), "demo": ("manual", self.HOOK)}
+        jobs = "".join(self.ROUND.replace("[job.round]", f"[job.{n}]").format(mode=m, why="does the round")
+                       + ("" if n == "ann" else f'cwd = "{n}"\n') for n, (m, _) in modes.items())
+        for n, (_m, settings) in modes.items():
+            if n == "ann":  # in the repo's own folder, which a job without a prompt may use
+                (self.code / "shop").mkdir(parents=True, exist_ok=True)
+                (self.code / "shop" / "brief.md").write_text("go")
+                continue
+            (self.code / "shop" / n / ".claude").mkdir(parents=True)
+            (self.code / "shop" / n / ".claude" / "settings.json").write_text(json.dumps(settings))
+            (self.code / "shop" / n / "brief.md").write_text("go")
+        d = self.folder("shop", jobs)
+        short = self.screen(d).split("[y/N]")[0]
+        marked = [x for x in short.splitlines() if x.startswith("  !  ") and not x.startswith("  !   ")]  # the first row of each marked line
+        self.assertNotIn(" more", short)
+        self.assertEqual(len(marked), 3, short)
+        flat = " ".join(x.removeprefix("  !").strip() for x in short.splitlines() if x.startswith("  !"))
+        self.assertIn("cid and demo may run any command as you through Claude files (cid: .claude/settings.json has hooks", flat)
+        self.assertIn("; demo: .claude/settings.json has hooks", flat)
+        self.assertTrue(marked[0].startswith("  !  ann acts as you without any prompt"), short)
+        self.assertTrue(marked[1].startswith("  !  bob may run any command"), short)
+        self.assertTrue(marked[2].startswith("  !  cid and demo may run any command as you through Claude files"), short)
+        self.assertIn("ann acting without prompts? ", short)
+
+    def test_setup_names_a_folder_whose_only_risk_is_a_hook(self):
+        """A folder with a hook and no rules: its row says it may run any command, and the question names it."""
+        from vigil import setup as setupmod
+
+        body = self.ROUND.replace("[job.round]", "[job.demo]").format(mode="manual", why="does the round")
+        d = self.folder("shop", body)
+        (d / ".claude").mkdir(exist_ok=True)
+        (d / ".claude" / "settings.json").write_text(json.dumps(self.HOOK))
+        folders = setupmod.repositories_with_jobs(self.code)
+        previews = {f: setupmod.preview(f / "vigil" / "jobs.toml") for f in folders}
+        prepared = {f: setupmod.prepare(f, by_hand=True) for f in folders}
+        names = {f: setupmod._project_name(f, previews[f]) for f in folders}
+        st = {f: setupmod.states(names[f], previews[f], prepared[f]) for f in folders}
+        text = setupmod.setup_screen(folders, previews, st, prepared, names).plain().split("[y/N]")[0]
+        self.assertIn("loads demo; demo may run any command", text)
+        self.assertNotIn("any command and may run any command", text)
+        self.assertIn(", shop/demo with its Claude files? ", text)
 
     def test_setup_names_a_folder_that_may_run_any_command_before_the_yes(self):
         """Three own folders with one harmless rule each fill no place in front of a cloned folder that allows any

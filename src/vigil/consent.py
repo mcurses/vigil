@@ -9,9 +9,10 @@ gravest kind first; at most three kinds, then a count:
    named first;
 2. it may run any command: one line for every job whose rules allow any command or hold a rule shown as written; the
    job's other rules are said on it too. Neither this line nor the first is ever behind the count, and every rule on
-   it that lets a job run any command is named, never counted;
-   then the narrower kinds of the same rank: named commands (one line), edit files (one line), and the other Claude
-   files that carry a command;
+   it that lets a job run any command is named, never counted. A Claude file that carries a command (a hook, an MCP
+   server, a status line) counts as any command too: one line for every such job, directly under the rules one, naming
+   the file and the kind, never counted away. Then the narrower kinds of the same rank: named commands (one line) and
+   edit files (one line);
 3. it reaches protected data: a job that declares it, and every job of a folder while vigil's granted interpreter is
    installed, since any job can start it;
 4. it wakes a session on another account or model;
@@ -385,10 +386,20 @@ def _rule_parts(name: str, c: dict) -> dict:
     return out
 
 
+def _files_line(carried: list) -> dict:
+    """The one marked line for Claude files that carry a command (a hook, an MCP server, a status line): such a file
+    lets a session run any command, so it is wide, and its reasons are named, never counted."""
+    names = [n for n, _ in carried]
+    inside = (f"{carried[0][1] and '; '.join(carried[0][1])}" if len(carried) == 1
+              else "; ".join(f"{n}: {', '.join(why)}" for n, why in carried))
+    return {"rank": 2, "wide": True, "files": True, "names": names,
+            "text": f"{join_and(names)} may run any command as you through Claude files ({inside})"}
+
+
 def ordered(lines: list[dict]) -> list[dict]:
-    """The marked lines, gravest first: acting without a prompt, then running any command, so neither is ever behind
-    the count of three; stable within a rank."""
-    return sorted(lines, key=lambda m: (m["rank"], not m.get("wide")))
+    """The marked lines, gravest first: acting without a prompt, then running any command (the rules line, then the
+    Claude files that carry a command), so none of them is ever behind the count of three; stable within a rank."""
+    return sorted(lines, key=lambda m: (m["rank"], not m.get("wide"), bool(m.get("files"))))
 
 
 # the modes without a prompt, gravest first: the order of the parts of the line that names such jobs
@@ -419,6 +430,7 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
     acting: dict = {}  # (gravity, script, mode, account, model) -> the names: the parts of the one rank-1 line
     kinds: dict = {"any": [], "named": [], "edit": [], "reads": []}  # kind -> each job's part of that one line
     out: list[dict] = []
+    carried: list = []  # (job, the reasons its Claude files carry a command): the one files line
     for v in views:
         name, acct = v["name"], v["account"] or "default"
         c = claims(v)
@@ -429,7 +441,8 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
             acting.setdefault((grave, script, v["mode"], acct, v["model"]), []).append(name)
         for kind, part in _rule_parts(name, c).items():
             kinds[kind].append(part)
-        out += [_line(2, f"{{who}}: {why}", f"{{who}}: {why}", [name], files=True) for why in c["other"]]
+        if c["other"]:
+            carried.append((name, c["other"]))
         if v["protected"]:
             out.append(_line(3, "{who} reads your protected data (Full Disk Access)",
                              "{who} read your protected data (Full Disk Access)", [name], protected=True))
@@ -444,6 +457,8 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
         said = f"any job {here} can reach your protected data (it can start vigil's granted interpreter)"
         out.append(_line(3, said, said, [], protected=True))
     grouped: list[dict] = [_rules_line(k, parts, command) for k, parts in kinds.items() if parts]
+    if carried:
+        grouped.append(_files_line(carried))
     for m in out:  # jobs of the same kind, in the same words: one line
         same = next((g for g in grouped if g.get("one") == m["one"]), None)
         if same:
@@ -477,9 +492,11 @@ def question_tail(ranked: list[dict]) -> str:
         return ", with access to protected data"
     if top["rank"] == 4:
         return f", {names} on your {top['account']} account"
-    if top.get("files"):
-        return f", {names} with {'its' if len(top['names']) == 1 else 'their'} Claude files"
-    return f", {names} with {'its' if len(top['names']) == 1 else 'their'} rules"
+    wide = [m for m in ranked if m["rank"] == 2 and m.get("wide")]  # every line of a job that may run any command
+    who = list(dict.fromkeys(n for m in wide for n in m["names"])) or top["names"]
+    what = [w for w, on in (("rules", any(not m.get("files") for m in wide) or not wide),
+                            ("Claude files", any(m.get("files") for m in wide))) if on]
+    return f", {join_and(who)} with {'its' if len(who) == 1 else 'their'} {join_and(what)}"
 
 
 def standing(ranked: list[dict], where: str = "this folder", scripts: bool = False,

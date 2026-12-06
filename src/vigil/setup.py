@@ -544,8 +544,9 @@ def setup_screen(folders: list[Path], previews: dict, st: dict, prepared: dict, 
             if m["rank"] == 1 or m.get("wide"):
                 for n in m["names"]:
                     if n.startswith(f"{d.name}/"):
-                        said.setdefault(n[len(d.name) + 1:], []).append(
-                            "acts without a prompt" if m["rank"] == 1 else "may run any command")
+                        why = "acts without a prompt" if m["rank"] == 1 else "may run any command"
+                        if why not in said.setdefault(n[len(d.name) + 1:], []):
+                            said[n[len(d.name) + 1:]].append(why)
         fact += "".join(f"; {n} {consent.join_and(whys)}" for n, whys in said.items())
         rows.append([config.short(d), f"{len(jobs)} job{'s' if len(jobs) != 1 else ''}", fact])
     s.table("new", rows)
