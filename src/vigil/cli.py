@@ -441,6 +441,8 @@ def cmd_apply(args) -> int:
               "say to the person what it installs and why, and on their yes run `vigil apply --yes`")
         return 1
     done = applymod.execute(plan, person=tty and not yes, judged=judged)
+    if tty and not yes:
+        syncmod.release_folders([project.root])  # the person's apply ends a `vigil undo <folder>` hold
     rows = consent.Screen()
     loaded = _after_rows(rows, plan, done, project.name)
     s = consent.Screen()
@@ -1212,11 +1214,20 @@ def cmd_logs(args) -> int:
 
 
 def cmd_undo(args) -> int:
-    """`vigil undo <job>`: the person stops and holds a job; a terminal `vigil apply` in its folder lifts it."""
+    """`vigil undo <job>`: the person stops and holds a job; `vigil undo <folder>` every job the tick's last change
+    there loaded, and the folder; a terminal `vigil apply` in its folder lifts it."""
     if not config.person_at_terminal():
         print("vigil: vigil undo is the person's command: run it on a terminal "
               f"({config.NOT_A_TERMINAL})", file=sys.stderr)
         return 1
+    folder = Path(os.path.expanduser(args.job))
+    if ("/" in args.job or args.job in (".", "..")) and folder.is_dir():
+        if not syncmod.picks(folder):
+            print(f"vigil: {config.short(folder)} is not a folder the tick follows", file=sys.stderr)
+            return 1
+        for line in applymod.undo_folder(folder):
+            print(line)
+        return 0
     spec = _resolve_spec(args.job, args.file)
     try:
         for line in applymod.undo(spec):
@@ -1398,7 +1409,7 @@ def main(argv: list[str] | None = None) -> int:
     p = with_file(sub.add_parser("undo", help="by the person, on a terminal: stop a job and hold it (\"undone by the "
                                               "person\"), so the tick does not load it again; the repository is not "
                                               "touched; a terminal `vigil apply` in its folder lifts it"))
-    p.add_argument("job", help="job name, or project/job")
+    p.add_argument("job", help="job name, or project/job; or a folder the tick follows (a path): its last change's jobs and the folder")
     p.set_defaults(fn=cmd_undo)
     p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it",
                                  description="Adds a [job.<name>] entry to the project's job file, a tracked file: "

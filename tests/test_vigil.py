@@ -5093,6 +5093,44 @@ class ScriptsConsentTests(unittest.TestCase):
         (ep,) = holds._episodes(holds._lines("demo", "tick"))
         self.assertEqual((ep["cause"], ep["ended_by"]), ("held_change", "apply"))
 
+    def test_undo_of_a_folder_stops_the_last_changes_jobs_and_holds_the_folder(self):
+        """`vigil undo <folder>`: every job the tick's last change there loaded is stopped and held, and the folder
+        follows nothing, not the next commit either, until the person's `vigil apply` in it on a terminal."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import apply as applymod, config, sync
+        from vigil.cli import main
+        from vigil.jobfile import load
+
+        self.scripts_trust()
+        two = self.JOB + self.JOB.split("\n", 1)[1].replace("[job.tick]", "[job.feed]")
+        self.feed("echo two\n")
+        self.commit(two)
+        sync.run_once()
+        labels = [state.read_spec("demo", j)["label"] for j in ("tick", "feed")]
+        err = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=False), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["undo", str(self.proj)]), 1)  # the person's command
+        out = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out):
+            self.assertEqual(main(["undo", str(self.proj)]), 0)
+        self.assertIn("held, undone by the person: the tick's last change here (commit ", out.getvalue())
+        for job, label in zip(("tick", "feed"), labels):
+            self.assertIn("undone by the person", state.read_spec("demo", job)["held"]["reason"])
+            self.assertNotIn(label, launchd.loaded_labels())
+        # the next tick reloads neither, nor follows a new commit
+        self.feed("echo three\n")
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertIn("undone by the person", entry["detail"])
+        self.assertFalse(set(labels) & set(launchd.loaded_labels()))
+        # the person's terminal apply there lifts it
+        applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml")), person=True)
+        self.assertIsNone(sync.folder_hold(self.proj))
+        self.assertTrue(set(labels) <= set(launchd.loaded_labels()))
+
     def test_only_the_held_job_waits_while_another_jobs_change_is_applied(self):
         from vigil import holds, sync
 

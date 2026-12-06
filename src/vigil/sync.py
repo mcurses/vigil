@@ -118,14 +118,16 @@ def scoped(plan, root):
     """The plan as a folder's consent lets every apply without a terminal take it (the tick, `--yes`, `--all`, `vigil
     trust --yes`: `apply.plan` ends here when not by hand). In a `--scripts` folder, an add or change of an agent job,
     or of a script job that wakes a session, is held for a terminal `vigil apply`, as it would be in a folder without
-    consent. In a folder whose pulls wait (`pulled_hold`), every job of the folder is held, changed or not: the hold is
-    the folder's. A trusted folder's plan is returned as is."""
+    consent. In a folder whose pulls wait (`pulled_hold`), or one `vigil undo <folder>` held (`folder_hold`), every
+    job of the folder is held, changed or not: the hold is the folder's. A trusted folder's plan is returned as is."""
     import dataclasses
 
     from vigil import apply as applymod
     from vigil.board import OLD_PROJECT
 
-    pulled = pulled_hold(root)
+    undone = folder_hold(root)
+    pulled = (f"{undone}: the folder follows nothing until your `vigil apply` in {root} on a terminal" if undone
+              else pulled_hold(root))
     if not pulled and not config.follows_scripts(root):
         return plan
     out = []
@@ -141,6 +143,53 @@ def scoped(plan, root):
                                     detail=f"{why}: `vigil apply` in {root} on a terminal loads it, as in a folder without consent")
         out.append(c)
     return applymod.Plan(out)
+
+
+def _folder_holds_path() -> Path:
+    return state.job_dir(PROJECT, JOB) / "folder-holds.json"
+
+
+def folder_hold(root) -> str | None:
+    """The reason `vigil undo <folder>` held this folder with, or None: while it stands the tick follows nothing
+    there, and no apply without a terminal loads its jobs."""
+    held = (state.read_json(_folder_holds_path()) or {}).get(str(Path(os.path.expanduser(str(root))).resolve()))
+    return held.get("reason") if isinstance(held, dict) and isinstance(held.get("reason"), str) else None
+
+
+def hold_folder(root, reason: str) -> None:
+    data = state.read_json(_folder_holds_path()) or {}
+    data[str(Path(os.path.expanduser(str(root))).resolve())] = {"reason": reason, "at": state.iso(state.now())}
+    state.write_json(_folder_holds_path(), data)
+
+
+def release_folders(roots) -> None:
+    """The person's terminal `vigil apply` in a folder ends its `vigil undo <folder>` hold."""
+    data = state.read_json(_folder_holds_path()) or {}
+    keys = {str(Path(os.path.expanduser(str(r))).resolve()) for r in roots if r}
+    if keys & set(data):
+        state.write_json(_folder_holds_path(), {k: v for k, v in data.items() if k not in keys})
+
+
+def last_applied_jobs(root) -> tuple[str | None, list[str]]:
+    """The tick's last applied change in this folder: (its commit, the jobs it added or changed, "project/job"), from
+    the applied record; (None, []) when the tick applied nothing there."""
+    folder = str(Path(os.path.expanduser(str(root))).resolve())
+    recs = []
+    try:
+        for line in applied_path().read_text().splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if (isinstance(rec, dict) and rec.get("folder") == folder and rec.get("job")
+                    and rec.get("action") in ("add", "update", "settings")):
+                recs.append(rec)
+    except OSError:
+        pass
+    if not recs:
+        return None, []
+    commit = recs[-1].get("commit")
+    return commit, list(dict.fromkeys(r["job"] for r in recs if r.get("commit") == commit))
 
 
 def pulls_wait(root, standing: bool = False) -> bool:

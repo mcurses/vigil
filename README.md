@@ -615,6 +615,10 @@ on the job's line as "held: undone by you, Sun 14:03". While a job is undone the
 can move to any job (a new job running the script with one more argument, a sibling switched to the script, a job
 renamed), so no job of the folder is applied until your `vigil apply` there on a terminal. The history of holds records it as `held_change`, ended by `apply`. A per-job `hold = "always"` (a job the tick never follows) is not built.
 
+`vigil undo <folder>`, on a terminal only, does that for every job the tick loaded or changed with the last change it
+applied in the folder (the applied record names them), and holds the folder itself: the tick follows nothing there,
+not the next commit either, until your `vigil apply` in it on a terminal.
+
 ## Commands
 
 | Command | |
@@ -635,7 +639,7 @@ renamed), so no job of the folder is applied until your `vigil apply` there on a
 | `vigil python [install \| remove]` | vigil's own two interpreters, the programs macOS sees running the jobs (see "macOS privacy grants") |
 | `vigil sync [on [--every 5m] \| off \| run]` | the tick that applies committed job files in `trusted_roots` by itself (see above); exit 1 from `run` when a folder has a conflict or does not load |
 | `vigil cost [--days N \| --week \| --since DATE] [--project P] [--runs] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time and tokens, of the jobs installed now; `--runs` adds each run with its work, its whole time and its cost. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
-| `vigil undo <job>` | on a terminal only: takes the job out of launchd, stops its run and holds it "undone by the person: <change>", so neither the tick nor a fire runs it; the repository is not touched and no older version runs; a terminal `vigil apply` in its folder lifts it (see Three kinds of consent) |
+| `vigil undo <job>` or `vigil undo <folder>` | on a terminal only; a folder (a path) undoes every job of the tick's last change there and holds the folder until a terminal `vigil apply` in it. A job: takes the job out of launchd, stops its run and holds it "undone by the person: <change>", so neither the tick nor a fire runs it; the repository is not touched and no older version runs; a terminal `vigil apply` in its folder lifts it (see Three kinds of consent) |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session. It signals the heartbeat's pid only while that process started at the recorded time and its command line is an interpreter whose first script argument is exactly this job's launcher (or the `vigil` command given `run` and the job), and passes `claude stop` only a plain session id. A keepalive job is taken out of launchd as well, which would otherwise start it again within its restart delay; `vigil apply` loads it again. A stopped run counts as neither ok nor failed. |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 

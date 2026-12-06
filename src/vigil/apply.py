@@ -8,6 +8,7 @@ import os
 import stat
 import sys
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from vigil import __version__, config, backend, state
 from vigil.jobfile import Project, host_matches, this_host
@@ -710,6 +711,8 @@ def execute(p: Plan, ended_by: str = "apply", person: bool = False, judged: dict
     done = _execute(p, [])
     try:
         sync.remember_heads(roots, person=person, judged=judged)  # the commit each folder is at now: the tick reads git's reflog from there
+        if person:
+            sync.release_folders(roots)  # the person's apply ends a `vigil undo <folder>` hold
     except OSError:
         pass
     for c in p.changes:
@@ -951,6 +954,28 @@ def undo(spec: dict) -> list[str]:
         out.append(f"its run: {said}")
     out.append(f"the repository and the job's files are as they were; `vigil apply` in {spec.get('root')} on a terminal "
                "lifts it")
+    return out
+
+
+def undo_folder(root) -> list[str]:
+    """`vigil undo <folder>`: the person stops every job the tick loaded or changed in the folder with the last change it
+    applied there (`undo` on each), and holds the folder: the tick follows nothing there, and no apply without a
+    terminal loads its jobs, until the person's `vigil apply` in it on a terminal. Nothing in the repository changes."""
+    from vigil import sync
+
+    root = Path(os.path.expanduser(str(root))).resolve()
+    commit, jobs = sync.last_applied_jobs(root)
+    reason = (f"undone by the person: the tick's last change here (commit {commit[:12]})" if commit
+              else "undone by the person")
+    sync.hold_folder(root, reason)
+    out = [f"{config.short(root)}: held, {reason}; the tick follows nothing here until your `vigil apply` in it on a "
+           "terminal"]
+    for name in jobs:
+        spec = state.read_spec(*name.split("/", 1))
+        if spec and not undone_reason(spec):
+            out += undo(spec)[:-1]
+    if not jobs:
+        out.append("no job of the tick's to stop here")
     return out
 
 
