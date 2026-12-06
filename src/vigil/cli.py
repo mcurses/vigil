@@ -170,7 +170,7 @@ def _changed_code(asked, shown: set | None = None) -> str:
 def _file_section(s, heading: str, files: list[dict], verbose: bool, own: bool = False, unreadable: int = 0,
                   why: str | None = None) -> None:
     """What a yes takes, file by file, under its heading: one line each (path, +A −D, the commit's subject and when),
-    a job's own files (they lead the list) always, at most FILES_SHOWN others unless verbose, then the count with the
+    a job's own files (they lead the list) always, the others up to FILES_SHOWN lines unless verbose, then the count with the
     command that shows them all; then `why`, the section's own line."""
     rows = syncmod.file_rows(files, own=own)
     keep = rows if verbose else rows[:syncmod.shown_count(files)]
@@ -178,7 +178,7 @@ def _file_section(s, heading: str, files: list[dict], verbose: bool, own: bool =
     if keep:
         s.table([r[0] for r in keep], [list(r[1:]) for r in keep])
     if len(rows) > len(keep):
-        s.more(f"and {len(rows) - len(keep)} more files: `vigil apply -v`")
+        s.more(syncmod.more_words(files, len(keep), "`vigil apply -v`"))
     if why:
         s.more(why)
     s.line()

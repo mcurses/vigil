@@ -223,52 +223,13 @@ def pulled_hold(root) -> str | None:
 
 def _waiting_pull(root: Path) -> tuple[list[str], list[tuple[str, str]]] | None:
     """(the reflog kinds, the steps) of a pull that waits, or None: in a folder whose pulls wait (by its standing
-    consent), what reached HEAD by pull, merge or rebase since the commit vigil last recorded, when one of the files it
-    changed is a gated path (`gated_paths`) or code-like (`_pull_brings_code`), or when that cannot be told. A pull of
-    nothing but other files passes, and the tick counts it in the applied record."""
+    consent), everything that reached HEAD by pull, merge or rebase since the commit vigil last recorded."""
     if not pulls_wait(root, standing=True):
         return None
     how, kinds, ranges = _arrival(root)
     if how != "pull":
         return None
-    return (kinds, ranges) if _pull_brings_code(root, ranges) is not False else None
-
-
-def _pull_brings_code(root: Path, ranges: list[tuple[str, str]]) -> bool | None:
-    """Whether a file the steps changed is a gated path or code-like as git holds it: executable, a symlink, a
-    shebang, or a name `_code_name` knows; a deleted file by its name only. None (it waits) when git or the job file
-    cannot tell. The list is a list of names, not a proof; a markdown file an agent job reads is input, and passes."""
-    if not ranges:
-        return None
-    try:
-        top = Path(os.path.realpath(_git(root, "rev-parse", "--show-toplevel").stdout.strip() or root))
-        gated = {os.path.realpath(p) for p in gated_paths(root, load(root / FILE))}
-    except Exception:  # a job file that does not load cannot name its programs: the pull waits
-        return None
-    for old, new in ranges:
-        try:
-            res = _git(root, "diff", "-z", "--raw", "--no-renames", "--no-abbrev", old, new, "--")
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if res.returncode:
-            return None
-        parts = res.stdout.split("\0")
-        for meta, path in zip(parts[0::2], parts[1::2]):
-            fields = meta.split()
-            if len(fields) < 5 or not path:
-                return None
-            if (os.path.realpath(top / path) in gated or _code_name(Path(path))
-                    or fields[1] in ("100755", "120000", "160000")):
-                return True
-            if fields[1] != "000000":  # not deleted: a shebang makes any name a script
-                try:
-                    blob = subprocess.run(["git", "-C", str(root), "cat-file", "blob", fields[3]], capture_output=True,
-                                          timeout=30)
-                except (OSError, subprocess.TimeoutExpired):
-                    return None
-                if blob.returncode or blob.stdout.startswith(b"#!"):
-                    return True
-    return False
+    return kinds, ranges
 
 
 def pulled_detail(root) -> dict | None:
@@ -293,39 +254,10 @@ def pulled_detail(root) -> dict | None:
             "unknown": None if files else ("; ".join(reasons) or "git cannot tell which files")}
 
 
-CODE_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", ".lua", ".php", ".ps1", ".toml",
-                 ".json", ".yaml", ".yml"}
-CODE_NAMES = {".envrc", "Makefile"}
-
-
-def _code_name(path: Path) -> bool:
-    """A name that marks code: a code extension, `.envrc` or `Makefile`."""
-    return path.suffix.lower() in CODE_SUFFIXES or path.name in CODE_NAMES
-
-
-def _code_like(path: Path, deleted: bool = False) -> bool:
-    """A file that may run when a job runs: an executable bit, a shebang, a code extension, `.envrc` or `Makefile`.
-    A deleted path is judged by its name only: what stands at it now is not what the change removed."""
-    if _code_name(path):
-        return True
-    if deleted:
-        return False
-    try:
-        if not path.is_file():
-            return False
-        if os.access(path, os.X_OK):
-            return True
-        with open(path, "rb") as f:
-            return f.read(2) == b"#!"
-    except OSError:
-        return False
-
-
 def _leading_first(root: Path, top: str, files: list[dict]) -> list[dict]:
-    """Mark the files a job may run ("lead": a gated path of the folder, `gated_paths`, compared by file identity so a
-    job file's letter case does not matter, or any code-like file, `_code_like`, which covers a helper a script sources
-    or imports) and put them before the others, each group in the order it came. The screen counts only the others
-    behind "and N more files"."""
+    """Mark the files vigil records for a job ("lead": a gated path of the folder, `gated_paths`, compared by file
+    identity so a job file's letter case does not matter) and put them before the others, each group in the order it
+    came. The screen never counts a leading file away; the others share one ceiling (FILES_SHOWN)."""
     base = Path(top) if top else root
     gated: set[tuple[int, int]] = set()
     try:
@@ -346,7 +278,7 @@ def _leading_first(root: Path, top: str, files: list[dict]) -> list[dict]:
                 return True
         except OSError:
             pass
-        return _code_like(path, deleted=f.get("status") == "D")
+        return False
 
     for f in files:
         f["lead"] = bool(is_lead(f))
@@ -463,7 +395,16 @@ def own_code_entries(root, old: dict | None, new: dict | None) -> list[dict]:
 # own files, `_leading_first`), then a count with the command that shows them all
 FILE_LINE = 76
 SUBJECT_MAX, PATH_MAX = 36, 32
-FILES_SHOWN = 8
+FILES_SHOWN = 12
+DOCUMENT_SUFFIXES = {".md", ".markdown", ".txt", ".rst", ".adoc", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf"}
+
+
+def more_words(files: list[dict], kept: int, command: str) -> str:
+    """"and N more files, K of them not documents: <command>" for the files behind the ceiling (a document is a name
+    ending in `DOCUMENT_SUFFIXES`; the wording only, nothing else uses it)."""
+    rest = files[kept:]
+    k = sum(1 for f in rest if Path(f["path"]).suffix.lower() not in DOCUMENT_SUFFIXES)
+    return f"and {len(rest)} more files" + (f", {k} of them not documents" if k else "") + f": {command}"
 PULLED_HEADING = "Pulled into this folder, not written here"
 CHANGED_HEADING = "Changed since your last apply"
 
@@ -571,7 +512,7 @@ def file_lines(heading: str, files: list[dict], more: str, indent: str = "  ", o
     for kind, path, counts, text in keep:
         out.append(f"{indent}{S[kind]} {path.ljust(w0)}  {counts.ljust(w1)}  {text}".rstrip())
     if len(rows) > len(keep):
-        out.append(f"{indent}{S['same']} and {len(rows) - len(keep)} more files: {more}")
+        out.append(f"{indent}{S['same']} {more_words(files, len(keep), more)}")
     return out
 
 

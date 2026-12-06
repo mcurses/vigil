@@ -250,8 +250,7 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
                 every = None if spec.get("default_every") else spec["schedule"]["every_s"]
                 # fleet-feed was recorded at 60s before the mark existed (0.7.8 moved the default to 5m); without
                 # either mark that 60 is the old default, not a choice
-                moved = (every == 60 and spec["job"] == "fleet-feed" and not spec.get("every_set")
-                         and not spec.get("default_every"))
+                moved = spec["job"] == "fleet-feed" and spec["schedule"].get("every_s") == 60 and not spec.get("every_set")
                 if moved:
                     every = None
                 if spec["job"] == "sync":

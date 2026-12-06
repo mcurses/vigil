@@ -55,11 +55,8 @@ SCRIPTS_CONSENT = (
     "`vigil trust <folder> --scripts` is narrower: it covers script jobs only. A commit here, by you or by a session, "
     "runs as you outside any session's sandbox, within five minutes. An agent job, or a job that declares the session "
     "it wakes, waits for your `vigil apply` on a terminal; a script can still start one itself. An unattended agent "
-    "job needs the full `vigil trust`. A change that reaches the folder by pull, merge or rebase waits for your "
-    "`vigil apply` on a terminal when it changes a job's file or a code-like file (executable, a shebang, a script or "
-    "config name), unless the folder follows pulls (`--follow-pulls`, your yes on a terminal): then code that arrives "
-    "here from someone else's commits runs too. The code-like list is a list of names, not a proof; a markdown file an "
-    "agent job reads is input.")
+    "job needs the full `vigil trust`. A change that reaches the folder by pull, merge or rebase always waits for "
+    "your `vigil apply` on a terminal; `vigil trust --widen` is the way to follow pulls.")
 # what the full consent means from now on, on the trust screen, `vigil trust --widen` and `vigil setup`
 FOLLOW_LINE = ("From now on, whatever reaches {where} (your commits, pulls and merges) runs as you without asking, "
                "except a new unattended agent, new protected data and vigil's config; what ran is shown afterwards, "
