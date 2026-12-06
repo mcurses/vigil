@@ -315,6 +315,14 @@ def _ago(iso: str | None, now) -> str:
     return f"{format_duration(abs(secs))} ago" if secs >= 0 else f"in {format_duration(-secs)}"
 
 
+def _protect_line() -> None:
+    from vigil import protect
+
+    words = protect.status_line()
+    if words:
+        print(f"protect: {words}")
+
+
 def cmd_status(args) -> int:
     data = statusmod.collect(args.project, args.owner)
     if args.json:
@@ -345,6 +353,7 @@ def cmd_status(args) -> int:
         else:
             print("no jobs installed on this machine: in a project, `vigil init` writes an annotated vigil/jobs.toml "
                   "and `vigil apply` installs its jobs")
+        _protect_line()
         return 0
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
@@ -388,6 +397,7 @@ def cmd_status(args) -> int:
         trouble = attention(sync.get("report"))
         print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
                               else "every consented folder's job file is applied as committed (vigil sync lists them)"))
+    _protect_line()
     if args.verbose:
         for line in statusmod.quiet_lines(data["jobs"]):  # an older vigil's records: the jobs run as they are
             print(line)
@@ -617,6 +627,25 @@ def cmd_trust(args) -> int:
     except (setupmod.SetupError, config.ConfigError) as e:
         print(f"vigil: {e}", file=sys.stderr)
         return 1
+    return 0
+
+
+def cmd_protect(args) -> int:
+    """`vigil protect [--print | off]`: the managed-settings drop-in that denies sessions' edits to vigil's config."""
+    from vigil import protect
+
+    try:
+        if args.print:
+            lines = protect.print_plan()
+        elif args.protect_cmd == "off":
+            lines = protect.remove()
+        else:
+            lines = protect.install()
+    except protect.ProtectError as e:
+        print(f"vigil: {e}", file=sys.stderr)
+        return 1
+    for line in lines:
+        print(line)
     return 0
 
 
@@ -951,6 +980,11 @@ def main(argv: list[str] | None = None) -> int:
                                                       "an unattended agent mode needs the question on a terminal")
     p.add_argument("--print", action="store_true", help="print the question's words (for a tool that asks in its own window)")
     p.set_defaults(fn=cmd_trust)
+    p = sub.add_parser("protect", help="by the person, with sudo: a managed-settings drop-in that denies sessions' edits to "
+                                       "vigil's config and Claude's settings; `off` removes it, --print shows it")
+    p.add_argument("protect_cmd", nargs="?", choices=["off"])
+    p.add_argument("--print", action="store_true", help="print the target and the JSON; change nothing")
+    p.set_defaults(fn=cmd_protect)
     p = sub.add_parser("sync", help="the tick that applies committed job files in trusted_roots by itself: on, off, "
                                     "run once, or show the last pass")
     ssub = p.add_subparsers(dest="sync_cmd")

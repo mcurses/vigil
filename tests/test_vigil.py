@@ -8959,6 +8959,104 @@ class ClaudeFilesTests(unittest.TestCase):
                       out.getvalue())
 
 
+class ProtectTests(unittest.TestCase):
+    """`vigil protect`: the managed-settings drop-in, written through a fake sudo into a temp folder."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.managed = self.tmp / "managed"
+        sudo = self.tmp / "fake-sudo"
+        sudo.write_text(f"#!/bin/sh\necho \"$@\" >> {self.tmp}/sudo.log\nexec \"$@\"\n")
+        sudo.chmod(0o755)
+        self.env = {"VIGIL_MANAGED_DIR": str(self.managed), "VIGIL_SUDO": str(sudo)}
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+        self.target = self.managed / "managed-settings.d" / "vigil.json"
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def run_cli(self, *argv, tty=True, answer="y"):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import cli
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("vigil.config.person_at_terminal", return_value=tty), mock.patch("builtins.input", return_value=answer), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_print_writes_nothing_and_the_json_names_the_paths(self):
+        from vigil import config, protect
+
+        code, out, _ = self.run_cli("protect", "--print", tty=False)
+        self.assertEqual(code, 0)
+        self.assertFalse(self.managed.exists())
+        self.assertIn(str(self.target), out)
+        data = json.loads(out[out.index("{"):])
+        deny = data["permissions"]["deny"]
+        home = config._account_home()
+        for tool in ("Edit", "Write"):
+            for p in (f"{home}/.config/vigil/**", f"{home}/.claude/settings.json", f"{home}/.claude/settings.local.json",
+                      f"{self.managed}/**"):
+                self.assertIn(f"{tool}(/{p})", deny)
+        self.assertTrue(any(r.startswith("Bash(") for r in deny))
+        self.assertEqual(deny, protect.deny_rules())
+
+    def test_it_refuses_off_a_terminal_and_without_a_yes(self):
+        code, _, err = self.run_cli("protect", tty=False)
+        self.assertEqual(code, 1)
+        self.assertIn("not a terminal", err)
+        self.assertFalse(self.managed.exists())
+        code, _, err = self.run_cli("protect", "off", tty=False)
+        self.assertEqual(code, 1)
+        code, out, _ = self.run_cli("protect", answer="n")
+        self.assertEqual((code, self.managed.exists()), (0, False))
+        self.assertIn("nothing written", out)
+
+    def test_it_writes_reads_back_through_sudo_and_off_removes(self):
+        from vigil import protect
+
+        code, out, _ = self.run_cli("protect")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.target.read_text(), protect.render())
+        self.assertEqual(oct(self.target.stat().st_mode & 0o777), "0o644")
+        self.assertEqual((self.tmp / "sudo.log").read_text().count("\n"), 1)  # one sudo call, one password prompt
+        self.assertIn("read back", out)
+        self.assertFalse((self.managed / "managed-settings.json").exists())
+        code, out, _ = self.run_cli("protect", "off")
+        self.assertEqual(code, 0)
+        self.assertFalse(self.target.exists())
+
+    def test_the_three_states_in_status(self):
+        from vigil import protect
+
+        self.assertEqual(protect.state(), "unprotected")
+        self.assertIn("not protected (vigil protect)", protect.status_line())
+        self.run_cli("protect")
+        self.assertEqual(protect.state(), "protected")
+        self.assertTrue(protect.status_line().startswith("protected"))
+        self.target.write_text("{}\n")
+        self.assertEqual(protect.state(), "changed")
+        self.assertIn("changed since vigil wrote it", protect.status_line())
+
+    def test_status_prints_the_line(self):
+        from unittest import mock
+
+        env = {"VIGIL_STATE_DIR": str(self.tmp / "state"), "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+               "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp))}
+        with mock.patch.dict(os.environ, env):
+            code, out, _ = self.run_cli("status")
+        self.assertIn("protect: not protected (vigil protect)", out)
+
+
 if __name__ == "__main__":
     unittest.main()
 
