@@ -174,11 +174,14 @@ def _consent_list(key: str) -> list:
     return v
 
 
-def follows_scripts(folder) -> bool:
+def follows_scripts(folder, standing: bool = False) -> bool:
     """Whether the folder has the narrower consent of `vigil trust --scripts`: the tick follows its commits for script
-    jobs, and nothing in it acts as you without a prompt. A folder in trusted_roots needs no entry, and is not one."""
+    jobs, and nothing in it acts as you without a prompt. A folder in trusted_roots needs no entry, and is not one.
+    `standing`: as the config file says, without the consent `vigil trust` holds in this process only (`provisional`),
+    so a `vigil trust --yes` that widens a `--scripts` folder is still judged by the consent the folder had."""
     want = _real(folder)
-    return not consented(folder) and any(_real(p) == want for p in _consent_list("follow_scripts"))
+    full = any(_real(p) == want for p in _trusted_roots()) if standing else consented(folder)
+    return not full and any(_real(p) == want for p in _consent_list("follow_scripts"))
 
 
 def follows_pulls(folder) -> bool:

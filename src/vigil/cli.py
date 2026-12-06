@@ -123,7 +123,7 @@ def cmd_apply(args) -> int:
         if answer.strip().lower() not in ("y", "yes"):
             print("vigil: nothing applied", file=sys.stderr)
             return 1
-    done = applymod.execute(plan)
+    done = applymod.execute(plan, person=tty and not yes)
     for line in done:
         if line.startswith("launcher"):
             print(line)
@@ -249,7 +249,7 @@ def cmd_apply_all(args) -> int:
             return 1
     loaded = 0
     for _where, plan in todo:
-        for line in applymod.execute(plan):
+        for line in applymod.execute(plan, person=tty and not yes):
             if line.startswith("launcher"):
                 print(line)
             else:
@@ -295,7 +295,8 @@ STATE_LEGEND = {
     "stopped": "the last run was stopped with vigil stop",
     "skipped": "its precheck said there was nothing to do, so the last run did not start its work",
     "held": "due, but the profile's usage was over the job's limit (late only if launchd stops firing it); or the "
-            "sync tick, which found a folder whose job file waits for your consent (vigil sync)",
+            "sync tick, which found a folder whose job file waits for your consent (vigil sync); or undone with vigil undo, "
+            "until your vigil apply on a terminal",
     "waiting": "installed, hasn't run yet, not overdue",
     "done": "a one-off that has had its run",
     "down": "a keepalive job, or a watched trigger's loop, that isn't running",
@@ -343,7 +344,8 @@ def cmd_status(args) -> int:
         running = j["state"] == "running" or bool((j.get("watch") or {}).get("phase"))  # a live watch loop
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", statusmod.SHOWN.get(j["state"], j["state"]),
+        shown = f"held: {j['undone']}" if j.get("undone") else statusmod.SHOWN.get(j["state"], j["state"])
+        rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", shown,
                      j["schedule_text"] or "-", last,
                      j["result_text"] or "-", j["took_text"] or "-", nxt, j["owner"] or "-"))
     if len(rows) == 1:

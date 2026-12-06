@@ -345,13 +345,13 @@ _RECORDING_KEYS = ("brief_sha", "brief_lines", "folder_settings", "dir_settings"
 
 
 def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None]:
-    """What the tick would record quietly for this job's folder now, judged by the tick's own code (its commit gate on
-    `gated_paths`, then `apply.plan` without a terminal), not by a path test of its own (a hook's script under .claude/rules/ was once recorded as an instruction).
+    """What the tick would record quietly for this job's folder now, judged by the tick's own judge (`sync.tick_plan`:
+    its commit gate on `gated_paths`, then `apply.plan` without a terminal, which holds an agent job of a `--scripts`
+    folder and a pull where pulls wait), not by a path test or a plan of its own (a hook's script under .claude/rules/ was once recorded as an instruction).
     Returns (the agent recording to run with, the changed files in words, None) when the tick would record this job's
     drift; (None, [], the tick's reason with the `vigil apply` that clears it) when the tick holds this job for a
     person; (None, [], None) when there is no drift or nothing to record (an uncommitted file, another job of the
     folder held, a change beyond the recording, no repository): the run judges the files as they are. Reads only."""
-    from vigil import apply as applymod
     from vigil import sync
     from vigil.jobfile import load, session_folders, tree_changes
 
@@ -364,9 +364,9 @@ def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None
         return None, [], None  # no repository: `vigil trust` is the gate, not a commit
     try:
         project = load(root / sync.FILE)
-        if sync._uncommitted(root, sync.gated_paths(root, project)):
+        gate, plan = sync.tick_plan(project, root)
+        if gate:
             return None, [], None  # the tick waits for the commit: an uncommitted instruction refuses (`instruction_drift`)
-        plan = applymod.plan(project, by_hand=False)
     except BaseException as e:  # a job file that does not load, a plan that refuses (SystemExit): the tick records nothing
         if isinstance(e, KeyboardInterrupt):
             raise

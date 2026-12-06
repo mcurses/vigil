@@ -143,7 +143,12 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         took = hb["last_work_s"] if hb.get("last_work_s") is not None else hb.get("last_duration_s")
         took_text = format_duration(took)
 
+    undone = _undone_words(spec)
+    if undone:
+        st = "held"  # `vigil undo` took it out of the scheduler: held for the person's apply, not merely unloaded
+
     return {
+        "undone": undone,
         "project": project,
         "job": job,
         "label": spec["label"],
@@ -242,8 +247,19 @@ def watch_words(row: dict) -> str | None:
     return out
 
 
+def _undone_words(spec: dict) -> str | None:
+    """A job `vigil undo` held, in one short phrase for its status line: "undone by you, Sun 14:03"; None else."""
+    from vigil.apply import undone_reason
+
+    if not undone_reason(spec):
+        return None
+    held = spec.get("held")
+    t = state.parse_iso(held.get("at")) if isinstance(held, dict) and isinstance(held.get("at"), str) else None
+    return "undone by you" + (f", {t.astimezone().strftime('%a %H:%M')}" if t else "")
+
+
 _FIELDS = (
-    "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
+    "undone", "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "result_text", "took_text",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",

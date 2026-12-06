@@ -290,7 +290,7 @@ def apply_now(folder: Path, applied_by: str, by_hand: bool = True) -> list[str]:
         return [f"not applied, {len(plan.conflicts)} conflict(s): " +
                 "; ".join(f"{c.project}/{c.job}: {c.detail}" for c in plan.conflicts),
                 f"resolve them with `vigil apply` in {config.short(folder)}; the tick reports the folder until then"]
-    done = applymod.execute(plan, ended_by="trust" if applied_by == "trust" else "apply")
+    done = applymod.execute(plan, ended_by="trust" if applied_by == "trust" else "apply", person=by_hand)
     for c in plan.changes:
         if c.action in ("add", "update", "settings"):
             spec = state.read_spec(c.project, c.job)
