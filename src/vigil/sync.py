@@ -18,7 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vigil import config, launchd, state
+from vigil import config, holds, launchd, state
 from vigil.jobfile import (RESERVED_PROJECT, Job, JobFileError, claude_files, load, program_shas, sha_matches,
                            this_host, uncommitted_claude_files)
 from vigil.schedule import Schedule, format_duration
@@ -165,7 +165,7 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
                       detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
         return
     plan, upgraded = _upgrades(plan, entry)
-    done = applymod.execute(plan)
+    done = applymod.execute(plan, ended_by="tick")
     for c in plan.changes:
         if (c.project, c.job) in upgraded:
             continue  # re-recorded after an upgrade: who applied it stays (execute keeps applied_by)
@@ -270,6 +270,7 @@ def run_once() -> dict:
             folders.append({"root": spec["root"], "state": "no longer consented", "done": [],
                             "detail": f"{spec['project']}/{spec['job']} was applied by the tick and the folder left "
                                       "trusted_roots; it stays installed until vigil apply or a job-file change by hand"})
+    holds.folders_pass(PROJECT, JOB, folders)  # held and conflict folders are holds, in the tick's own folder
     report = {"at": state.iso(state.now()), "folders": folders}
     path = report_path()
     state.ensure_dir(path.parent)

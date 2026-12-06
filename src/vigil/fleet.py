@@ -171,7 +171,8 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
         "rows": rows,
         "empty": "no live Claude session on this Mac" if not problem else f"no listing: {problem[:100]}",
     }
-    component, props, opts = fixes_widget(jobs, data.get("sync"), ctx, order=30)  # the board's list, with its buttons
-    if props["items"] == [{"title": "nothing needs a look", "state": "ok"}]:
-        props = {"items": [{"title": "every job is ok", "state": "muted"}]}
+    component, props, opts = fixes_widget(jobs, data.get("sync"), ctx, order=30, holds=data.get("holds"), now=now)
+    # the board's list, with its buttons
+    if props["items"][:1] == [{"title": "nothing needs a look", "state": "ok"}]:
+        props = {"items": [{"title": "every job is ok", "state": "muted"}] + props["items"][1:]}
     return {"summary": ("Summary", summary), "sessions": ("Table", table), LIST_KEY: (component, props, opts)}

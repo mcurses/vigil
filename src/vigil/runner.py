@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from vigil import claudefiles, config, cost, interp, state
+from vigil import claudefiles, config, cost, holds, interp, state
 from vigil.jobfile import RESERVED_PROJECT, acting, fill_wakes
 from vigil.schedule import long_lived
 from vigil.state import private_open
@@ -169,12 +169,12 @@ def _run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
     unreadable = spec_unreadable(spec)
     if unreadable:
-        return _refuse(spec, trigger, unreadable, needs="apply", detail=_shape_detail(spec))
+        return _refuse(spec, trigger, unreadable, needs="apply", detail=_shape_detail(spec), hold="held_change")
     from vigil.jobfile import changed_programs, moved_folders, resolve_program
 
     moved = moved_folders(spec)
     if moved:
-        return _refuse(spec, trigger, moved, needs="apply")
+        return _refuse(spec, trigger, moved, needs="apply", hold="held_change")
     # a spec from before 0.7.13 may still hold a bare name: looked up on the job PATH here, as before, so no job that
     # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
     spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
@@ -184,15 +184,15 @@ def _run_job(spec: dict, trigger: str) -> int:
 
         ok, line = record_from_commit(spec)
         if not ok:
-            return _refuse(spec, trigger, line)
+            return _refuse(spec, trigger, line, hold="held_change")
         print(f"vigil: {line}", file=sys.stderr)
         spec = {**spec, "programs": (state.read_spec(project, job) or {}).get("programs")}
     changed = changed_programs(spec)
     if changed:  # only what apply saw runs, for every job
-        return _refuse(spec, trigger, changed)
+        return _refuse(spec, trigger, changed, hold="program")
     bad = interp.tree_changed(sys.executable)
     if bad:
-        return _refuse(spec, trigger, bad, needs="python")
+        return _refuse(spec, trigger, bad, needs="python", hold="held_change")
     try:
         folders = unconsented(spec)
     except config.ConfigError:  # unreadable: the agent run reads it again and records a failed run, not a crash
@@ -200,7 +200,7 @@ def _run_job(spec: dict, trigger: str) -> int:
     if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
         return _refuse(spec, trigger, f"no consent for {acting(spec)[0]}: {', '.join(folders)} not in "
                        f"trusted_roots of {config.consent_path()}; list it there, then `vigil apply` in {spec['root']}",
-                       needs="trust")
+                       needs="trust", hold="consent")
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
@@ -242,7 +242,16 @@ def _run_job(spec: dict, trigger: str) -> int:
     return code
 
 
-def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, detail: str | None = None) -> int:
+def _drift_hold(drift: list[str]) -> str:
+    """The holds.CAUSES key of an agent run refused over drift since apply: only the brief changed, a change of the
+    folder's Claude files (with or without the brief), or none named (the tick's own reason for holding): a held change."""
+    if not drift:
+        return "held_change"
+    return "brief" if all(d.startswith("brief ") for d in drift) else "folder_files"
+
+
+def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, detail: str | None = None,
+            hold: str | None = None) -> int:
     """A run that does not start: a log that says why, and a failed result with the reason.
 
     Not while a wrapper of this job is alive: the refusal comes before the job's lock, and its "failed" would
@@ -251,7 +260,10 @@ def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, deta
 
     Launchd keeps firing a job that waits for the person's apply, and the same refusal every five minutes would fill
     the logs and the run history with one row each: a refusal for the reason the previous run was refused for only
-    stamps `refused_last_at`. The first one of the spell is the record, and any other result clears the marker."""
+    stamps `refused_last_at`. The first one of the spell is the record, and any other result clears the marker.
+
+    `hold`: the key of holds.CAUSES when the refusal waits for a person; it opens the episode in the job's holds.jsonl
+    or counts one more refused run (also for the deduplicated ones), see holds.py."""
     project, job = spec["project"], spec["job"]
     hb = state.read_heartbeat(project, job)
     if live_wrapper(hb):
@@ -259,6 +271,8 @@ def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, deta
         return 0
     if hb.get("last_result") == "failed" and hb.get("refused_error") == error:
         state.update_heartbeat(project, job, refused_last_at=state.iso(state.now()))
+        if hold:
+            holds.refused(project, job, hold, error)
         return 2
     jdir = state.ensure_dir(state.job_dir(project, job))
     start = state.now()
@@ -267,7 +281,7 @@ def _refuse(spec: dict, trigger: str, error: str, needs: str | None = None, deta
         log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n# vigil: {error}\n"
                   + (f"# vigil: {detail}\n" if detail else ""))
     return _finish(project, job, start, log_path, "failed", 2, trigger, error=error, needs=needs,
-                   refused=True)
+                   refused=True, hold=hold)
 
 
 def _complete_once(spec: dict) -> None:
@@ -549,7 +563,8 @@ def _watch_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 last = state.read_heartbeat(project, job).get("last_result")
                 state.update_heartbeat(project, job, state=last or "failed", pid=None, pid_start=None,
                                        wrapper_pid=None, wrapper_start=None, current_start=None, watch=None)
-                return _refuse(spec, trigger, refusal[0], needs=refusal[1])
+                return _refuse(spec, trigger, refusal[0], needs=refusal[1],
+                               hold=holds.NEEDS_CAUSE.get(refusal[1] or "", "program" if refusal[1] is None else "held_change"))
             hb = state.read_heartbeat(project, job)
             now = state.now()
             today = now.date().isoformat()
@@ -752,7 +767,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     old = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     info: dict = {}
     extra: dict = {"kind": "agent", "profile": account, "model": spec["agent"].get("model")}
-    result, code, error, needs = "failed", 1, None, None
+    result, code, error, needs, hold = "failed", 1, None, None, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
         verdict = (agent.drift_verdict(spec, typed=trigger == "manual")  # status shows a scheduled run's
@@ -775,6 +790,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
         run_spec = spec
         try:
             if refused:
+                hold = _drift_hold(drift)
                 raise agent.AgentError("; ".join(drift + verdict.get("why", [])) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}",
                                        needs="apply")
             if tolerated:
@@ -803,6 +819,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                     extra["held"] = True  # due, but held back by the profile's usage: not "nothing to do"
                     raise _Skip(why)
             if unconsented(spec):  # an unreadable config raises here, inside the run that records it
+                hold = "consent"
                 raise agent.AgentError("consent was withdrawn as the run started", needs="trust")
             info = agent.start(run_spec, env, log, trigger)
             log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
@@ -880,6 +897,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             error = str(e)
         except (agent.AgentError, config.ConfigError) as e:
             error, needs = str(e), getattr(e, "needs", None)
+            hold = hold if needs in ("apply", "trust") else None  # only the refusals set above wait for a person
             log.write(f"# vigil: {error}\n")
             result, code = "failed", 1
         finally:
@@ -890,7 +908,8 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     _prune_logs(log_path.parent)
     if result == "failed" and "cause" not in extra:
         extra["cause"] = cause_of(error)
-    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra, needs=needs)
+    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra, needs=needs,
+                   hold=hold if result == "failed" else None)
 
 
 KEEPALIVE_HEALTHY_FLOOR_S = 60
@@ -913,7 +932,7 @@ def _int_or_zero(value) -> int:
 
 
 def _finish(project, job, start, log_path, result, code, trigger, error=None, extra=None,
-            healthy_after_s: float | None = None, needs: str | None = None, refused: bool = False) -> int:
+            healthy_after_s: float | None = None, needs: str | None = None, refused: bool = False, hold: str | None = None) -> int:
     end = state.now()
     hb = state.read_heartbeat(project, job)
     streak = _int_or_zero(hb.get("consecutive_failures"))
@@ -964,6 +983,10 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         fields["last_work_s"] = extra.get("work_s")
         fields["last_turns"] = extra.get("turns")
     state.update_heartbeat(project, job, **fields)
+    if hold:  # a run that waits for a person: the episode opens, or counts one more
+        holds.refused(project, job, hold, error)
+    else:  # any other run ends the job's open hold
+        holds.ran(project, job)
     if result == "ok" and (project, job) in QUIET_OK:
         return code  # the heartbeat says ok; a record per five minutes was two thirds of all records
     cost.append_run(project, job, {

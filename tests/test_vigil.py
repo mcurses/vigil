@@ -5532,6 +5532,40 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual(argvs[4][0], "--bg")
         self.assertEqual(state.read_heartbeat("demo", "daily")["last_result"], "ok")
 
+    def test_an_agent_run_refused_over_drift_or_withdrawn_consent_is_a_hold_that_the_next_good_run_ends(self):
+        from vigil import holds
+        from vigil.jobfile import folder_settings
+
+        self._with_trust()
+        md = self.repo / "CLAUDE.local.md"
+        md.write_text("as applied\n")
+        fs = folder_settings(self.repo)
+        md.write_text("changed after apply\n")
+        bypass = self.spec(permission="bypassPermissions", folder_settings=fs)
+        state.write_spec(bypass)
+        self.assertEqual(runner.run_job(bypass, "launchd"), 1)
+        self.assertEqual(self.lines_of_holds()[0]["cause"], "folder_files")
+        brief = {"drift": ["brief docs/round.md changed since apply (recorded sha abc)"], "tolerated": None,
+                 "refused": True, "why": []}
+        with mock.patch.object(agent, "drift_verdict", return_value=brief):
+            self.assertEqual(runner.run_job(bypass, "launchd"), 1)
+        self.assertEqual([(r.get("cause"), r.get("ended_by")) for r in self.lines_of_holds()],
+                         [("folder_files", None), (None, "cleared"), ("brief", None)])
+        (self.tmp / "config.toml").write_text("")  # consent withdrawn
+        with mock.patch.object(agent, "drift_verdict", return_value=None):
+            self.assertEqual(runner.run_job(self.spec(permission="bypassPermissions"), "launchd"), 2)
+        self.assertEqual(self.lines_of_holds()[-1]["cause"], "consent")
+        self._with_trust()
+        md.unlink()
+        self.assertEqual(runner.run_job(self.spec(permission="bypassPermissions"), "launchd"), 0)
+        self.assertEqual(holds.summary()["open"], [])
+        self.assertEqual(self.lines_of_holds()[-1]["ended_by"], "trust")
+
+    def lines_of_holds(self):
+        from vigil import holds
+
+        return [json.loads(l) for l in holds.path("demo", "daily").read_text().splitlines()]
+
     def test_a_withdrawn_bypass_consent_stops_the_run(self):
         cfg = self.tmp / "config.toml"
         cfg.write_text('trusted_roots = []\n')
@@ -9379,6 +9413,214 @@ class WatchTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"VIGIL_CONFIG": str(cfg)}):
             self.loop(spec, stop_after=1)
         self.assertEqual(self.out.read_text().count("\n"), 1)
+
+
+class HoldsTests(unittest.TestCase):
+    """The record of holds: a job that stood still waiting for a person (holds.py)."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.env = {"VIGIL_STATE_DIR": str(self.tmp / "state"), "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp))}
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def spec(self, job="j"):
+        return {
+            "project": "demo", "job": job, "label": f"vigil.demo.{job}", "kind": "script",
+            "schedule": {"every_s": 60}, "host": ["any"], "owner": "me", "why": "w",
+            "root": str(self.tmp), "run": ["/usr/bin/true"], "cwd": str(self.tmp), "timeout_s": None,
+            "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
+            "applied_at": state.iso(state.now()),
+        }
+
+    def lines(self, job="j", project="demo"):
+        from vigil import holds
+
+        return [json.loads(l) for l in holds.path(project, job).read_text().splitlines()]
+
+    def test_each_cause_opens_an_episode_counts_its_refused_runs_and_closes_at_the_next_run(self):
+        from vigil import holds
+
+        real = os.path.realpath
+        moved = dict(self.spec(), real_dirs={str(self.tmp / "gone"): str(self.tmp / "was")})
+        cases = [
+            ("program", self.spec(), mock.patch("vigil.jobfile.changed_programs",
+                                                 return_value="the program it runs changed since apply: x"), "cleared"),
+            ("consent", self.spec(), mock.patch.object(runner, "unconsented", return_value=[str(self.tmp)]), "trust"),
+            ("held_change", moved, mock.patch("os.path.realpath", side_effect=lambda p: str(self.tmp / "now")
+                                              if p == str(self.tmp / "gone") else real(p)), "cleared"),
+        ]
+        for n, (cause, spec, patch, ended) in enumerate(cases):
+            job = f"j{n}"
+            spec = dict(spec, job=job, label=f"vigil.demo.{job}")
+            state.write_spec(spec)
+            with patch:
+                for _ in range(3):  # the later ones are deduplicated into the heartbeat
+                    self.assertEqual(runner.run_job(spec, "launchd"), 2)
+            lines = self.lines(job)
+            self.assertEqual([k for rec in lines for k in rec if k in ("start", "end")], ["start"], cause)
+            self.assertEqual(lines[0]["cause"], cause)
+            self.assertTrue(lines[0]["detail"])
+            self.assertEqual(state.read_heartbeat("demo", job)["hold_runs"], {"": 3})
+            self.assertEqual(len((state.job_dir("demo", job) / "runs.jsonl").read_text().splitlines()), 1)
+            self.assertEqual(holds.summary()["open"][-1]["runs"], 3)
+            self.assertEqual(runner.run_job(dict(spec, real_dirs={}), "launchd"), 0)  # the cause is gone: the next run ends it
+            lines = self.lines(job)
+            self.assertEqual((lines[1]["ended_by"], lines[1]["runs"]), (ended, 3), cause)
+            self.assertEqual(state.read_heartbeat("demo", job).get("hold_runs"), {})
+        self.assertEqual(holds.summary()["open"], [])
+        self.assertEqual(holds.summary()["count"], 3)
+
+    def test_a_job_refused_for_another_cause_closes_one_episode_and_opens_the_next(self):
+        spec = self.spec()
+        state.write_spec(spec)
+        with mock.patch("vigil.jobfile.changed_programs", return_value="the program it runs changed since apply: x"):
+            self.assertEqual(runner.run_job(spec, "launchd"), 2)
+        with mock.patch.object(runner, "unconsented", return_value=[str(self.tmp)]):
+            self.assertEqual(runner.run_job(spec, "launchd"), 2)
+        self.assertEqual([(r.get("cause"), r.get("ended_by")) for r in self.lines()],
+                         [("program", None), (None, "cleared"), ("consent", None)])
+
+    def test_the_brief_and_the_folders_claude_files_are_their_own_causes_of_an_agent_run(self):
+        self.assertEqual(runner._drift_hold(["brief docs/a.md changed since apply (recorded sha 123)"]), "brief")
+        self.assertEqual(runner._drift_hold(["CLAUDE.local.md changed since apply"]), "folder_files")
+        self.assertEqual(runner._drift_hold(["brief a.md changed since apply", "CLAUDE.md changed"]), "folder_files")
+        self.assertEqual(runner._drift_hold([]), "held_change")
+
+    def test_an_apply_that_records_the_job_closes_its_hold_by_who_applied(self):
+        from vigil import holds
+
+        def execute(action, **kw):
+            change = applymod.Change(action, "demo", "j", "vigil.demo.j", spec=self.spec())
+            with mock.patch.object(applymod, "_execute", return_value=[]):
+                applymod.execute(applymod.Plan([change]), **kw)
+
+        for who, kw in (("apply", {}), ("tick", {"ended_by": "tick"}), ("trust", {"ended_by": "trust"})):
+            holds.refused("demo", "j", "program", "x changed")
+            holds.refused("demo", "j", "program", "x changed")
+            execute("update", **kw)
+            self.assertEqual((self.lines()[-1]["ended_by"], self.lines()[-1]["runs"]), (who, 2))
+        holds.refused("demo", "j", "program", "x")  # an unchanged job is no record: its hold stays until its next run
+        execute("unchanged")
+        self.assertEqual(len(holds.summary()["open"]), 1)
+
+    def test_the_summary_lists_open_holds_and_totals_the_window(self):
+        from vigil import holds
+
+        now = t("2026-12-06T12:00:00")
+
+        def write(job, *recs):
+            d = state.ensure_dir(state.job_dir("demo", job))
+            (d / "holds.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs) + "not json\n")
+
+        write("ann",
+              {"start": "2026-12-05T12:00:00+01:00", "cause": "program", "detail": "p"},
+              {"end": "2026-12-05T15:00:00+01:00", "ended_by": "apply", "runs": 36},
+              {"start": "2026-12-01T12:00:00+01:00", "cause": "consent", "detail": "c"})  # open for 5 days
+        state.update_heartbeat("demo", "ann", hold_runs={"": 40})
+        write("bob",
+              {"start": "2026-11-20T00:00:00+01:00", "cause": "brief", "detail": "old"},
+              {"end": "2026-11-21T00:00:00+01:00", "ended_by": "apply", "runs": 99},  # before the window
+              {"start": "2026-11-28T12:00:00+01:00", "cause": "brief", "detail": "b"},
+              {"end": "2026-12-02T12:00:00+01:00", "ended_by": "apply", "runs": 10})  # 4 days, 3 of them inside
+        s = holds.summary(7, now)
+        self.assertEqual([(o["job"], o["cause"], o["runs"]) for o in s["open"]], [("ann", "consent", 40)])
+        self.assertEqual((s["count"], s["runs"]), (3, 36 + 40 + 10))
+        self.assertEqual(s["wait_s"], 3 * 3600 + 8 * 86400)
+        self.assertEqual(s["by_cause"]["program"], {"count": 1, "wait_s": 3 * 3600, "runs": 36})
+        self.assertEqual(s["by_cause"]["consent"], {"count": 1, "wait_s": 5 * 86400, "runs": 40})
+        self.assertEqual(s["by_cause"]["brief"], {"count": 1, "wait_s": 3 * 86400, "runs": 10})
+        self.assertEqual(holds.words(s, now), "waited for you: 1 hold open (longest 5d, consent); "
+                                              "7 days: 3 holds, 8d, 86 refused runs")
+        self.assertEqual(holds.summary(7, t("2027-06-01T00:00:00"))["count"], 1)  # only the one still open
+
+    def test_the_status_line_is_there_only_when_something_waits_or_waited(self):
+        import contextlib
+        import io
+
+        from vigil import holds
+        from vigil.cli import main
+
+        state.write_spec(self.spec("ann"))
+
+        def status(*args):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(["status", *args])
+            return out.getvalue()
+
+        self.assertNotIn("waited for you", status())
+        self.assertIsNone(holds.words(statusmod.collect()["holds"]))
+        holds.refused("demo", "ann", "consent", "no consent")
+        holds.refused("demo", "ann", "consent", "no consent")
+        self.assertRegex(status(), r"waited for you: 1 hold open \(longest \d+m, consent\); 7 days: 1 hold, \d+m, 2 refused runs")
+        self.assertNotIn("waited for you", status("--owner", "me"))  # a filtered view says nothing of the Mac's holds
+        holds.close("demo", "ann", "apply")
+        self.assertRegex(status(), r"waited for you: 7 days: 1 hold, \d+m, 2 refused runs")
+        self.assertNotIn("hold open", status())
+
+    def test_the_board_carries_the_number_as_one_item_and_no_zero_line(self):
+        from vigil import board, holds
+
+        now = state.now()
+        data = {"host": "mac", "jobs": [], "sync": None, "holds": holds.summary()}
+        self.assertEqual(board.widgets(data, [], now)["fixes"][1]["items"], [{"title": "nothing needs a look", "state": "ok"}])
+        holds.refused("demo", "bob", "program", "p changed")
+        holds.close("demo", "bob", "apply")
+        holds.refused("demo", "cid", "brief", "b changed")
+        data["holds"] = holds.summary()
+        items = board.widgets(data, [], now)["fixes"][1]["items"]
+        self.assertEqual(len(items), 2)
+        self.assertEqual((items[1]["title"], items[1]["state"]), ("Waited for you", "warn"))
+        self.assertIn("1 hold open", items[1]["detail"])
+        self.assertIn("7 days: 2 holds", items[1]["detail"])
+
+    def test_a_folder_held_or_in_conflict_is_a_hold_in_the_ticks_own_folder_until_it_leaves_that_state(self):
+        from vigil import holds, sync
+
+        ann, bob = str((self.tmp / "ann").resolve()), str((self.tmp / "bob").resolve())
+        Path(ann).mkdir()
+        folder = lambda root, st, detail="d": {"root": root, "state": st, "detail": detail, "done": []}
+        holds.folders_pass(sync.PROJECT, sync.JOB, [folder(ann, "held", "file changed"), folder(bob, "unchanged")])
+        holds.folders_pass(sync.PROJECT, sync.JOB, [folder(ann, "conflict", "edited"), folder(bob, "uncommitted")])
+        lines = self.lines(sync.JOB, sync.PROJECT)
+        self.assertEqual([(r.get("folder"), r.get("cause")) for r in lines], [(ann, "held_change")])  # held -> conflict: one
+        self.assertNotIn("hold_runs", state.read_heartbeat(sync.PROJECT, sync.JOB))  # a tick pass is no refused run
+        holds.folders_pass(sync.PROJECT, sync.JOB, [folder(ann, "applied"), folder(bob, "held")])
+        lines = self.lines(sync.JOB, sync.PROJECT)
+        self.assertEqual([(r.get("folder"), r.get("ended_by")) for r in lines if "end" in r], [(ann, "tick")])
+        self.assertEqual([o["folder"] for o in holds.summary()["open"]], [bob])
+        holds.folders_pass(sync.PROJECT, sync.JOB, [])  # the folder left the report altogether
+        self.assertEqual(self.lines(sync.JOB, sync.PROJECT)[-1]["ended_by"], "cleared")
+        holds.folders_pass(sync.PROJECT, sync.JOB, [folder(ann, "held")])  # a terminal apply of its jobs closes it by name
+        change = applymod.Change("update", "demo", "j", "vigil.demo.j", spec=dict(self.spec(), root=ann))
+        with mock.patch.object(applymod, "_execute", return_value=[]):
+            applymod.execute(applymod.Plan([change]))
+        self.assertEqual(self.lines(sync.JOB, sync.PROJECT)[-1]["ended_by"], "apply")
+        self.assertEqual(holds.summary()["open"], [])
+
+    def test_a_ticks_pass_writes_the_folder_holds(self):
+        from vigil import holds, sync
+
+        ann = self.tmp / "ann"
+        (ann / "vigil").mkdir(parents=True)
+        (ann / "vigil" / "jobs.toml").write_text("")
+
+        def held(root, file, entry):
+            entry.update(state="held", detail="a file changed since trust")
+
+        with mock.patch.object(sync, "_roots", return_value=[ann]), mock.patch.object(sync, "_one_folder", held):
+            sync.run_once()
+            sync.run_once()
+        self.assertEqual([o["folder"] for o in holds.summary()["open"]], [str(ann)])
+        self.assertEqual(holds.summary()["open"][0]["runs"], 0)  # a tick pass is no refused run
 
 
 def shlex_q(s: str) -> str:
