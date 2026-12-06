@@ -4935,7 +4935,7 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertEqual(entry["state"], "held", entry)
         self.assertFalse(state.read_spec("demo", "tick").get("protected"))
 
-    def test_a_change_that_arrived_by_pull_waits_and_follow_pulls_follows_it(self):
+    def test_a_change_that_arrived_by_pull_waits_and_an_old_follow_pulls_entry_still_follows_it(self):
         from vigil import config, sync
 
         self.scripts_trust()
@@ -4945,9 +4945,10 @@ class ScriptsConsentTests(unittest.TestCase):
         (entry,) = sync.run_once()["folders"]
         self.assertEqual(entry["state"], "held", entry)
         self.assertIn("by pull", entry["detail"])
-        self.assertIn("--follow-pulls", entry["detail"])
+        self.assertIn("--widen", entry["detail"])
+        self.assertNotIn("--follow-pulls", entry["detail"])
         self.assertEqual(state.read_spec("demo", "tick")["programs"], before)
-        config.add_follow_pulls(self.proj)
+        config._add_to_list("follow_pulls", self.proj)  # an entry written before the flag was deleted
         (entry,) = sync.run_once()["folders"]
         self.assertEqual(entry["state"], "applied", entry)
         self.assertNotEqual(state.read_spec("demo", "tick")["programs"], before)
@@ -5043,13 +5044,22 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertFalse(config.consented(self.proj))
         self.assertFalse(config.consented(self.proj))
 
-    def test_yes_grants_scripts_but_never_follow_pulls(self):
-        from vigil import setup as setupmod
+    def test_yes_grants_scripts_only_and_follow_pulls_is_no_longer_a_flag(self):
+        import contextlib
+        import io
 
-        with self.assertRaises(setupmod.SetupError) as e:
-            self.scripts_trust(follow_pulls=True)
-        self.assertIn("--follow-pulls is the person's yes on a terminal", str(e.exception))
-        self.assertEqual(self.cfg.read_text(), "")
+        from vigil import setup as setupmod
+        from vigil.cli import main
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), self.assertRaises(SystemExit):
+            main(["trust", "--follow-pulls", str(self.proj)])
+        self.assertIn("--follow-pulls", err.getvalue())
+        with self.assertRaises(TypeError):
+            setupmod.trust(self.proj, follow_pulls=True)
+        self.cfg.write_text("")
+        (self.proj / "feed.sh").write_text("echo one\n")
+        (self.proj / "brief.md").write_text("go")
         with self.assertRaises(setupmod.SetupError) as e:  # nor an agent job, attended or not
             self.commit(self.JOB + self.AGENT.format(mode="acceptEdits"))
             setupmod.trust(self.proj, yes=True, tty=False, scripts=True)
@@ -5057,11 +5067,6 @@ class ScriptsConsentTests(unittest.TestCase):
         self.commit(self.JOB)
         self.assertIn(f"  ✓ {self.proj}  trusted for scripts", setupmod.trust(self.proj, yes=True, tty=False, scripts=True))
         self.assertNotIn("follow_pulls", self.cfg.read_text())
-        # on a terminal, the person's yes takes --follow-pulls, also for a fully trusted folder
-        with contextlib.redirect_stdout(io.StringIO()):
-            lines = setupmod.trust(self.proj, tty=True, scripts=True, follow_pulls=True, ask=lambda q: "y")
-        self.assertIn("following pulls", "\n".join(lines))
-        self.assertIn(f'follow_pulls = ["{self.proj}"]', self.cfg.read_text())
 
     def test_the_consent_question_says_what_it_allows(self):
         from vigil import setup as setupmod
@@ -5078,9 +5083,9 @@ class ScriptsConsentTests(unittest.TestCase):
                       "a script can still start one itself", text)
         self.assertIn("An unattended agent job needs the full `vigil trust`", text)
         self.assertNotIn("cannot start an agent", text)
-        self.assertIn("by pull, merge or rebase always waits", text)
-        text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True, follow_pulls=True))
-        self.assertIn("code that arrives here from someone else's commits runs too", text)
+        self.assertIn("by pull, merge or rebase waits", text)
+        self.assertIn("unless the folder was listed to follow pulls before 0.7.52", text)
+        self.assertNotIn("someone else's commits runs too", text)
 
     def test_the_applied_record_and_its_summary(self):
         from vigil import sync
@@ -5195,7 +5200,7 @@ class ScriptsConsentTests(unittest.TestCase):
 
         self.scripts_trust()
         self.git("remote", "add", "origin", "https://ann:secret@example.invalid/shop.git")
-        config.add_follow_pulls(self.proj)
+        config._add_to_list("follow_pulls", self.proj)
         err = io.StringIO()
         with mock.patch.object(config, "person_at_terminal", return_value=False), contextlib.redirect_stderr(err):
             self.assertEqual(main(["trust", "--widen"]), 1)

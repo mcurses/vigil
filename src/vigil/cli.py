@@ -1085,7 +1085,7 @@ def cmd_trust(args) -> int:
     from vigil import setup as setupmod
 
     if args.widen:
-        if args.folder or args.yes or args.print or args.scripts or args.follow_pulls:
+        if args.folder or args.yes or args.print or args.scripts:
             print("vigil: trust --widen takes no folder and no other flag: it asks about every --scripts folder",
                   file=sys.stderr)
             return 1
@@ -1100,7 +1100,7 @@ def cmd_trust(args) -> int:
         return 1
     try:
         shown = setupmod.trust(Path(args.folder), yes=args.yes, print_only=args.print, scripts=args.scripts,
-                               follow_pulls=args.follow_pulls, verbose=args.verbose)
+                               verbose=args.verbose)
     except (setupmod.SetupError, config.ConfigError) as e:
         _fail_long(f"trust {config.short(Path(args.folder).expanduser().resolve())}", e)
         return 1
@@ -1508,9 +1508,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--scripts", action="store_true", help="the narrower consent: the tick follows the folder's commits for "
                                                           "script jobs only; agent jobs wait for a terminal apply, and none "
                                                           "may act without a prompt (written to follow_scripts)")
-    p.add_argument("--follow-pulls", action="store_true", help="also follow a change that arrived by pull, merge or rebase "
-                                                               "(written to follow_pulls); the person's yes on a terminal, "
-                                                               "never --yes")
     p.set_defaults(fn=cmd_trust)
     p = sub.add_parser("protect", help="by the person, with sudo: a managed-settings drop-in that denies sessions' edits to "
                                        "vigil's config, and with --claude-settings Claude's settings too; `off` removes it, --print shows both")

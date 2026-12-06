@@ -55,13 +55,13 @@ SCRIPTS_CONSENT = (
     "`vigil trust <folder> --scripts` is narrower: it covers script jobs only. A commit here, by you or by a session, "
     "runs as you outside any session's sandbox, within five minutes. An agent job, or a job that declares the session "
     "it wakes, waits for your `vigil apply` on a terminal; a script can still start one itself. An unattended agent "
-    "job needs the full `vigil trust`. A change that reaches the folder by pull, merge or rebase always waits for "
-    "your `vigil apply` on a terminal; `vigil trust --widen` is the way to follow pulls.")
+    "job needs the full `vigil trust`. A change that reaches the folder by pull, merge or rebase waits for "
+    "your `vigil apply` on a terminal, unless the folder was listed to follow pulls before 0.7.52; `vigil trust --widen` "
+    "replaces that list.")
 # what the full consent means from now on, on the trust screen, `vigil trust --widen` and `vigil setup`
 FOLLOW_LINE = ("From now on, whatever reaches {where} (your commits, pulls and merges) runs as you without asking, "
                "except a new unattended agent, new protected data and vigil's config; what ran is shown afterwards, "
                "and `vigil undo` stops it.")
-PULLS_LINE = "With --follow-pulls, code that arrives here from someone else's commits runs too."
 
 RAW_SHOWN = 3  # rules shown as written that a marked line names per job; the rest are counted, with the command
 RAW_MAX = 60  # a rule shown as written: one line, cut, so a settings file cannot write the screen's own lines
@@ -521,14 +521,13 @@ def question_tail(ranked: list[dict]) -> str:
 
 
 def standing(ranked: list[dict], where: str = "this folder", scripts: bool = False,
-             follow_pulls: bool = False, remote: str | None = None) -> list[str]:
+             remote: str | None = None) -> list[str]:
     """The lines that say what the consent means from now on. Full trust says who can reach the folder: anyone who
     can push to the remote it pulls from (`remote`, without credentials), else anyone who can commit in it."""
     if scripts:
         return ["From now on, commits made here change script jobs as you, without asking;",
                 "a script can still start a session itself. "
-                + ("Agent jobs wait." if follow_pulls else "Pulls and agent jobs wait.")] \
-            + ([PULLS_LINE] if follow_pulls else [])
+                + "Pulls and agent jobs wait."]
     who = (f"Anyone who can push to {plain_text(remote, 200)} runs as you here." if remote
            else "Anyone who can commit in this folder runs as you here." if where == "this folder"
            else f"Anyone who can commit in {where}, or push to where it pulls from, runs as you there.")

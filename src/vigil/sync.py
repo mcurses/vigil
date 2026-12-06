@@ -182,7 +182,7 @@ def release_folders(roots) -> None:
 
 def pulls_wait(root, standing: bool = False) -> bool:
     """Whether a change that reached the folder by pull, merge or rebase waits for a terminal `vigil apply`: in a
-    `--scripts` folder without `--follow-pulls`. A trusted folder follows pulls as it always did (see the README).
+    `--scripts` folder not listed in follow_pulls (a list that is read, no longer written). A trusted folder follows pulls as it always did (see the README).
     `standing`: by the consent the config file holds, not one `vigil trust` holds in this process (`config.provisional`)."""
     return config.follows_scripts(root, standing=standing) and not config.follows_pulls(root)
 
@@ -206,7 +206,7 @@ def pulled_hold(root) -> str | None:
             "the commit vigil last recorded), not by a commit made here; this folder's consent follows commits made here "
             "only, and a pulled file may be a helper any of its jobs sources or imports, which vigil does not record, so "
             f"every job of the folder waits, its scheduled runs too: `vigil apply` in {root} on a terminal loads it, or "
-            f"`vigil trust {_short(str(root))} --scripts --follow-pulls` follows pulls too")
+            f"`vigil trust --widen` moves it to full trust, which follows pulls")
 
 
 def _waiting_pull(root: Path) -> tuple[list[str], list[tuple[str, str]]] | None:

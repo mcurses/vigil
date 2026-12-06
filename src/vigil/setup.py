@@ -5,8 +5,9 @@
   current. It is also how a tool registers a job it ships (its own folder, a yes collected in the tool's own words,
   `--yes`): script jobs and attended modes only, because an unattended agent mode is the person's yes on a terminal.
   `vigil trust <folder> --scripts` is the narrower consent (follow_scripts): the tick follows the folder's commits for
-  script jobs only, agent jobs wait for a terminal apply, and nothing there may act without a prompt; `--follow-pulls`
-  (follow_pulls, the person's terminal yes only) lets a change that arrived by pull, merge or rebase through as well.
+  script jobs only, agent jobs wait for a terminal apply, and nothing there may act without a prompt, and a change that
+  arrived by pull, merge or rebase waits too (unless the folder was listed in follow_pulls before 0.7.52; `--widen`
+  replaces that list).
 - `vigil setup` runs once per machine: the code folder named back, the interpreters made, the repositories under it
   that hold a job file trusted on one yes, the tick on, the plugin on a second yes through Claude Code's own
   command. Off a terminal it refuses and prints the plan; an installer that collected the yes itself passes
@@ -211,14 +212,14 @@ def caution(s, ranked: list[dict], command: str, verbose: bool = False) -> None:
     s.caution([(m["text"], m["kind"]) for m in ranked], more=consent.caution_more(ranked, command))
 
 
-def consent_screen(folder: Path, jobs: list[dict], st: dict, scripts: bool = False, follow_pulls: bool = False,
+def consent_screen(folder: Path, jobs: list[dict], st: dict, scripts: bool = False,
                    verbose: bool = False, prepared: dict | None = None, project: str | None = None,
                    file_bytes: bytes | None = None) -> consent.Screen:
     """The `vigil trust` question: one line per job, the marked lines, what the consent means from now on, then the
     question naming what a yes loads and the risky job."""
     where = config.short(folder)
     s = consent.Screen()
-    s.title("vigil", f"trust {where}" + (" --scripts" if scripts else "") + (" --follow-pulls" if follow_pulls else ""))
+    s.title("vigil", f"trust {where}" + (" --scripts" if scripts else ""))
     kinds, rows = _rows(jobs, st, folder)
     s.table(kinds, rows)
     if verbose:
@@ -227,7 +228,7 @@ def consent_screen(folder: Path, jobs: list[dict], st: dict, scripts: bool = Fal
     caution(s, ranked, f"vigil trust {where} -v", verbose)
     from vigil.sync import remote_url
 
-    s.note(*consent.standing(ranked, scripts=scripts, follow_pulls=follow_pulls,
+    s.note(*consent.standing(ranked, scripts=scripts,
                              remote=None if scripts else remote_url(folder)))
     if verbose:
         _verbose_consent(s, folder, scripts, prepared, file_bytes)
@@ -268,11 +269,10 @@ def _asked(build, ask, command: str = "", folder: str | None = None, jobs: int =
 
 
 def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool | None = None, ask=input,
-          scripts: bool = False, follow_pulls: bool = False, verbose: bool = False) -> list[str]:
+          scripts: bool = False, verbose: bool = False) -> list[str]:
     """One folder consented and applied; see the module docstring. `scripts`: the narrower consent of `vigil trust
     --scripts` (follow_scripts): the tick follows the folder's commits for script jobs only, nothing in it may act
-    without a prompt, and its agent jobs wait. `follow_pulls`: a change that arrived by pull, merge or rebase is
-    followed too; the person's yes on a terminal only, never `--yes`. Returns the screen that was the answer (the
+    without a prompt, and its agent jobs wait. Returns the screen that was the answer (the
     after-yes screen, or with `print_only` the question), a list of its plain lines that `show()` draws."""
     folder = folder.expanduser().resolve()
     file = folder / JOB_FILE
@@ -289,13 +289,11 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
 
     where = config.short(folder)
     if scripts and config.consented(folder):
-        if not follow_pulls:
-            s = consent.Screen()
-            s.title("vigil", f"trust {where} --scripts")
-            s.result("ok", where, "trusted already, which covers its script jobs; --scripts narrows nothing")
-            s.line()
-            return s
-        scripts = False  # a trusted folder: --follow-pulls is added to its full consent
+        s = consent.Screen()
+        s.title("vigil", f"trust {where} --scripts")
+        s.result("ok", where, "trusted already, which covers its script jobs; --scripts narrows nothing")
+        s.line()
+        return s
     if scripts:
         acting = [j["name"] for j in jobs if j["unattended"]]
         if acting:
@@ -313,15 +311,11 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
                          f"changed: fix {JOB_FILE} and run `vigil trust {where}` again")
 
     def build(v: bool) -> consent.Screen:
-        return consent_screen(folder, jobs, st, scripts, follow_pulls, verbose=v, prepared=prepared, project=project,
+        return consent_screen(folder, jobs, st, scripts, verbose=v, prepared=prepared, project=project,
                               file_bytes=file_bytes)
 
     if print_only:
         return printed(build(verbose))
-    if yes and follow_pulls:
-        raise SetupError("--follow-pulls is the person's yes on a terminal: code that arrives from someone else's commits "
-                         f"runs too, and --yes cannot stand in for that: `vigil trust {where}"
-                         f"{' --scripts' if scripts else ''} --follow-pulls`; {config.NOT_A_TERMINAL}")
     if yes and not scripts and config.follows_scripts(folder, standing=True):
         raise SetupError("widening a `--scripts` folder to full trust is the person's yes on a terminal: full trust follows "
                          "pulls, agent jobs and jobs that wake a session, which `--scripts` kept waiting, and --yes cannot "
@@ -344,12 +338,12 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         s.result("same", "nothing changed")
         s.line()
         return s
-    result = consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts, follow_pulls=follow_pulls,
+    result = consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts,
                                prepared=prepared)
     s = consent.Screen()
     if yes:  # no question was shown: the result is a screen of its own
         s.title("vigil", f"trust {where}")
-    after(s, folder, jobs, st, result, scripts, follow_pulls, verbose)
+    after(s, folder, jobs, st, result, scripts, verbose)
     s.line()
     return s
 
@@ -427,13 +421,12 @@ def trust_widen(tty: bool | None = None, ask=input) -> consent.Screen:
     return s
 
 
-def after(s, folder: Path, jobs: list[dict], st: dict, result: dict, scripts: bool, follow_pulls: bool,
+def after(s, folder: Path, jobs: list[dict], st: dict, result: dict, scripts: bool,
           verbose: bool = False) -> None:
     """After the yes: the folder, then one line per job: loaded, waiting with its reason, or skipped with its reason."""
     where = config.short(folder)
     again = " already" if result["consent"] and "already" in result["consent"][0] else ""
-    s.result("ok", where, ("trusted for scripts" if scripts else "trusted") + again
-             + (", following pulls" if follow_pulls else ""))
+    s.result("ok", where, ("trusted for scripts" if scripts else "trusted") + again)
     if verbose:
         for line in result["consent"]:
             s.detail(line)
@@ -509,7 +502,7 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
 
 
 def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None, scripts: bool = False,
-                      follow_pulls: bool = False, prepared: dict | None = None) -> dict:
+                      prepared: dict | None = None) -> dict:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
     load minutes later what nobody saw applied. A conflict is not a
@@ -540,8 +533,6 @@ def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = No
         raise SetupError(f"{applied['early'][0]}; the folder is not consented, nothing changed")
     sync.record_trust(folder, seen)
     lines = [config.add_follow_scripts(folder) if scripts else config.add_trusted(folder)]
-    if follow_pulls:
-        lines.append(config.add_follow_pulls(folder))
     return dict(applied, consent=lines)
 
 
@@ -770,7 +761,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                         out.append(f"✗ {config.short(d)}: {e}")
                         continue
                     shown = consent.Screen()
-                    after(shown, d, previews[d], st[d], result, False, False, verbose)
+                    after(shown, d, previews[d], st[d], result, False, verbose)
                     out += [line.removeprefix("  ") for line in shown]
             else:
                 out.append("nothing trusted; `vigil trust <folder>` does one folder later")

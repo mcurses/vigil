@@ -3,12 +3,12 @@
     usage_command       = ["<your usage reader>", "--json"]                   # refreshes <profile>/usage/last-usage.json
     trusted_roots       = ["<folder of repos you trust>"]                     # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk)
     follow_scripts      = ["<folder>"]                                        # folders whose commits the tick follows for script jobs only (`vigil trust --scripts`)
-    follow_pulls        = ["<folder>"]                                        # of those, the folders where a change that arrived by pull, merge or rebase is followed too
+    follow_pulls        = ["<folder>"]                                        # read, no longer written: a listed folder follows a pull, merge or rebase (`vigil trust --widen` replaces it)
     code_root           = "<folder that holds your repos>"                    # the person's code folder: the tick reports a new repository with a job file there
     board_ask_to        = "role:ann/shop/lead"                                # who answers questions typed on vigil's boards (connect's default)
     tell_owner_on_failure = true                                              # vigil tells a failing job's AXOS owner on its own (default true; false: never)
 
-`vigil setup` and `vigil trust` write trusted_roots, follow_scripts, follow_pulls and code_root, one line each, and leave
+`vigil setup` and `vigil trust` write trusted_roots, follow_scripts and code_root, one line each (follow_pulls is only read), and leave
 every other line as it is.
 
 Everything here is optional; without the file vigil reads no usage and refuses auto, bypassPermissions and dontAsk
@@ -185,7 +185,7 @@ def follows_scripts(folder, standing: bool = False) -> bool:
 
 
 def follows_pulls(folder) -> bool:
-    """Whether the tick follows a change that reached the folder by pull, merge or rebase (`--follow-pulls`)."""
+    """Whether the tick follows a change that reached the folder by pull, merge or rebase: a folder listed in follow_pulls (read, no longer written)."""
     want = _real(folder)
     return any(_real(p) == want for p in _consent_list("follow_pulls"))
 
@@ -340,11 +340,6 @@ def add_trusted(folder) -> str:
 def add_follow_scripts(folder) -> str:
     """Put a folder into follow_scripts, the consent of `vigil trust --scripts`."""
     return _add_to_list("follow_scripts", folder)
-
-
-def add_follow_pulls(folder) -> str:
-    """Put a folder into follow_pulls, the `--follow-pulls` part of a folder's consent."""
-    return _add_to_list("follow_pulls", folder)
 
 
 def set_code_root(folder) -> str:
