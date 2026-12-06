@@ -56,7 +56,7 @@ sha=$(git rev-parse HEAD)
 read_cmd=$(git config --get vigil.releaseRead || true)
 if [ -n "$read_cmd" ]; then
     echo "release: reading $sha before the release (vigil.releaseRead); this waits for the review"
-    sh -c "$read_cmd" release-read "$sha" || fail "the read of $sha did not clear it; nothing installed"
+    sh -c "$read_cmd \"\$@\"" release-read "$sha" || fail "the read of $sha did not clear it; nothing installed"
     [ "$(git rev-parse HEAD)" = "$sha" ] && [ -z "$(git status --porcelain)" ] ||
         fail "the tree changed during the read of $sha; run the release again for a new read"
 else
