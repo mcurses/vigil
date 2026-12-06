@@ -485,8 +485,11 @@ folder's Claude files that run commands when new or changed, and a program vigil
 as you outside any session's sandbox, within five minutes. An agent job, or a job that declares the session it wakes,
 waits for your `vigil apply` on a terminal; a script can still start one itself. An unattended agent job needs the
 full `vigil trust`. A change that reaches the folder by pull, merge or rebase waits for your `vigil apply` on a
-terminal, unless the folder follows pulls (`--follow-pulls`, your yes on a terminal): then code that arrives here from
-someone else's commits runs too.
+terminal when a file it changed is a job's file or code-like (executable, a shebang, or a name ending in .sh .bash
+.zsh .py .js .mjs .ts .rb .pl .lua .php .ps1 .toml .json .yaml .yml, or `.envrc` or `Makefile`), unless the folder
+follows pulls (`--follow-pulls`, your yes on a terminal): then code that arrives here from someone else's commits runs
+too. Any other pull passes and is counted in the applied record. The code-like list is a list of names, not a proof;
+a markdown file an agent job reads is input.
 
 The question itself is short: one line per job (name, kind, schedule, its `why`), at most three marked lines for what
 a yes lets happen without asking (acting without a prompt and on which account, then commands and file writes, then
@@ -573,7 +576,7 @@ its kind, never by the commit's author field, which anyone can set:
 | `pull`, `merge`, `rebase`, `reset`, `checkout`, `cherry-pick`, `commit (merge)`, and any other kind | arrived from elsewhere: waits |
 | no recorded commit, or the recorded one no longer in the reflog | arrived from elsewhere: waits |
 
-A change that arrived from elsewhere holds the whole folder, with the folder `held` ("holds the folder's 3 jobs: a
+A change that arrived from elsewhere and changed a job's file or a code-like file holds the whole folder, with the folder `held` ("holds the folder's 3 jobs: a
 change reached the folder by pull (lib.sh) ...", naming the files `git diff --name-only` lists since the recorded
 commit) and the command that loads it, until a terminal `vigil apply`, unless the folder is in `follow_pulls`
 (`vigil trust <folder> --scripts --follow-pulls`, which says "code that arrives here from someone else's commits runs

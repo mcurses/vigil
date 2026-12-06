@@ -157,11 +157,10 @@ def pulled_hold(root) -> str | None:
     (`arrival`); None otherwise. The hold is the folder's: a pulled file may be a helper a job sources or imports,
     which vigil does not record, so which job it touches cannot be told."""
     root = Path(os.path.expanduser(str(root))).resolve()
-    if not pulls_wait(root, standing=True):
+    held = _waiting_pull(root)
+    if held is None:
         return None
-    how, kinds, ranges = _arrival(root)
-    if how != "pull":
-        return None
+    kinds, ranges = held
     files = _pulled_files(root, ranges)
     named = (f" ({', '.join(files[:5])}{', and more' if len(files) > 5 else ''})") if files else ""
     return (f"a change reached the folder by {', '.join(dict.fromkeys(kinds)) or 'pull'}{named} (git's reflog since "
@@ -171,16 +170,72 @@ def pulled_hold(root) -> str | None:
             f"`vigil trust {_short(str(root))} --scripts --follow-pulls` follows pulls too")
 
 
-def pulled_detail(root) -> dict | None:
-    """What the person approves when a pull is held (`pulled_hold`): {"how": the reflog kinds in words, "files": one
-    entry per file the entries not made here changed (`_file_entries`), by its path in the repository at "top",
-    "unknown": why git cannot name the files, or None}; None when no pull is held. The same judge as `pulled_hold`, so the screen and the hold never disagree."""
-    root = Path(os.path.expanduser(str(root))).resolve()
+# what makes a pulled file code-like in a `--scripts` folder whose pulls wait (`_code_like`): a list of names, not a
+# proof; a markdown file an agent job reads is input, and passes
+CODE_SUFFIXES = (".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", ".lua", ".php", ".ps1", ".toml",
+                 ".json", ".yaml", ".yml")
+CODE_NAMES = (".envrc", "Makefile")
+
+
+def _waiting_pull(root: Path) -> tuple[list[str], list[tuple[str, str]]] | None:
+    """(the reflog kinds, the steps) of a pull that waits, or None: in a folder whose pulls wait (by its standing
+    consent), what reached HEAD by pull, merge or rebase since the commit vigil last recorded, when one of the files it
+    changed is a gated path (`gated_paths`) or code-like (`_code_like`), or when that cannot be told. A pull of
+    nothing but other files passes, and the tick counts it in the applied record."""
     if not pulls_wait(root, standing=True):
         return None
     how, kinds, ranges = _arrival(root)
     if how != "pull":
         return None
+    return (kinds, ranges) if _code_like(root, ranges) is not False else None
+
+
+def _code_like(root: Path, ranges: list[tuple[str, str]]) -> bool | None:
+    """Whether a file the steps changed is a gated path or code-like: executable, a symlink, a shebang, or a name in
+    CODE_SUFFIXES / CODE_NAMES. None (it waits) when git or the job file cannot tell."""
+    if not ranges:
+        return None
+    try:
+        top = Path(os.path.realpath(_git(root, "rev-parse", "--show-toplevel").stdout.strip() or root))
+        gated = {os.path.realpath(p) for p in gated_paths(root, load(root / FILE))}
+    except Exception:  # a job file that does not load cannot name its programs: the pull waits
+        return None
+    for old, new in ranges:
+        try:
+            res = _git(root, "diff", "-z", "--raw", "--no-renames", "--no-abbrev", old, new, "--")
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if res.returncode:
+            return None
+        parts = res.stdout.split("\0")
+        for meta, path in zip(parts[0::2], parts[1::2]):
+            fields = meta.split()
+            if len(fields) < 5 or not path:
+                return None
+            name = path.rsplit("/", 1)[-1]
+            if (os.path.realpath(top / path) in gated or name in CODE_NAMES or name.endswith(CODE_SUFFIXES)
+                    or fields[1] in ("100755", "120000", "160000")):
+                return True
+            if fields[1] != "000000":  # not deleted: a shebang makes any name a script
+                try:
+                    blob = subprocess.run(["git", "-C", str(root), "cat-file", "blob", fields[3]], capture_output=True,
+                                          timeout=30)
+                except (OSError, subprocess.TimeoutExpired):
+                    return None
+                if blob.returncode or blob.stdout.startswith(b"#!"):
+                    return True
+    return False
+
+
+def pulled_detail(root) -> dict | None:
+    """What the person approves when a pull is held (`pulled_hold`): {"how": the reflog kinds in words, "files": one
+    entry per file the entries not made here changed (`_file_entries`), by its path in the repository at "top",
+    "unknown": why git cannot name the files, or None}; None when no pull is held. The same judge as `pulled_hold`, so the screen and the hold never disagree."""
+    root = Path(os.path.expanduser(str(root))).resolve()
+    held = _waiting_pull(root)
+    if held is None:
+        return None
+    kinds, ranges = held
     files = _file_entries(root, ranges)
     try:
         top = _git(root, "rev-parse", "--show-toplevel").stdout.strip()
@@ -680,11 +735,15 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     since = (state.read_json(_heads_path()) or {}).get(str(root))
     pulled = _pulled_paths(root, ranges) if how == "pull" else set()
     records = [_applied_record(root, c, how, kinds, since, pulled) for c in changes]
-    pull = _pull_record(root, how, kinds, ranges) if ranges else None
     done = applymod.execute(plan, ended_by="tick")
     records = [r for r in records if r["action"] != "remove" or not state.read_spec(*r["job"].split("/", 1))]
-    if pull and _head(root) != since:  # the head moved past the pull: it passed, and is counted
-        records.append(pull)
+    def recorded():
+        return (state.read_json(_heads_path()) or {}).get(str(root))
+
+    if ranges and not held and recorded() == since:
+        remember_heads([root])  # a pull that passed with nothing to apply: recorded, so it is counted once
+    if ranges and recorded() != since:  # the recorded commit moved past the pull: it passed, and is counted
+        records.append(_pull_record(root, how, kinds, ranges))
     _append_applied(records)
     for c in plan.changes:
         if (c.project, c.job) in upgraded:

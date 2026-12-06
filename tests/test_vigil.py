@@ -4775,6 +4775,52 @@ class ScriptsConsentTests(unittest.TestCase):
         self.feed("echo from bob\n", other)
         self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
 
+    def pull_files(self, files: dict[str, str], mode: int | None = None):
+        """bob's commit of `files` (name: text), pulled into this folder; `mode` sets the files' bits."""
+        other = self.tmp / "bob"
+        if not other.exists():
+            subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
+            for args in (["config", "user.email", "b@example.invalid"], ["config", "user.name", "bob"]):
+                subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+        for name, text in files.items():
+            (other / name).parent.mkdir(parents=True, exist_ok=True)
+            (other / name).write_text(text)
+            if mode is not None:
+                (other / name).chmod(mode)
+        subprocess.run(["git", "-C", str(other), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(other), "commit", "-q", "-m", "bob"], check=True, capture_output=True)
+        self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+
+    def test_a_pull_waits_only_when_a_changed_file_is_code_like(self):
+        """Without --follow-pulls, a pull waits only when a file it changed is a gated path or code-like (executable, a
+        shebang, a name in the list); a markdown-only pull passes, and is counted in the applied record."""
+        from vigil import sync
+
+        self.scripts_trust()
+        sync.run_once()
+        self.pull_files({"notes/readme.md": "# words\n"})
+        (entry,) = sync.run_once()["folders"]
+        self.assertNotEqual(entry["state"], "held", entry)
+        self.assertIsNone(sync.pulled_hold(self.proj))
+        pulls = [json.loads(line) for line in sync.applied_path().read_text().splitlines()]
+        self.assertEqual([r["files"] for r in pulls if r["action"] == "pull"], [["notes/readme.md"]])
+        sync.run_once()
+        pulls = [json.loads(line) for line in sync.applied_path().read_text().splitlines()]
+        self.assertEqual(len([r for r in pulls if r["action"] == "pull"]), 1)  # counted once
+        # a .sh file waits, though no job starts it
+        self.pull_files({"lib/helper.sh": "echo helper\n"})
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertIn("lib/helper.sh", sync.pulled_hold(self.proj))
+        sync.remember_heads([self.proj], person=True)  # the person's terminal apply took it
+        self.assertIsNone(sync.pulled_hold(self.proj))
+        # an executable without an extension waits; so does a shebang in a plain name
+        self.pull_files({"bin/tool": "echo tool\n"}, mode=0o755)
+        self.assertIn("bin/tool", sync.pulled_hold(self.proj) or "")
+        sync.remember_heads([self.proj], person=True)
+        self.pull_files({"notes/run": "#!/bin/sh\necho x\n"})
+        self.assertIn("notes/run", sync.pulled_hold(self.proj) or "")
+
     def test_the_consent_is_written_to_follow_scripts_and_follows_a_committed_script_change(self):
         from vigil import config, sync
 
