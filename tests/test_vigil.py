@@ -3955,7 +3955,7 @@ class AutoTellTests(unittest.TestCase):
         self.assertNotIn("Failing since", self.body())
 
     def test_a_heartbeat_needs_field_names_no_command_and_does_not_tell_at_once(self):
-        for needs in ("apply", "trust", "login"):
+        for needs in ("apply", "login"):  # trust: the folder has the consent now, so the job is waiting and no note goes out
             state.update_heartbeat("demo", "j", failing_since=None, fail_seen=0, told_at=None, last_needs=needs)
             (self.tmp / "axos.log").unlink(missing_ok=True)
             self.assertEqual(self.go(every=604800, consecutive_failures=1, last_needs=needs, last_result="failed"), [], needs)
@@ -5979,6 +5979,44 @@ class AgentRunTests(unittest.TestCase):
         self.assertEqual((row["next_refused"], row["stopped"], row["needs"]), (False, None, None))
         self.assertEqual(board_press_items([row]), [])
         self.assertEqual(runner.run_job(spec, "launchd"), 0)
+
+    def test_a_failed_record_from_before_the_consent_wait_reads_as_waiting_for_the_yes_now(self):
+        """The person's feedback, 2026-12-06: a monthly job's last run (before vigil 0.7.46) failed on "no consent for
+        dontAsk"; status still read "failing" and the daily note "keeps failing" with no cause, because the new path
+        only replaces that record at the next run, weeks away. Consent is judged now, whatever the last run says."""
+        from unittest import mock
+        from vigil import press, status as statusmod
+
+        spec = self.spec(permission="dontAsk")
+        state.write_spec(spec)
+        log = state.job_dir("demo", "daily") / "old.log"
+        log.write_text(f"# vigil: no consent for dontAsk: {self.repo} not in trusted_roots ...\nresult=failed exit=1\n")
+        state.update_heartbeat("demo", "daily", state="idle", last_result="failed", last_exit=1, consecutive_failures=1,
+                               last_start="2026-12-01T07:30:00+00:00", last_end="2026-12-01T07:30:01+00:00",
+                               last_error=f"no consent for dontAsk: {self.repo} not in trusted_roots", last_log=str(log))
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertEqual((row["state"], row["next_refused"], row["needs"]), ("refused", True, "trust"))
+        self.assertIn("wait for your consent on this Mac. Run: vigil trust ", row["stopped"])
+        sent = []
+        ok = subprocess.CompletedProcess([], 0, "{}", "")
+        with mock.patch.object(press, "_call", side_effect=lambda argv, cwd, t: sent.append(argv) or ok):
+            press._auto_note("role:ann/demo/dev", row, spec, "/usr/bin/axos", state.now(), state.now(), "mac")
+        summary, body = sent[0][sent[0].index("--summary") + 1], sent[0][sent[0].index("--body") + 1]
+        self.assertIn("is STOPPED", summary)
+        self.assertNotIn("keeps failing", summary + body)
+        self.assertIn("wait for your consent on this Mac.", body)
+        state.update_heartbeat("demo", "daily", last_result="timeout")  # whatever the last run says
+        self.assertEqual(statusmod.job_status(spec, {spec["label"]: None}, state.now())["state"], "refused")
+        # consent given since: the refusal was before the person's yes, so the job is not failing and no note goes out
+        state.update_heartbeat("demo", "daily", last_result="failed")
+        self._with_trust()
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertEqual((row["state"], row["next_refused"], row["stopped"]), ("waiting", False, None))
+        self.assertTrue(row["result_text"].startswith("last run refused before your yes; next run "), row["result_text"])
+        self.assertEqual(board_press_items([row]), [])
+        # a run after the consent that fails for another reason is failing again
+        state.update_heartbeat("demo", "daily", last_needs=None, last_error="the session exited 1")
+        self.assertEqual(statusmod.job_status(spec, {spec["label"]: None}, state.now())["state"], "failing")
 
     def test_a_session_whose_transcript_stops_growing_is_stalled_and_stopped(self):
         self.mode("stalled")

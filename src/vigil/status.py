@@ -93,6 +93,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     late = None if running else sched.late_since(now, last_end, applied_at, sched.default_grace(spec.get("timeout_s")))
     failures = hb.get("consecutive_failures", 0)
     healthy = healthy_life_s(spec)
+    before_yes = False
     current = state.parse_iso(hb.get("current_start")) if running else None
     if healthy is not None and current and (now - current).total_seconds() >= healthy:
         failures = 0  # a keepalive run alive past its restart delay is healthy; the end of the run records it so
@@ -113,8 +114,12 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         st = "unloaded"
     elif sched.long_lived:
         st = "down"
-    elif notes["next_refused"] and hb.get("last_result") == "failed":
-        st = "refused"  # the next run waits for the person's apply: not a health problem of the job
+    elif notes["next_refused"] and hb.get("last_result") in ("failed", "timeout"):
+        st = "refused"  # the next run waits for the person's yes, judged now: an old failed or timed-out record does not hide it
+    elif not crashed and hb.get("last_result") == "failed" and (
+            hb.get("last_needs") == "trust" or str(hb.get("last_error") or "").startswith("no consent for")):
+        st = "waiting"  # refused for lack of consent, and the folder has it now (the refused branch judged that): not failing
+        before_yes = True
     elif crashed or hb.get("last_result") in ("failed", "timeout"):
         st = "failing"
     elif late:
@@ -142,6 +147,10 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     else:
         took = hb["last_work_s"] if hb.get("last_work_s") is not None else hb.get("last_duration_s")
         took_text = format_duration(took)
+
+    next_run = None if late or not is_loaded else sched.next_run(now, last_start, applied_at)
+    if before_yes:  # only a run after the consent can make the job failing again
+        result_text = "last run refused before your yes" + (f"; next run {_at(next_run, now)}" if next_run else "")
 
     undone = _undone_words(spec)
     if undone:
@@ -187,7 +196,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "last_ok": hb.get("last_ok"),
         "late_since": state.iso(late),
         # a late or unloaded job's launchd schedule is not firing, so a predicted next run would mislead
-        "next_run": None if late or not is_loaded else state.iso(sched.next_run(now, last_start, applied_at)),
+        "next_run": state.iso(next_run),
         "runs": hb.get("runs", 0),
         "consecutive_failures": failures,
         "last_error": hb.get("last_error"),  # why the last run failed or was skipped (precheck, usage gate)
