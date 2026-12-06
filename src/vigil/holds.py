@@ -5,8 +5,10 @@ One append-only file per job, `holds.jsonl` in the job's state folder, written w
     {"start": <iso>, "cause": <key of CAUSES>, "detail": <the refusal, cut>}          an episode opens
     {"end": <iso>, "ended_by": <key of ENDED_BY>, "runs": <int>}                       it closes
 
-A folder hold of the sync tick (conflict or held state in sync.json) is the same pair in the tick's own folder with a
-`"folder"` key on both lines. An episode is open from its start line until an end line with the same folder key.
+A folder hold of the sync tick (a folder held or in conflict whole in sync.json) is the same pair in the tick's own
+folder with a `"folder"` key on both lines. A job the tick holds by itself while it applies the folder's other jobs
+(`held_jobs` in sync.json) is the same pair in that job's own file with `"by": "tick"` on both lines. An episode is
+open from its start line until an end line with the same key.
 
 Where an episode opens and closes:
 - It opens, or counts one more refused run, wherever a run is refused for a hold: `runner._refuse` (also for the
@@ -17,6 +19,9 @@ Where an episode opens and closes:
   by the tick, "trust" by `vigil trust`), so a daily job's wait ends when the person applies, not a day later.
 - A folder hold closes at `apply.execute` for its folder, or when the tick's pass sees the folder neither held nor in
   conflict ("tick" when it applied it itself, else "cleared").
+- A job's tick hold opens at the tick's pass that holds the job alone, and closes at `apply.execute` for the job or
+  at a pass that no longer holds it ("tick" when that pass applied the job, else "cleared"). A run of the job's
+  installed version does not close it: the held change is still waiting.
 
 Refused runs per episode are counted in the job's heartbeat (`hold_runs`, by folder key) and written into the end line.
 Nothing here changes what a run does.
@@ -42,6 +47,7 @@ ENDED_BY = ("apply", "tick", "trust", "cleared")
 # refusal says its key where it is raised (runner), and a refusal that names none is a held change.
 NEEDS_CAUSE = {"trust": "consent"}
 DETAIL_MAX = 300
+TICK = "tick"  # the key of a job's hold the tick's pass keeps (`jobs_pass`), beside the job's own runs' key ""
 
 
 def path(project: str, job: str):
@@ -65,6 +71,8 @@ def _lines(project: str, job: str) -> list[dict]:
 
 
 def _key(rec: dict) -> str:
+    if rec.get("by") == TICK:
+        return TICK
     f = rec.get("folder")
     return f if isinstance(f, str) else ""
 
@@ -92,7 +100,7 @@ def _open(project: str, job: str, key: str) -> dict | None:
 
 def _append(project: str, job: str, rec: dict, key: str) -> None:
     if key:
-        rec = {**rec, "folder": key}
+        rec = {**rec, **({"by": TICK} if key == TICK else {"folder": key})}
     state.ensure_dir(state.job_dir(project, job))
     with state.private_open(path(project, job), "a") as f:
         f.write(json.dumps(rec, sort_keys=True) + "\n")
@@ -167,7 +175,8 @@ def ran(project: str, job: str) -> None:
 def folders_pass(project: str, job: str, folders: list[dict]) -> None:
     """The tick's pass: a folder whose state is held or conflict is a hold (no refused runs: a pass is no run); an open folder
     hold of a folder that is neither closes."""
-    now_held = {f["root"]: f for f in folders if f.get("root") and f.get("state") in ("held", "conflict")}
+    now_held = {f["root"]: f for f in folders
+                if f.get("root") and f.get("state") in ("held", "conflict") and not f.get("held_jobs")}  # whole folders
     for root, f in now_held.items():
         refused(project, job, "held_change", f.get("detail"), folder=root)
     if not path(project, job).exists():
@@ -176,6 +185,22 @@ def folders_pass(project: str, job: str, folders: list[dict]) -> None:
         if ep["key"] and ep["end"] is None and ep["key"] not in now_held:
             entry = next((f for f in folders if f.get("root") == ep["key"]), None)
             close(project, job, "tick" if entry and entry.get("state") == "applied" else "cleared", ep["key"])
+
+
+def jobs_pass(held: dict, jobs, applied) -> None:
+    """The tick's pass over one folder that it applied around the jobs it holds alone: each of `held` ((project, job)
+    to the hold in words) opens its tick hold (no refused run: a pass is no run); every other job of the folder (`jobs`)
+    closes an open one, "tick" when the pass applied it (`applied`), else "cleared"; so does a job of the folder's
+    project that left the file before vigil ever recorded it (no change of the plan names it)."""
+    for (project, job), detail in held.items():
+        refused(project, job, "held_change", detail, folder=TICK)
+    others = set(jobs)
+    root = state.state_root()
+    for project in {p for p, _ in set(jobs) | set(held)}:
+        if (root / project).is_dir():
+            others |= {(project, f.parent.name) for f in (root / project).glob("*/holds.jsonl")}
+    for project, job in others - set(held):
+        close(project, job, "tick" if (project, job) in applied else "cleared", TICK)
 
 
 def _t(iso) -> dt.datetime | None:
@@ -208,7 +233,8 @@ def summary(days: int = 7, now: dt.datetime | None = None) -> dict:
             runs = ep["runs"] if end else _count(project, job, ep["key"], bump=False)
             runs = runs or 0
             if end is None:
-                out["open"].append({"project": project, "job": job, "folder": ep["key"] or None, "cause": ep["cause"],
+                out["open"].append({"project": project, "job": job, "folder": ep["key"] if ep["key"] not in ("", TICK) else None,
+                                    "cause": ep["cause"],
                                     "since": ep["start"], "detail": ep["detail"], "runs": runs})
             if (end or now) < cutoff:
                 continue
