@@ -4,6 +4,9 @@
   the modes in words, writes the folder into trusted_roots and applies the file now; from then on the tick keeps it
   current. It is also how a tool registers a job it ships (its own folder, a yes collected in the tool's own words,
   `--yes`): script jobs and attended modes only, because an unattended agent mode is the person's yes on a terminal.
+  `vigil trust <folder> --scripts` is the narrower consent (follow_scripts): the tick follows the folder's commits for
+  script jobs only, agent jobs wait for a terminal apply, and nothing there may act without a prompt; `--follow-pulls`
+  (follow_pulls, the person's terminal yes only) lets a change that arrived by pull, merge or rebase through as well.
 - `vigil setup` runs once per machine: the code folder named back, the interpreters made, the repositories under it
   that hold a job file trusted on one yes, the tick on, the plugin on a second yes through Claude Code's own
   command. Off a terminal it refuses and prints the plan; an installer that collected the yes itself passes
@@ -81,7 +84,7 @@ def preview(file: Path) -> list[dict]:
                 hold += [f"in the added folder {root}: {r}" for r in settings_hold(folder_settings(root))]
         jobs.append({"name": name, "kind": j.get("kind") or "?", "when": when, "mode": mode,
                      "unattended": mode in config.UNATTENDED_MODES, "protected": bool(j.get("protected")),
-                     "hold": hold, "why": j.get("why") or "", "here": _runs_here(j.get("host"))})
+                     "hold": hold, "why": j.get("why") or "", "here": _runs_here(j.get("host")), "wakes": wakes is not None})
     return jobs
 
 
@@ -96,7 +99,7 @@ def _runs_here(host) -> bool:
     return host_matches(hosts)
 
 
-def question(folder: Path, jobs: list[dict]) -> str:
+def question(folder: Path, jobs: list[dict], scripts: bool = False, follow_pulls: bool = False) -> str:
     """The trust question, the words a tool shows when it asks in its own window (`vigil trust --print`). The project
     and job names and the kind are the ones load() accepts, and a `why` and the schedule are one line cut short, so the
     job file cannot write or push out the question's own lines."""
@@ -129,10 +132,36 @@ def question(folder: Path, jobs: list[dict]) -> str:
         marked.append("read your protected data")
     if any(r for j in jobs for r in j["hold"] if not r.startswith(("would act", "reads your protected"))):
         marked.append("run commands from the folder's Claude files without a prompt")
+    tail = (f"; the jobs marked so may {', '.join(marked)}, and your yes here loads them now." if marked else ".")
+    if scripts:
+        lines.append(f"Allow? {SCRIPTS_WORDS}{interpreter_words()}. {NO_AGENT_WORDS}. "
+                     + (f"{PULLS_WORDS}. " if follow_pulls else f"{PULLS_WAIT_WORDS}. ")
+                     + "A job that would turn protected or run commands from the folder's Claude files waits for your "
+                     "`vigil apply` on a terminal" + tail)
+        return "\n".join(lines)
     lines.append(f"Allow? Consent goes by folder: {commit_words('this folder')}. Only a job that would act as you without a "
                  "prompt, turn protected or run commands from the folder's Claude files waits for your `vigil apply` on a "
-                 "terminal" + (f"; the jobs marked so may {', '.join(marked)}, and your yes here loads them now." if marked else "."))
+                 "terminal" + tail + (f" {PULLS_WORDS}." if follow_pulls else ""))
     return "\n".join(lines)
+
+
+# the words of `vigil trust --scripts`, the narrower consent
+SCRIPTS_WORDS = ("This consent covers script jobs only: a commit here, by you or by a session, runs as you outside any "
+                 "session's sandbox, within five minutes")
+NO_AGENT_WORDS = ("It cannot start an agent that acts without asking: an agent job here waits for your `vigil apply` on a "
+                  "terminal, and one that would act without a prompt needs the full `vigil trust`")
+PULLS_WAIT_WORDS = "A change that reaches this folder by pull, merge or rebase waits for your `vigil apply` on a terminal"
+PULLS_WORDS = "With --follow-pulls, code that arrives here from someone else's commits runs too"
+
+
+def interpreter_words() -> str:
+    """The part of a consent's words that holds while vigil's granted interpreter is installed."""
+    from vigil import interp
+
+    if interp.binary("granted"):
+        return (", and such a job can also run with access to your protected data (any job can start vigil's granted "
+                "interpreter itself)")
+    return ""
 
 
 def commit_words(where: str) -> str:
@@ -148,8 +177,12 @@ def commit_words(where: str) -> str:
     return words
 
 
-def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool | None = None, ask=input) -> list[str]:
-    """One folder consented and applied; see the module docstring."""
+def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool | None = None, ask=input,
+          scripts: bool = False, follow_pulls: bool = False) -> list[str]:
+    """One folder consented and applied; see the module docstring. `scripts`: the narrower consent of `vigil trust
+    --scripts` (follow_scripts): the tick follows the folder's commits for script jobs only, and nothing in it may act
+    without a prompt. `follow_pulls`: a change that arrived by pull, merge or rebase is followed too; the person's yes on
+    a terminal only, never `--yes`."""
     folder = folder.expanduser().resolve()
     file = folder / JOB_FILE
     if not file.is_file():
@@ -159,13 +192,29 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         raise SetupError(f"nothing to consent to: {file} names no job")
     from vigil import sync
 
+    if scripts and config.consented(folder):
+        if not follow_pulls:
+            return [f"{config.short(folder)} is in trusted_roots already, which covers its script jobs; --scripts narrows nothing"]
+        scripts = False  # a trusted folder: --follow-pulls is added to its full consent
+    if scripts:
+        acting = [j["name"] for j in jobs if j["unattended"]]
+        if acting:
+            raise SetupError(f"{', '.join(acting)} would act as you without a prompt: that needs the full `vigil trust "
+                             f"{config.short(folder)}`; --scripts cannot start an agent that acts without asking")
     seen = sync.trust_snapshot(folder)  # the bytes the question shows: the tick applies those and no others
-    text = question(folder, jobs)
+    text = question(folder, jobs, scripts=scripts, follow_pulls=follow_pulls)
     if print_only:
         return text.splitlines()
     tty = config.person_at_terminal() if tty is None else tty
+    if yes and follow_pulls:
+        raise SetupError("--follow-pulls is the person's yes on a terminal: code that arrives from someone else's commits "
+                         f"runs too, and --yes cannot stand in for that: `vigil trust {config.short(folder)}"
+                         f"{' --scripts' if scripts else ''} --follow-pulls`; {config.NOT_A_TERMINAL}")
     if yes:
-        held = held_jobs(folder)
+        held = held_jobs(folder, full=not scripts)
+        if scripts:  # the narrower consent loads no session without the person at a terminal, as its tick does not
+            held += [f"{j['name']}: {'an agent job' if j['kind'] == 'agent' else 'a script job that wakes a session'}"
+                     for j in jobs if j["here"] and (j["kind"] == "agent" or j["wakes"])]
         if held:
             raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {config.short(folder)}`; "
                              "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands; "
@@ -181,35 +230,45 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
             return ["nothing changed"]
-    return consent_and_apply(folder, by_hand=not yes, seen=seen)
+    return consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts, follow_pulls=follow_pulls)
 
 
-def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None) -> list[str]:
+def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None, scripts: bool = False,
+                      follow_pulls: bool = False) -> list[str]:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
     load minutes later what nobody saw applied. A conflict is not a
     failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there."""
-    with config.provisional(folder):
+    import contextlib
+
+    # the narrower consent never stands in for trusted_roots, not even for the apply now: an unattended job does not load
+    with config.provisional(folder) if not scripts else contextlib.nullcontext():
         try:
             applied = apply_now(folder, applied_by="trust", by_hand=by_hand)
         except (SystemExit, RuntimeError, OSError) as e:
-            raise SetupError(f"not applied and not consented: {e}; nothing changed, run `vigil trust {config.short(folder)}` "
-                             "again when it is fixed") from None
+            raise SetupError(f"not applied and not consented: {e}; nothing changed, run `vigil trust {config.short(folder)}"
+                             f"{' --scripts' if scripts else ''}` again when it is fixed") from None
     if applied and applied[0].startswith("not applied: "):
         raise SetupError(f"{applied[0]}; the folder is not consented, nothing changed")
     from vigil import sync
 
     sync.record_trust(folder, seen)
-    return [config.add_trusted(folder)] + applied
+    lines = [config.add_follow_scripts(folder) if scripts else config.add_trusted(folder)]
+    if follow_pulls:
+        lines.append(config.add_follow_pulls(folder))
+    return lines + applied
 
 
-def held_jobs(folder: Path) -> list[str]:
+def held_jobs(folder: Path, full: bool = True) -> list[str]:
     """The jobs of a folder whose yes is the person's own on a terminal, each with its reason: the one rule apply, the
-    tick and `--yes` share (`apply._held`), read as if the folder were consented. A file that does not load, or a
-    launchd that gives no listing, holds nothing here: the apply then fails and consents nothing."""
+    tick and `--yes` share (`apply._held`), read as if the folder were consented (`full`: in trusted_roots; else with
+    the `--scripts` consent, which never makes it so). A file that does not load, or a launchd that gives no listing,
+    holds nothing here: the apply then fails and consents nothing."""
+    import contextlib
+
     from vigil import apply as applymod
 
-    with config.provisional(folder):
+    with config.provisional(folder) if full else contextlib.nullcontext():
         try:
             plan = applymod.plan(load(folder / JOB_FILE), by_hand=False)
         except (JobFileError, SystemExit, RuntimeError, OSError):  # applying it fails the same way, and consents nothing

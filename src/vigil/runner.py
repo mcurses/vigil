@@ -170,8 +170,13 @@ def _run_job(spec: dict, trigger: str) -> int:
     unreadable = spec_unreadable(spec)
     if unreadable:
         return _refuse(spec, trigger, unreadable, needs="apply", detail=_shape_detail(spec), hold="held_change")
+    from vigil.apply import undone_reason
     from vigil.jobfile import changed_programs, moved_folders, resolve_program
 
+    undone = undone_reason(spec)
+    if undone:  # `vigil undo`: nothing runs it until the person's terminal apply
+        return _refuse(spec, trigger, f"{undone}; `vigil apply` in {spec.get('root')} on a terminal lifts it",
+                       needs="apply", hold="held_change")
     moved = moved_folders(spec)
     if moved:
         return _refuse(spec, trigger, moved, needs="apply", hold="held_change")

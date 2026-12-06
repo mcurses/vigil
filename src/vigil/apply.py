@@ -50,7 +50,7 @@ def _comparable(spec: dict | None) -> dict | None:
         return None
     out = {k: v for k, v in spec.items()
            if k not in ("applied_at", "installed_sha", "launcher_sha", "done_at", "applied_by", "programs_from_commit",
-                         "vigil_version", "spec_shape", *_RETIRED_KEYS)}
+                         "vigil_version", "spec_shape", "held", *_RETIRED_KEYS)}
     out["protected"] = bool(out.get("protected"))  # a spec from before 0.6.6 has no key: not a change
     if not out.get("shell"):
         out.pop("shell", None)  # retired in 0.7.4; an installed spec still says false, which is no change
@@ -334,6 +334,10 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
             return Change("conflict", job.project, job.name, job.label,
                           f"{key}: no program {spec[key][0]} on the PATH a job runs with ({job_path()}); name it by its path")
     if not by_hand:  # --force resolves conflicts; it never stands in for the person's yes
+        undone = undone_reason(old_spec)
+        if undone:  # `vigil undo`: the person stopped this state; only their terminal apply brings a job back
+            return Change("conflict", job.project, job.name, job.label,
+                          f"{undone}: `vigil apply` in {spec['root']} on a terminal lifts it", held=undone)
         held = _held(spec, old_spec)
         if held:
             return Change("conflict", job.project, job.name, job.label, f"{held}: {HELD_SUFFIX}", held=held)
@@ -382,6 +386,9 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         return Change("conflict", job.project, job.name, job.label,
                       f"{launcher} edited by hand since vigil wrote it; pass --force to rewrite it")
     changed = changed_fields(old_spec, spec) if old_spec else ""
+    undone = undone_reason(old_spec)
+    if undone:  # only a person at a terminal gets here (see above): their apply lifts the undo
+        changed = (changed + "; " if changed else "") + f"lifts `vigil undo` ({undone})"
     also = f"; {changed}" if changed else ""
     runs_new = old_spec is None or changes_what_runs(old_spec, spec)
     if existing is None:
@@ -476,6 +483,15 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
     if reasons:
         return "its folder's Claude files carry commands (" + "; ".join(reasons) + ")"
     return None
+
+
+def undone_reason(spec: dict | None) -> str | None:
+    """The reason `vigil undo` held an installed job with ("undone by the person: …"), or None."""
+    held = (spec or {}).get("held")
+    if not held:
+        return None
+    reason = held.get("reason") if isinstance(held, dict) else None
+    return reason if isinstance(reason, str) and reason else "undone by the person"
 
 
 def _acting_table(spec: dict | None) -> dict:
@@ -617,9 +633,15 @@ def execute(p: Plan, ended_by: str = "apply") -> list[str]:
     """Carries out a plan. A job it records or removes ends the job's open hold (holds.py), and a folder it records
     ends that folder's hold; `ended_by` says who applied: "apply" at a terminal, "tick" by the tick, "trust" by
     `vigil trust`."""
-    from vigil import holds
+    from vigil import holds, sync
 
+    roots = [(c.spec or state.read_spec(c.project, c.job) or {}) for c in p.changes if c.action != "skip"]
+    roots = [r.get("root") for r in roots if r.get("root") and not r.get("builtin")]
     done = _execute(p, [])
+    try:
+        sync.remember_heads(roots)  # the commit each folder is at now: the tick reads git's reflog from there
+    except OSError:
+        pass
     for c in p.changes:
         if c.action in ("add", "update", "settings", "remove"):
             holds.close(c.project, c.job, ended_by)
@@ -830,3 +852,61 @@ def _diff(old: bytes, new: bytes, path) -> str:
             tofile=f"{path} (from job file)",
         )
     )
+
+
+def undo(spec: dict) -> list[str]:
+    """`vigil undo <job>`: the person stops and holds an installed job. The spec is marked held first ("undone by the
+    person: <change>"), so no fire runs it and neither the tick nor an apply without a terminal loads it again; then the
+    job is taken out of launchd and a run that is going is stopped. The repository and the job's files are not
+    touched, and no older version runs: a terminal `vigil apply` in the folder lifts it. The hold history records it
+    (held_change; it ends when that apply records the job)."""
+    from vigil import holds
+    from vigil.runner import _stop_wrapper
+
+    project, job = spec["project"], spec["job"]
+    if spec.get("builtin"):
+        raise RuntimeError(f"{project}/{job} is vigil's own job: `vigil sync off`, `vigil board disconnect` or "
+                           "`vigil fleet disconnect` removes it")
+    reason = f"undone by the person: {last_change_words(spec)}"
+    stored = state.read_spec(project, job) or spec
+    state.write_spec(dict(stored, held={"reason": reason, "at": state.iso(state.now())}))
+    holds.refused(project, job, "held_change", reason, run=False)
+    out = [f"{project}/{job}: held, {reason}"]
+    out.append("taken out of launchd" if launchd.unload(spec["label"]) else
+               "launchd still holds it; each run it starts is refused while the job is held")
+    said = _stop_wrapper(spec)
+    if said != "not running":
+        out.append(f"its run: {said}")
+    out.append(f"the repository and the job's files are as they were; `vigil apply` in {spec.get('root')} on a terminal "
+               "lifts it")
+    return out
+
+
+def last_change_words(spec: dict) -> str:
+    """The change the person undoes, in words: the tick's last applied change of this job (applied.jsonl), else the
+    state the job was applied in."""
+    import json
+
+    from vigil import sync
+
+    name = f"{spec['project']}/{spec['job']}"
+    last = None
+    try:
+        for line in sync.applied_path().read_text().splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("job") == name:
+                last = rec
+    except OSError:
+        pass
+    if last is None:
+        by = spec.get("applied_by") or "apply"
+        return f"the state applied {spec.get('applied_at') or '(time not recorded)'} by {by}"
+    changed = last.get("changed") if isinstance(last.get("changed"), dict) else {}
+    what = ", ".join(("new job" if k == "new" else k) for k in changed)[:120] or "a change"
+    commit = str(last.get("commit") or "")[:12]
+    act = {"add": "addition", "remove": "removal"}.get(str(last.get("action")), "change")
+    return (f"the tick's {act} of {last.get('at')} ({what})" + (f", commit {commit}" if commit else "")
+            + (f", arrived by {last.get('arrived')}" if last.get("arrived") not in (None, "commit") else ""))

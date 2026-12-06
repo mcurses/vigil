@@ -479,13 +479,69 @@ a repository directly under it that holds a job file and is not consented is rep
 `vigil status --json`, under "Needs a look" on the boards) with the one command that loads it, `vigil trust <folder>`;
 it is never loaded on its own: a new folder is the person's word.
 
+### Three kinds of consent
+
+A folder is in one of three states, each a list in the local config (see below), written only by `vigil trust`:
+
+| Consent | Written by | The tick follows the folder's commits for | Not without your `vigil apply` on a terminal |
+|---|---|---|---|
+| none | | nothing; a folder under `code_root` is reported `new` | everything |
+| scripts only (`follow_scripts`) | `vigil trust <folder> --scripts` | script jobs: a script or brief change, the schedule, model and timeout, a new script job whose program is the folder's own, a removed job | every agent job and every script job that wakes a session (attended modes wait; an unattended mode is refused with "needs the full `vigil trust`"), a change that arrived by pull, merge or rebase (unless `follow_pulls`), and the always-waits list |
+| full (`trusted_roots`) | `vigil trust <folder>` | script and agent jobs, unattended modes included | the always-waits list |
+
+The always-waits list is the same for both consents and for every apply that cannot see a person (`--yes`, no
+terminal): a job turning `protected`, an agent job (or a wake) turning unattended or `bypassPermissions`, an unattended
+job's `profile` changing, a folder's Claude files that run commands when new or changed, and a `run` or `precheck`
+vigil cannot record (see above). `--scripts` loosens nothing on it.
+
+`vigil trust <folder> --scripts` says, before the yes: "This consent covers script jobs only: a commit here, by you or
+by a session, runs as you outside any session's sandbox, within five minutes" (and, while the granted interpreter
+exists, that such a job can also read your protected data), "It cannot start an agent that acts without asking", and
+that a change arriving by pull, merge or rebase waits for you. A file with an unattended job is refused up front.
+`--yes` (a tool that asked in its own words) may grant `--scripts`, never an agent job.
+
+**How a change arrived.** In a `--scripts` folder the tick reads `git reflog show HEAD` back to the commit vigil
+last recorded for the folder (written at every apply: the tick's, a terminal's, `vigil trust`'s) and sorts each step by
+its kind, never by the commit's author field, which anyone can set:
+
+| Reflog kind | Counts as |
+|---|---|
+| `commit`, `commit (amend)`, `commit (initial)`, `cherry-pick` | a commit made here: followed |
+| `pull`, `merge`, `rebase`, `reset`, `checkout`, `commit (merge)`, and any other kind | arrived from elsewhere: waits |
+| no recorded commit, or the recorded one no longer in the reflog | arrived from elsewhere: waits |
+
+A change that arrived from elsewhere waits, with the folder `held` and the command that loads it, until a terminal
+`vigil apply`, unless the folder is in `follow_pulls` (`vigil trust <folder> --scripts --follow-pulls`, which says
+"code that arrives here from someone else's commits runs too"; the person's yes on a terminal, never `--yes`). Plain
+`vigil trust <folder> --follow-pulls` writes `follow_pulls` for a fully trusted folder as well; a fully trusted folder
+does not hold pulls today, so there it is recorded and changes nothing yet. The reflog is a local file: it tells a
+`git pull` from a commit made here, but a session or a program on this Mac can rewrite it on purpose, so it is a
+guard against a pull you did not look at, not against someone working against you on this Mac.
+
+**What consent protects, honestly.** Consent decides which folder's commits may change what runs as you. It does not
+stop someone with commit rights there (their commit, once here, is yours), nor a session on this Mac that edits vigil's
+files (the config, the state folder; `vigil protect` narrows that). A commit by a session, in a folder whose consent
+the tick follows, runs outside that session's sandbox: it runs as you, from launchd.
+
+**The applied record.** Each change the tick applies in a `--scripts` or fully trusted folder is one line in
+`applied.jsonl` in the tick's state folder: when, the folder, the job, the action, what changed (fields, or old and new
+values), the commit, how it arrived (`commit`, `pull`, or `no repository`) with the reflog kinds, and which consent let
+it through. `sync.applied_summary(days=1)` gives the counts and the unusual ones (arrived by pull, a new job) for a
+report; it carries no wording of its own.
+
+**Undo.** `vigil undo <job>`, on a terminal only, takes the job out of launchd, stops a run that is going, and marks
+the job held "undone by the person: <the change>" (the tick's last applied change of that job, from the record). It
+touches neither the repository nor the job's files and never runs an older version: the tick does not load the job
+again and a fire is refused, until your `vigil apply` in the folder on a terminal lifts it. The history of holds
+records it as `held_change`, ended by `apply`. A per-job `hold = "always"` (a job the tick never follows) is not built.
+
 ## Commands
 
 | Command | |
 |---|---|
 | `vigil setup [--code DIR] [--trust DIR …] [--yes] [--no-plugin]` | once per machine, by the person: takes the folder that holds your repositories from `--code` or `code_root` and asks once on a terminal when neither is set (an empty answer: none; off a terminal it refuses, never guessing a folder), trusts the repositories under it that hold a job file on one yes (each named with its job count and what needs the person's word), turns the tick on, makes vigil's two interpreters, offers the Claude Code plugin on a second yes through Claude Code's own command. Off a terminal it refuses and prints the plan; an installer that collected the yes itself passes `--code`, `--yes` and `--trust <its own folder>`: with `--yes` only the `--trust` folders are trusted (script jobs and attended modes only, no job marked protected, no Claude files that run commands), and every other repository under the code folder stays `new` in the tick's report, so a cloned stranger's job file never rides on another tool's installer. A second run finds everything done |
 | `vigil protect [--claude-settings] [--print \| off]` | by the person, on a terminal, with sudo: writes Claude Code's managed-settings drop-in (`managed-settings.d/vigil.json` under `/Library/Application Support/ClaudeCode` on macOS, `/etc/claude-code` on Linux; `managed-settings.json` itself is never touched) with deny rules for `Edit` and `Write` on `~/.config/vigil/` and the managed folder, plus Bash patterns for the obvious direct writes (a redirect, `tee`, `sed -i`). `--claude-settings` adds `settings.json` and `settings.local.json` of every Claude config folder vigil knows of (`~/.claude` and the folder of each profile an installed job names; a folder no job names is not covered), and asks first: a session that edits these files can give itself a hook or a permission mode, and with this your own sessions can no longer add a permission or hook for you either, you edit those files yourself. Shows the file, asks once, checks the JSON, runs one `sudo` (root's file, mode 644) and reads it back; `--print` shows target and JSON of both variants and the folders the second covers, and changes nothing; `off` removes it. `vigil status` says `protected: vigil's config`, `protected: vigil's config and Claude settings of N folders`, `not protected (vigil protect)` or `changed since vigil wrote it`. A session that helps too much is stopped from editing those files with its edit tools; the Bash patterns stop only the obvious forms, and a session set on breaking it, with a shell as you, can do what you can short of your password. Check that Claude Code merged the drop-in: after `vigil protect`, start a new Claude session and ask it to add a line to `~/.config/vigil/config.toml` with its edit tool. A managed rule should refuse it. If it does not, Claude Code did not load the drop-in folder: run `vigil protect off` and report it |
-| `vigil trust <folder> [--yes] [--print]` | the one consent command: reads the folder's job file, asks once with the jobs named, the modes in words ("may act as you without a prompt"), "reads your protected data (Full Disk Access)" for a job with `protected = true`, and the folder's Claude files that run commands ("runs 1 hook from the folder's Claude settings without a prompt", "starts 2 MCP servers"), and what the yes covers: any later commit to the folder can add or change a job that runs code as you within five minutes, without a question, and, while vigil's granted interpreter exists, such a job can read your protected data; applies the file now and then writes the folder into `trusted_roots` (an apply that fails outright consents nothing; a conflict is consented and reported until a person resolves it); the tick keeps it current. Also how a tool registers a job it ships: its own folder (no repository needed), the yes collected in the tool's own words (`--print` gives them), then `--yes`, which covers script jobs and attended modes only; an unattended agent mode, a job marked protected and Claude files that run commands are the person's yes on a terminal. `--yes` is trust in the caller, not consent: vigil cannot tell that the person said yes, only that the program calling it says so, so it covers only what a caller may be trusted with |
+| `vigil trust <folder> [--scripts] [--follow-pulls] [--yes] [--print]` | the one consent command: reads the folder's job file, asks once with the jobs named, the modes in words ("may act as you without a prompt"), "reads your protected data (Full Disk Access)" for a job with `protected = true`, and the folder's Claude files that run commands ("runs 1 hook from the folder's Claude settings without a prompt", "starts 2 MCP servers"), and what the yes covers: any later commit to the folder can add or change a job that runs code as you within five minutes, without a question, and, while vigil's granted interpreter exists, such a job can read your protected data; applies the file now and then writes the folder into `trusted_roots` (an apply that fails outright consents nothing; a conflict is consented and reported until a person resolves it); the tick keeps it current. Also how a tool registers a job it ships: its own folder (no repository needed), the yes collected in the tool's own words (`--print` gives them), then `--yes`, which covers script jobs and attended modes only; an unattended agent mode, a job marked protected and Claude files that run commands are the person's yes on a terminal. `--yes` is trust in the caller, not consent: vigil cannot tell that the person said yes, only that the program calling it says so, so it covers only what a caller may be trusted with. `--scripts` is the narrower consent, written to `follow_scripts`: the tick follows the folder's commits for script jobs only (see Three kinds of consent); `--follow-pulls` follows a change that arrived by pull, merge or rebase as well (`follow_pulls`, a terminal yes only) |
 | `vigil init [--print] [--force]` | writes an annotated `vigil/jobs.toml` to start from, or prints it; `--force` overwrites an existing one |
 | `vigil diff` | what `apply` would change, with the plist diff. A line gets a WARNING when a relative `run` names a file that doesn't exist, or when an agent job's profile hasn't trusted the folder (run `claude` there once under it). |
 | `vigil apply --all [--yes]` | from any folder: every folder with a job installed on this Mac (the folders the installed specs name), each planned as `vigil apply` there would, printed as one plan grouped by folder (a folder with nothing to change is one line, "unchanged"; vigil's own jobs once, in a group of their own), and one question on a terminal, "apply all N folders?". The held kinds hold per folder, as for `vigil apply`. Off a terminal it records only what runs no new code, with `--yes` or without: a folder with an add or an update that runs new code is refused ("run `vigil apply --all` in a terminal tab"), since a session's yes vouches for the folder it stands in, not for every folder; `vigil apply --yes` in one folder stays as it is. On a terminal, `--yes` skips the one question. A folder that refuses (a conflict, a held job, a job file that is gone or does not load, new code off a terminal) is named and skipped; the others apply, and the exit code is 1. |
@@ -499,6 +555,7 @@ it is never loaded on its own: a new folder is the person's word.
 | `vigil python [install \| remove]` | vigil's own two interpreters, the programs macOS sees running the jobs (see "macOS privacy grants") |
 | `vigil sync [on [--every 5m] \| off \| run]` | the tick that applies committed job files in `trusted_roots` by itself (see above); exit 1 from `run` when a folder has a conflict or does not load |
 | `vigil cost [--days N \| --week \| --since DATE] [--project P] [--runs] [--json]` | what the runs cost over the last 7 days (default): runs, skipped and failed runs, time and tokens, of the jobs installed now; `--runs` adds each run with its work, its whole time and its cost. A token figure with `?` is a floor: some agent run gave no count (its transcript was missing or unreadable), and the run is recorded as unknown, never as free. |
+| `vigil undo <job>` | on a terminal only: takes the job out of launchd, stops its run and holds it "undone by the person: <change>", so neither the tick nor a fire runs it; the repository is not touched and no older version runs; a terminal `vigil apply` in its folder lifts it (see Three kinds of consent) |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session. It signals the heartbeat's pid only while that process started at the recorded time and its command line is an interpreter whose first script argument is exactly this job's launcher (or the `vigil` command given `run` and the job), and passes `claude stop` only a plain session id. A keepalive job is taken out of launchd as well, which would otherwise start it again within its restart delay; `vigil apply` loads it again. A stopped run counts as neither ok nor failed. |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
@@ -545,14 +602,17 @@ stops an agent that goes through vigil's commands, not one that edits the file. 
 usage_command       = ["<your usage reader>", "--json"]                   # refreshes <profile dir>/usage/last-usage.json
 trusted_roots       = ["<folder of repos you trust>"]                     # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk),
                                                                               # and whose committed job files the tick applies by itself (vigil sync on)
+follow_scripts      = ["<folder>"]                                    # `vigil trust --scripts`: the tick follows its commits for script jobs only
+follow_pulls        = ["<folder>"]                                    # `--follow-pulls`: a change that arrived by pull, merge or rebase is followed too
 code_root           = "<folder that holds your repos>"                    # the person's code folder: the tick reports a new repository with a job
                                                                               # file there (never loads it; `vigil trust` does)
 board_ask_to        = "role:ann/shop/lead"                                # who answers questions typed on vigil's board and fleet board (`connect` without --ask-to)
 tell_owner_on_failure = true                                              # vigil tells a failing job's AXOS owner on its own (default true; false: never)
 ```
 
-`vigil setup` and `vigil trust` write `trusted_roots` and `code_root`, one line each, and leave every other line as it
-is; a `trusted_roots` list that spans lines is left to your editor.
+`vigil setup` and `vigil trust` write `trusted_roots`, `follow_scripts`, `follow_pulls` and `code_root`, one line each
+(the three consent lists are read from the account's home like `trusted_roots`), and leave every other line as it
+is; a consent list that spans lines is left to your editor.
 
 ## Where things live
 
@@ -565,6 +625,7 @@ is; a `trusted_roots` list that spans lines is left to your editor.
   - `runs.jsonl`: one record per run (see Cost); the two feed jobs record only the runs that did not end ok;
   - `holds.jsonl`: the history of holds, see below;
   - `launchd.log`: the wrapper's own output.
+- `~/.local/state/vigil/this-mac/sync/applied.jsonl`: one line per change the tick applied in a consented folder (see Three kinds of consent); `heads.json` beside it: the commit vigil last recorded per folder, where the reflog reading starts.
 - `~/.local/state/vigil/this-mac/board-feed/board.json`: the board definition as applied to vinea.
 - `~/.local/state/vigil/this-mac/<board-feed|fleet-feed>/presses.json`: the last press event read, the revision and item keys of the feed's last "Needs a look" list, and what each item's last press did (an hour).
 

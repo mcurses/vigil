@@ -2,11 +2,14 @@
 
     usage_command       = ["<your usage reader>", "--json"]                   # refreshes <profile>/usage/last-usage.json
     trusted_roots       = ["<folder of repos you trust>"]                     # folders whose agent jobs may run unattended (auto, bypassPermissions, dontAsk)
+    follow_scripts      = ["<folder>"]                                        # folders whose commits the tick follows for script jobs only (`vigil trust --scripts`)
+    follow_pulls        = ["<folder>"]                                        # of those, the folders where a change that arrived by pull, merge or rebase is followed too
     code_root           = "<folder that holds your repos>"                    # the person's code folder: the tick reports a new repository with a job file there
     board_ask_to        = "role:ann/shop/lead"                                # who answers questions typed on vigil's boards (connect's default)
     tell_owner_on_failure = true                                              # vigil tells a failing job's AXOS owner on its own (default true; false: never)
 
-`vigil setup` and `vigil trust` write trusted_roots and code_root, one line each, and leave every other line as it is.
+`vigil setup` and `vigil trust` write trusted_roots, follow_scripts, follow_pulls and code_root, one line each, and leave
+every other line as it is.
 
 Everything here is optional; without the file vigil reads no usage and refuses auto, bypassPermissions and dontAsk
 everywhere.
@@ -24,7 +27,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-_KNOWN = {"usage_command", "trusted_roots", "bypass_roots", "code_root", "board_ask_to", "tell_owner_on_failure"}
+_KNOWN = {"usage_command", "trusted_roots", "follow_scripts", "follow_pulls", "bypass_roots", "code_root", "board_ask_to",
+          "tell_owner_on_failure"}
 _RETIRED = {"bypass_roots": "renamed in 0.6.0: consent for auto and bypassPermissions goes by folder, list it in trusted_roots"}
 UNATTENDED_MODES = ("auto", "bypassPermissions", "dontAsk")  # the modes that act as the user without a person
 
@@ -148,7 +152,32 @@ def consent_path() -> Path:
 
 
 def _trusted_roots() -> list:
-    return _load_file(consent_path()).get("trusted_roots") or []
+    return _consent_list("trusted_roots")
+
+
+def _consent_list(key: str) -> list:
+    """One of the consent lists (trusted_roots, follow_scripts, follow_pulls), from the one file consent is read from."""
+    v = _load_file(consent_path()).get(key) or []
+    if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+        raise ConfigError(f"{consent_path()}: {key} must be a list of folders")
+    return v
+
+
+def follows_scripts(folder) -> bool:
+    """Whether the folder has the narrower consent of `vigil trust --scripts`: the tick follows its commits for script
+    jobs, and nothing in it acts as you without a prompt. A folder in trusted_roots needs no entry, and is not one."""
+    want = _real(folder)
+    return not consented(folder) and any(_real(p) == want for p in _consent_list("follow_scripts"))
+
+
+def follows_pulls(folder) -> bool:
+    """Whether the tick follows a change that reached the folder by pull, merge or rebase (`--follow-pulls`)."""
+    want = _real(folder)
+    return any(_real(p) == want for p in _consent_list("follow_pulls"))
+
+
+def follow_scripts() -> list[str]:
+    return [str(p) for p in _consent_list("follow_scripts")]
 
 
 def consented(folder) -> bool:
@@ -227,29 +256,51 @@ def short_paths(text: str) -> str:
     return text.replace(home + "/", "~/") if home not in ("", "/") else text
 
 
-_TRUSTED_LINE = re.compile(r"^(trusted_roots\s*=\s*)\[[^\]\n]*\](\s*#.*)?$", re.M)
 _CODE_ROOT_LINE = re.compile(r"^(code_root\s*=\s*).*$", re.M)
 
 
-def add_trusted(folder) -> str:
-    """Put a folder into trusted_roots, editing that one line of the config (the person's other lines and comments
+def _list_line(key: str) -> re.Pattern:
+    return re.compile(r"^(" + key + r"\s*=\s*)\[[^\]\n]*\](\s*#.*)?$", re.M)
+
+
+def _add_to_list(key: str, folder) -> str:
+    """Put a folder into one consent list, editing that one line of the config (the person's other lines and comments
     stay). The list must be on one line; one that is not is left for the person's editor."""
     p = consent_path()
     _load_file(p)  # a config that does not parse is not edited blind
-    if consented(folder):
-        return f"{short(folder)} is already in trusted_roots"
-    text = p.read_text() if p.exists() else ""
     entry = short(folder)
-    roots = trusted() + [entry]
-    line = "trusted_roots = [" + ", ".join(_toml_str(r) for r in roots) + "]"
-    if re.search(r"^trusted_roots\s*=", text, re.M):
-        if not _TRUSTED_LINE.search(text):
-            raise ConfigError(f"{p}: trusted_roots spans more than one line; add {entry!r} to it by hand")
-        text = _TRUSTED_LINE.sub(lambda m: line + (m.group(2) or ""), text, count=1)
+    want = _real(folder)
+    have = _consent_list(key)
+    if any(_real(r) == want for r in have):
+        return f"{entry} is already in {key}"
+    text = p.read_text() if p.exists() else ""
+    line = f"{key} = [" + ", ".join(_toml_str(r) for r in [*have, entry]) + "]"
+    if re.search(r"^" + key + r"\s*=", text, re.M):
+        pattern = _list_line(key)
+        if not pattern.search(text):
+            raise ConfigError(f"{p}: {key} spans more than one line; add {entry!r} to it by hand")
+        text = pattern.sub(lambda m: line + (m.group(2) or ""), text, count=1)
     else:
         text = text.rstrip("\n") + ("\n" if text.strip() else "") + line + "\n"
     _write(p, text)
-    return f"{entry} added to trusted_roots in {p}"
+    return f"{entry} added to {key} in {p}"
+
+
+def add_trusted(folder) -> str:
+    """Put a folder into trusted_roots (see `_add_to_list`)."""
+    if consented(folder):
+        return f"{short(folder)} is already in trusted_roots"
+    return _add_to_list("trusted_roots", folder)
+
+
+def add_follow_scripts(folder) -> str:
+    """Put a folder into follow_scripts, the consent of `vigil trust --scripts`."""
+    return _add_to_list("follow_scripts", folder)
+
+
+def add_follow_pulls(folder) -> str:
+    """Put a folder into follow_pulls, the `--follow-pulls` part of a folder's consent."""
+    return _add_to_list("follow_pulls", folder)
 
 
 def set_code_root(folder) -> str:

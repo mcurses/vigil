@@ -11,7 +11,7 @@ A folder hold of the sync tick (conflict or held state in sync.json) is the same
 Where an episode opens and closes:
 - It opens, or counts one more refused run, wherever a run is refused for a hold: `runner._refuse` (also for the
   deduplicated repeats), `runner._finish` for a run that failed on a hold (drift, consent withdrawn at the start), and
-  the sync tick's pass for each folder that is held or in conflict.
+  the sync tick's pass for each folder that is held or in conflict. `vigil undo` opens one (held_change) without a run.
 - It closes at `runner._finish` for the first run that is not refused for a hold (ended_by "trust" when its cause was
   consent, "cleared" otherwise), and at `apply.execute` for a job it records (ended_by "apply" at a terminal, "tick"
   by the tick, "trust" by `vigil trust`), so a daily job's wait ends when the person applies, not a day later.
@@ -117,9 +117,11 @@ def _forget(project: str, job: str, key: str) -> None:
         state.update_heartbeat(project, job, hold_runs={k: v for k, v in runs.items() if k != key})
 
 
-def refused(project: str, job: str, cause: str, detail: str | None = None, folder: str | None = None) -> None:
+def refused(project: str, job: str, cause: str, detail: str | None = None, folder: str | None = None,
+            run: bool = True) -> None:
     """A run (or a tick pass over `folder`) that waits for a person: opens the episode if none is open, and counts
-    this refused run; a tick pass is no run, so a folder's hold counts none. Another cause than the open episode's closes it as cleared and opens a new one."""
+    this refused run; a tick pass is no run, so a folder's hold counts none, and neither does `vigil undo` (`run`
+    False), which opens the episode itself. Another cause than the open episode's closes it as cleared and opens a new one."""
     cause = cause if cause in CAUSES else "held_change"
     key = folder or ""
     open_ = _open(project, job, key)
@@ -130,7 +132,7 @@ def refused(project: str, job: str, cause: str, detail: str | None = None, folde
         _forget(project, job, key)
         _append(project, job, {"start": state.iso(state.now()), "cause": cause,
                                "detail": " ".join((detail or "").split())[:DETAIL_MAX]}, key)
-    if folder is None:
+    if folder is None and run:
         _count(project, job, key, bump=True)
 
 

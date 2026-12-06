@@ -628,7 +628,8 @@ def cmd_trust(args) -> int:
     from vigil import setup as setupmod
 
     try:
-        for line in setupmod.trust(Path(args.folder), yes=args.yes, print_only=args.print):
+        for line in setupmod.trust(Path(args.folder), yes=args.yes, print_only=args.print, scripts=args.scripts,
+                                   follow_pulls=args.follow_pulls):
             print(line)
     except (setupmod.SetupError, config.ConfigError) as e:
         print(f"vigil: {e}", file=sys.stderr)
@@ -749,6 +750,22 @@ def cmd_logs(args) -> int:
         if args.n > 1:
             print(f"==> {p} <==")
         sys.stdout.write(p.read_text(errors="replace"))
+    return 0
+
+
+def cmd_undo(args) -> int:
+    """`vigil undo <job>`: the person stops and holds a job; a terminal `vigil apply` in its folder lifts it."""
+    if not config.person_at_terminal():
+        print("vigil: vigil undo is the person's command: run it on a terminal "
+              f"({config.NOT_A_TERMINAL})", file=sys.stderr)
+        return 1
+    spec = _resolve_spec(args.job, args.file)
+    try:
+        for line in applymod.undo(spec):
+            print(line)
+    except RuntimeError as e:
+        print(f"vigil: {e}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -917,6 +934,11 @@ def main(argv: list[str] | None = None) -> int:
                                               "or launchd would restart it; vigil apply brings it back)"))
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_stop)
+    p = with_file(sub.add_parser("undo", help="by the person, on a terminal: stop a job and hold it (\"undone by the "
+                                              "person\"), so the tick does not load it again; the repository is not "
+                                              "touched; a terminal `vigil apply` in its folder lifts it"))
+    p.add_argument("job", help="job name, or project/job")
+    p.set_defaults(fn=cmd_undo)
     p = with_file(sub.add_parser("once", help="add a one-off job to the job file and apply it",
                                  description="Adds a [job.<name>] entry to the project's job file, a tracked file: "
                                              "the brief, role and why you give land in the repository."))
@@ -985,6 +1007,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: script jobs and attended modes only; "
                                                       "an unattended agent mode needs the question on a terminal")
     p.add_argument("--print", action="store_true", help="print the question's words (for a tool that asks in its own window)")
+    p.add_argument("--scripts", action="store_true", help="the narrower consent: the tick follows the folder's commits for "
+                                                          "script jobs only; agent jobs wait for a terminal apply, and none "
+                                                          "may act without a prompt (written to follow_scripts)")
+    p.add_argument("--follow-pulls", action="store_true", help="also follow a change that arrived by pull, merge or rebase "
+                                                               "(written to follow_pulls); the person's yes on a terminal, "
+                                                               "never --yes")
     p.set_defaults(fn=cmd_trust)
     p = sub.add_parser("protect", help="by the person, with sudo: a managed-settings drop-in that denies sessions' edits to "
                                        "vigil's config, and with --claude-settings Claude's settings too; `off` removes it, --print shows both")

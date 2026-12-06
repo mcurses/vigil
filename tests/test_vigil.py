@@ -4629,6 +4629,264 @@ class SyncTests(unittest.TestCase):
         self.assertIsNotNone(state.read_spec("demo", "tick"))  # what it applied stays
 
 
+class ScriptsConsentTests(unittest.TestCase):
+    """`vigil trust <folder> --scripts` (follow_scripts): the tick follows a folder's commits for script jobs only;
+    agent jobs are not loosened; a change that arrived by pull waits unless follow_pulls; the applied record; undo."""
+
+    JOB = SyncTests.JOB.replace('["/bin/sh", "tick.sh"]', '["/bin/sh", "feed.sh"]')
+    AGENT = textwrap.dedent("""\
+        [job.bot]
+        kind = "agent"
+        brief = "brief.md"
+        permission = "{mode}"
+        at = "02:00"
+        host = "any"
+        owner = "role:dev"
+        why = "w"
+    """)
+
+    setUp = SyncTests.setUp
+    tearDown = SyncTests.tearDown
+    git = SyncTests.git
+    commit = SyncTests.commit
+
+    def scripts_trust(self, **kw):
+        from vigil import setup as setupmod
+
+        self.cfg.write_text("")
+        (self.proj / "feed.sh").write_text("echo one\n")
+        (self.proj / "brief.md").write_text("go")
+        self.commit(self.JOB)
+        return setupmod.trust(self.proj, **({"yes": True, "tty": False, "scripts": True} | kw))
+
+    def feed(self, text: str, where: Path | None = None):
+        where = where or self.proj
+        (where / "feed.sh").write_text(text)
+        subprocess.run(["git", "-C", str(where), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(where), "commit", "-q", "-m", "feed"], check=True, capture_output=True)
+
+    def pulled_change(self):
+        """A commit made in another clone (bob's) that reaches this folder by `git pull`."""
+        other = self.tmp / "bob"
+        subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
+        for args in (["config", "user.email", "b@example.invalid"], ["config", "user.name", "bob"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+        self.feed("echo from bob\n", other)
+        self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+
+    def test_the_consent_is_written_to_follow_scripts_and_follows_a_committed_script_change(self):
+        from vigil import config, sync
+
+        lines = self.scripts_trust()
+        self.assertIn("follow_scripts", lines[0])
+        self.assertIn(f'follow_scripts = ["{self.proj}"]', self.cfg.read_text())
+        self.assertNotIn("trusted_roots", self.cfg.read_text())
+        self.assertEqual(oct(self.cfg.stat().st_mode & 0o777), "0o600")
+        self.assertFalse(config.consented(self.proj))  # it never stands in for trusted_roots
+        self.assertTrue(config.follows_scripts(self.proj))
+        before = state.read_spec("demo", "tick")["programs"]
+        self.feed("echo two\n")
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "applied", entry)
+        self.assertNotEqual(state.read_spec("demo", "tick")["programs"], before)
+        # a schedule change and a new script job are followed alike
+        self.commit(self.JOB.replace('"1m"', '"5m"') + self.JOB.split("\n", 1)[1].replace("[job.tick]", "[job.feed]"))
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "applied", entry)
+        self.assertEqual(state.read_spec("demo", "tick")["schedule"], {"every_s": 300})
+        self.assertIsNotNone(state.read_spec("demo", "feed"))
+
+    def test_an_agent_job_is_not_loosened(self):
+        from vigil import setup as setupmod, sync
+        from vigil.jobfile import load
+
+        self.scripts_trust()
+        self.commit(self.JOB + self.AGENT.format(mode="acceptEdits"))  # attended: waits for a terminal apply
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertIn("demo/bot: an agent job", entry["detail"])
+        self.assertIsNone(state.read_spec("demo", "bot"))
+        self.commit(self.JOB + self.AGENT.format(mode="bypassPermissions"))  # unattended: refused outright
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "unloadable", entry)
+        self.assertIn("needs the full `vigil trust`", entry["detail"])
+        with self.assertRaises(Exception) as e:
+            load(self.proj / "vigil" / "jobs.toml")
+        self.assertIn("needs the full `vigil trust`", str(e.exception))
+        # and `trust --scripts` refuses such a file up front, on a terminal too
+        self.cfg.write_text("")
+        with self.assertRaises(setupmod.SetupError) as e:
+            setupmod.trust(self.proj, tty=True, scripts=True, ask=lambda q: "y")
+        self.assertIn("needs the full `vigil trust", str(e.exception))
+        self.assertEqual(self.cfg.read_text(), "")
+
+    def test_the_always_waits_rule_still_holds_in_a_scripts_folder(self):
+        from vigil import sync
+
+        self.scripts_trust()
+        self.commit(self.JOB.replace('owner = "role:dev"', 'owner = "role:dev"\nprotected = true'))
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertFalse(state.read_spec("demo", "tick").get("protected"))
+
+    def test_a_change_that_arrived_by_pull_waits_and_follow_pulls_follows_it(self):
+        from vigil import config, sync
+
+        self.scripts_trust()
+        before = state.read_spec("demo", "tick")["programs"]
+        self.pulled_change()
+        self.assertEqual(sync.arrival(self.proj)[0], "pull")
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertIn("by pull", entry["detail"])
+        self.assertIn("--follow-pulls", entry["detail"])
+        self.assertEqual(state.read_spec("demo", "tick")["programs"], before)
+        config.add_follow_pulls(self.proj)
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "applied", entry)
+        self.assertNotEqual(state.read_spec("demo", "tick")["programs"], before)
+        last = json.loads(sync.applied_path().read_text().splitlines()[-1])
+        self.assertEqual((last["arrived"], last["reflog"], last["consent"]), ("pull", ["pull"], "scripts"))
+        # a commit made here afterwards reads as a commit again
+        self.feed("echo three\n")
+        self.assertEqual(sync.arrival(self.proj), ("commit", ["commit"]))
+
+    def test_a_terminal_apply_takes_a_pulled_change_and_records_the_head(self):
+        from vigil import apply as applymod, sync
+        from vigil.jobfile import load
+
+        self.scripts_trust()
+        self.pulled_change()
+        applymod.execute(applymod.plan(load(self.proj / "vigil" / "jobs.toml"), by_hand=True))
+        self.assertEqual(sync.arrival(self.proj), ("commit", []))
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
+
+    def test_the_trusted_folder_default_is_unchanged_on_a_pull(self):
+        from vigil import sync
+
+        (self.proj / "feed.sh").write_text("echo one\n")
+        self.commit(self.JOB)
+        sync.run_once()
+        before = state.read_spec("demo", "tick")["programs"]
+        self.pulled_change()
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "applied", entry)
+        self.assertNotEqual(state.read_spec("demo", "tick")["programs"], before)
+        last = json.loads(sync.applied_path().read_text().splitlines()[-1])
+        self.assertEqual((last["arrived"], last["consent"]), ("pull", "trusted"))
+
+    def test_the_reflog_kinds(self):
+        from vigil import sync
+
+        for subject in ("commit: x", "commit (amend): x", "commit (initial): x", "cherry-pick: x"):
+            self.assertEqual(sync.reflog_kind(subject), "commit", subject)
+        for subject in ("pull: Fast-forward", "merge bob: Merge made", "rebase (finish): x", "reset: moving to x",
+                        "checkout: moving from a to b", "commit (merge): x", "am: x", "revert: x", ""):
+            self.assertEqual(sync.reflog_kind(subject), "pull", subject)
+
+    def test_yes_grants_scripts_but_never_follow_pulls(self):
+        from vigil import setup as setupmod
+
+        with self.assertRaises(setupmod.SetupError) as e:
+            self.scripts_trust(follow_pulls=True)
+        self.assertIn("--follow-pulls is the person's yes on a terminal", str(e.exception))
+        self.assertEqual(self.cfg.read_text(), "")
+        with self.assertRaises(setupmod.SetupError) as e:  # nor an agent job, attended or not
+            self.commit(self.JOB + self.AGENT.format(mode="acceptEdits"))
+            setupmod.trust(self.proj, yes=True, tty=False, scripts=True)
+        self.assertIn("bot: an agent job", str(e.exception))
+        self.commit(self.JOB)
+        self.assertIn("follow_scripts", setupmod.trust(self.proj, yes=True, tty=False, scripts=True)[0])
+        self.assertNotIn("follow_pulls", self.cfg.read_text())
+        # on a terminal, the person's yes takes --follow-pulls, also for a fully trusted folder
+        lines = setupmod.trust(self.proj, tty=True, scripts=True, follow_pulls=True, ask=lambda q: "y")
+        self.assertIn("follow_pulls", "\n".join(lines))
+        self.assertIn(f'follow_pulls = ["{self.proj}"]', self.cfg.read_text())
+
+    def test_the_consent_question_says_what_it_allows(self):
+        from vigil import setup as setupmod
+
+        self.scripts_trust()
+        text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True))
+        self.assertIn("a commit here, by you or by a session, runs as you outside any session's sandbox, within five "
+                      "minutes", text)
+        self.assertIn("It cannot start an agent that acts without asking", text)
+        self.assertIn("by pull, merge or rebase waits", text)
+        self.assertNotIn("someone else's commits runs too", text)
+        text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True, follow_pulls=True))
+        self.assertIn("code that arrives here from someone else's commits runs too", text)
+
+    def test_the_applied_record_and_its_summary(self):
+        from vigil import sync
+
+        self.scripts_trust()
+        self.feed("echo two\n")
+        sync.run_once()
+        self.commit(self.JOB + self.JOB.split("\n", 1)[1].replace("[job.tick]", "[job.feed]"))
+        sync.run_once()
+        path = sync.applied_path()
+        self.assertEqual(path.parent, state.job_dir("this-mac", "sync"))
+        self.assertEqual(oct(path.stat().st_mode & 0o777), "0o600")
+        recs = [json.loads(line) for line in path.read_text().splitlines()]
+        self.assertEqual([(r["job"], r["action"], r["arrived"]) for r in recs],
+                         [("demo/tick", "settings", "commit"), ("demo/feed", "add", "commit")])
+        self.assertEqual(set(recs[0]), {"at", "folder", "job", "action", "changed", "commit", "arrived", "reflog",
+                                        "consent"})
+        self.assertIn("programs", recs[0]["changed"])
+        self.assertTrue(recs[1]["changed"]["new"])
+        self.assertEqual(len(recs[0]["commit"]), 40)
+        s = sync.applied_summary(days=1)
+        self.assertEqual((s["count"], s["by_arrival"], s["by_action"]),
+                         (2, {"commit": 2}, {"settings": 1, "add": 1}))
+        self.assertEqual([u["job"] for u in s["unusual"]], ["demo/feed"])  # a new job is the unusual one
+        self.assertEqual(sync.applied_summary(days=1, now=state.now() + dt.timedelta(days=3))["count"], 0)
+
+    def test_undo_holds_the_job_until_a_terminal_apply(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import apply as applymod, config, holds, runner, sync
+        from vigil.cli import main
+        from vigil.jobfile import load
+
+        self.scripts_trust()
+        self.feed("echo two\n")
+        sync.run_once()
+        programs = state.read_spec("demo", "tick")["programs"]
+        err = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=False), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["undo", "demo/tick"]), 1)  # a session cannot undo for the person
+        self.assertIn("the person's command", err.getvalue())
+        self.assertNotIn("held", state.read_spec("demo", "tick"))
+        out = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out):
+            self.assertEqual(main(["undo", "demo/tick", "-f", str(self.proj / "vigil" / "jobs.toml")]), 0)
+        spec = state.read_spec("demo", "tick")
+        self.assertTrue(spec["held"]["reason"].startswith("undone by the person: the tick's change of "), spec["held"])
+        self.assertEqual(spec["programs"], programs)  # the repository and its record are not rolled back
+        self.assertNotIn(spec["label"], launchd.loaded_labels())
+        (ep,) = holds._episodes(holds._lines("demo", "tick"))
+        self.assertEqual((ep["cause"], ep["end"]), ("held_change", None))
+        # the tick does not load it again, not even with a new commit; a run is refused
+        self.feed("echo three\n")
+        (entry,) = sync.run_once()["folders"]
+        self.assertEqual(entry["state"], "held", entry)
+        self.assertIn("undone by the person", entry["detail"])
+        self.assertEqual(state.read_spec("demo", "tick")["programs"], programs)
+        with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            self.assertNotEqual(runner.run_job(state.read_spec("demo", "tick"), "test"), 0)
+        # a terminal apply lifts it
+        plan = applymod.plan(load(self.proj / "vigil" / "jobs.toml"), by_hand=True)
+        self.assertEqual([c.action for c in plan.changes if c.job == "tick"], ["update"])
+        applymod.execute(plan, ended_by="apply")
+        spec = state.read_spec("demo", "tick")
+        self.assertNotIn("held", spec)
+        self.assertIn(spec["label"], launchd.loaded_labels())
+        (ep,) = holds._episodes(holds._lines("demo", "tick"))
+        self.assertEqual((ep["cause"], ep["ended_by"]), ("held_change", "apply"))
+
+
 class AddDirTests(unittest.TestCase):
     """An agent session that works outside its job's root gets the root as an additional working directory."""
 

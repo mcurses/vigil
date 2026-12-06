@@ -8,6 +8,12 @@ is reported (vigil sync, vigil status, the board's "Needs a look"), and a person
 Two things a commit alone does not load, because consent by folder never named them: a job turning `protected = true`
 (the Full Disk Access interpreter) and a folder's Claude files that run commands (a hook, an `also` key, an MCP
 server) when they are new or changed; the tick reports them as conflicts and a terminal `vigil apply` loads them.
+
+A folder of `follow_scripts` (`vigil trust --scripts`) has the narrower consent: the tick follows its commits for script
+jobs as in a trusted folder; a change of an agent job (or of a script job that wakes a session) waits for a terminal
+`vigil apply`, and a change that reached the folder by pull, merge or rebase (git's reflog since the commit vigil last
+recorded for the folder) waits as well unless the folder is in `follow_pulls`. Every change the tick applies is one
+line in `applied.jsonl` in the tick's state folder.
 """
 
 from __future__ import annotations
@@ -83,7 +89,125 @@ def last_report() -> dict | None:
 
 
 def _roots() -> list[Path]:
-    return [Path(os.path.expanduser(r)).resolve() for r in (config.trusted())]
+    """Every folder whose committed job file the tick applies: trusted_roots, then follow_scripts (`vigil trust
+    --scripts`)."""
+    return list(dict.fromkeys(Path(os.path.expanduser(r)).resolve() for r in (config.trusted() + config.follow_scripts())))
+
+
+def consent_of(root) -> str:
+    """"trusted" for a folder of trusted_roots, "scripts" for one of follow_scripts only."""
+    return "scripts" if config.follows_scripts(root) else "trusted"
+
+
+def _wakes_or_acts(spec: dict | None) -> str | None:
+    """What makes a job more than a script for the `--scripts` consent, in words; None for a plain script job."""
+    spec = spec or {}
+    if spec.get("kind") == "agent":
+        return "an agent job"
+    if spec.get("wakes"):
+        return "a script job that wakes a session"
+    return None
+
+
+def scoped(plan, root):
+    """The plan as a folder's consent lets the tick (or an apply without a terminal that relies on it) take it: in a
+    `--scripts` folder, an add or change of an agent job, or of a script job that wakes a session, is held for a
+    terminal `vigil apply`, as it would be in a folder without consent. A trusted folder's plan is returned as is."""
+    import dataclasses
+
+    from vigil import apply as applymod
+
+    if not config.follows_scripts(root):
+        return plan
+    out = []
+    for c in plan.changes:
+        what = _wakes_or_acts(c.spec) if c.action in ("add", "update", "settings") else None
+        if what:
+            why = f"{what} in a folder whose consent covers script jobs only (`vigil trust --scripts`)"
+            c = dataclasses.replace(c, action="conflict", held=why,
+                                    detail=f"{why}: `vigil apply` in {root} on a terminal loads it, as in a folder without consent")
+        out.append(c)
+    return applymod.Plan(out)
+
+
+def pulls_wait(root) -> bool:
+    """Whether a change that reached the folder by pull, merge or rebase waits for a terminal `vigil apply`: in a
+    `--scripts` folder without `--follow-pulls`. A trusted folder follows pulls as it always did (see the README)."""
+    return config.follows_scripts(root) and not config.follows_pulls(root)
+
+
+# git's reflog subjects (`%gs`, up to the colon) that mean the commit was made in this checkout; every other subject
+# (pull, merge, rebase, reset, checkout, am, a merge commit's "commit (merge)", one this list does not know) counts as
+# arrived from elsewhere: unknown waits
+COMMIT_SUBJECTS = ("commit", "commit (amend)", "commit (initial)", "cherry-pick")
+
+
+def reflog_kind(subject: str) -> str:
+    """"commit" for a reflog subject this checkout made by committing, "pull" for every other."""
+    return "commit" if subject.split(":", 1)[0].strip() in COMMIT_SUBJECTS else "pull"
+
+
+def _heads_path() -> Path:
+    return state.job_dir(PROJECT, JOB) / "heads.json"
+
+
+def _head(root: Path) -> str | None:
+    if _git_marker(root) is None:
+        return None
+    try:
+        res = _git(root, "rev-parse", "--verify", "-q", "HEAD")
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    sha = res.stdout.strip()
+    return sha if res.returncode == 0 and sha else None
+
+
+def remember_heads(roots) -> None:
+    """The commit each folder was at when vigil last recorded it (an apply, `vigil trust`, the tick's pass): the reflog
+    is read from there on."""
+    data = state.read_json(_heads_path()) or {}
+    changed = False
+    for root in dict.fromkeys(str(Path(r).resolve()) for r in roots if r):
+        sha = _head(Path(root))
+        if sha and data.get(root) != sha:
+            data[root] = sha
+            changed = True
+    if changed:
+        state.write_json(_heads_path(), data)
+
+
+def arrival(root: Path) -> tuple[str, list[str]]:
+    """How what the folder's HEAD holds now got there since the commit vigil last recorded for it: ("commit", subjects)
+    when every reflog entry since is a commit made here (or there is none), ("pull", subjects) when any is not, when no
+    commit is recorded, or when the recorded one is not in the reflog; ("no repository", []) outside git. The
+    subjects are each entry's kind, newest first (`reflog_kind`'s first word: commit, pull, merge, rebase...). Never
+    the author field: who wrote a commit says nothing about how it reached this checkout."""
+    if _git_marker(root) is None:
+        return "no repository", []
+    since = (state.read_json(_heads_path()) or {}).get(str(root))
+    if not since:
+        return "pull", ["no commit recorded for the folder"]
+    try:
+        res = _git(root, "reflog", "show", "--format=%H %gs", "HEAD")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "pull", [f"git failed: {_short_error(str(e))}"]
+    if res.returncode != 0:
+        return "pull", [f"git failed: {_short_error(res.stderr) or f'exit {res.returncode}'}"]
+    kinds, pulled, found = [], False, False
+    for line in res.stdout.splitlines():
+        sha, _, subject = line.partition(" ")
+        if sha == since:
+            found = True
+            break
+        word = subject.split(":", 1)[0].strip()
+        if reflog_kind(subject) == "commit":
+            kinds.append(word)
+        else:
+            pulled = True
+            kinds.append(word if word.startswith("commit") else (word.split() or ["?"])[0])  # "commit (merge)" whole
+    if not found:
+        return "pull", kinds[:20] + ["the commit vigil recorded is not in the reflog"]
+    return ("pull" if pulled else "commit"), kinds[:20]
 
 
 def picks(root) -> bool:
@@ -126,8 +250,21 @@ def tick_would_apply(project, plan, forced: bool = False) -> bool:
     """Whether the next tick applies this project's plan without anyone: the tick is installed (`connected`), the folder
     is trusted (`picks`), what is on disk is committed (`_gate`), and the plan holds no conflict, held or not (the
     tick's own test in `_one_folder`). A plan made with --force says nothing about the tick, which plans without it."""
-    return (not forced and connected() is not None and picks(project.root)
-            and _gate(project.root.resolve(), project) is None and not plan.conflicts)
+    if forced or connected() is None or not picks(project.root):
+        return False
+    root = project.root.resolve()
+    if _gate(root, project) is not None or scoped(plan, root).conflicts:
+        return False
+    return not (pulls_wait(root) and _folder_changes(plan) and arrival(root)[0] == "pull")
+
+
+def _folder_changes(plan, skip=()) -> list:
+    """The changes of a plan that come from the folder's job file: vigil's own jobs, which come with every plan, and
+    the re-records an upgrade explains (`skip`) are not."""
+    from vigil.board import OLD_PROJECT
+
+    return [c for c in plan.changes if c.action in ("add", "update", "settings", "remove")
+            and c.project not in (RESERVED_PROJECT, OLD_PROJECT) and (c.project, c.job) not in skip]
 
 
 def tick_every() -> str:
@@ -154,6 +291,7 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
         entry.update(state=gate[0], detail=gate[1])
         return
     plan = applymod.plan(project, by_hand=False)  # a job turning protected, or Claude files that run commands, wait for a terminal apply
+    plan = scoped(plan, root)  # a `--scripts` folder: agent jobs wait for a terminal apply
     conflicts = [c for c in plan.changes if c.action == "conflict"]
     if conflicts:
         # the folder's untracked CLAUDE.local.md or local settings changed: the folder waits for the person's
@@ -165,7 +303,20 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
                       detail="; ".join(f"{c.project}/{c.job}: {c.detail}" for c in conflicts)[:600])
         return
     plan, upgraded = _upgrades(plan, entry)
+    changes = _folder_changes(plan, upgraded)
+    how, kinds = arrival(root) if changes else ("commit", [])
+    if changes and how == "pull" and pulls_wait(root):
+        entry.pop("_upgraded", None)
+        n = len(changes)
+        entry.update(state="held", detail=(
+            f"{n} change{'s' if n != 1 else ''} reached the folder by {', '.join(dict.fromkeys(kinds)) or 'pull'} (git's "
+            "reflog since the commit vigil last recorded), not by a commit made here; this folder's consent follows "
+            f"commits made here only: `vigil apply` in {root} on a terminal loads "
+            f"{'them' if n != 1 else 'it'}, or `vigil trust {_short(str(root))} --scripts --follow-pulls` follows pulls too")[:600])
+        return
+    records = [_applied_record(root, c, how, kinds) for c in changes]
     done = applymod.execute(plan, ended_by="tick")
+    _append_applied([r for r in records if r["action"] != "remove" or not state.read_spec(*r["job"].split("/", 1))])
     for c in plan.changes:
         if (c.project, c.job) in upgraded:
             continue  # re-recorded after an upgrade: who applied it stays (execute keeps applied_by)
@@ -177,6 +328,106 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     entry["state"] = "applied" if entry["done"] else "unchanged"
     done = entry["done"]
     entry["detail"] = f"{project.name}: {len(done)} change{'s' if len(done) != 1 else ''}" if done else project.name
+
+
+def applied_path() -> Path:
+    return state.job_dir(PROJECT, JOB) / "applied.jsonl"
+
+
+def _what_changed(old: dict | None, new: dict | None) -> dict:
+    """What a change did to a job's record, as data: {"new": true} for an added job, {"removed": true} for one taken
+    out; each program as [old sha, new sha]; the brief by its sha; any other changed key as [old, new]."""
+    from vigil import apply as applymod
+
+    if new is None:
+        return {"removed": True}
+    old = old or {}
+    out: dict = {"new": True} if not old else {}
+    po, pn = old.get("programs") or {}, new.get("programs") or {}
+    progs = {f: [po.get(f), pn.get(f)] for f in sorted(set(po) | set(pn)) if po.get(f) != pn.get(f)}
+    if progs:
+        out["programs"] = progs
+    if not old:
+        for k in ("run", "precheck", "schedule", "cwd", "wakes"):
+            if new.get(k):
+                out[k] = new[k]
+        if new.get("kind") == "agent":
+            a = new.get("agent") or {}
+            out["agent"] = {k: a.get(k) for k in ("account", "permission", "brief", "brief_sha", "model") if a.get(k)}
+        return out
+    for k in applymod.changed_keys(old, new):
+        if k == "programs":
+            continue
+        if k == "agent":
+            oa, na = old.get("agent") or {}, new.get("agent") or {}
+            for sub in sorted(set(oa) | set(na)):
+                if oa.get(sub) == na.get(sub):
+                    continue
+                if sub in ("folder_settings", "dir_settings"):
+                    out[f"agent.{sub}"] = "changed"  # the Claude files: their shas are in the job's spec
+                elif sub not in ("brief_lines", "files_hash"):
+                    out[f"agent.{sub}"] = [oa.get(sub), na.get(sub)]
+            continue
+        out[k] = [old.get(k), new.get(k)]
+    return out
+
+
+def _applied_record(root: Path, c, how: str, kinds: list[str]) -> dict:
+    """One line of applied.jsonl for a change the tick is about to apply (the old record is read before it)."""
+    old = state.read_spec(c.project, c.job)
+    return {"at": state.iso(state.now()), "folder": str(root), "job": f"{c.project}/{c.job}", "action": c.action,
+            "changed": _what_changed(old, c.spec if c.action != "remove" else None), "commit": _head(root),
+            "arrived": how, "reflog": kinds, "consent": consent_of(root)}
+
+
+def _append_applied(records: list[dict]) -> None:
+    if not records:
+        return
+    path = applied_path()
+    state.ensure_dir(path.parent)
+    with state.private_open(path, "a") as f:  # it names folders and commits
+        for r in records:
+            f.write(json.dumps(r, sort_keys=True) + "\n")
+
+
+def applied_summary(days: int = 1, now=None) -> dict:
+    """What the tick applied on this Mac over the last `days`, as data for the look-back: {"days", "count", "folders",
+    "jobs", "by_arrival": {"commit": n, "pull": n, ...}, "by_action": {...}, "unusual": [...]}. `unusual` lists each
+    change that arrived by pull (or by a way the reflog could not tell) or added a job, oldest first: {"at", "folder",
+    "job", "action", "arrived", "commit"}. No words: the look-back's wording comes later."""
+    import datetime as dt
+
+    now = now or state.now()
+    cutoff = now - dt.timedelta(days=days)
+    out: dict = {"days": days, "count": 0, "folders": 0, "jobs": 0, "by_arrival": {}, "by_action": {}, "unusual": []}
+    try:
+        text = applied_path().read_text()
+    except OSError:
+        return out
+    folders, jobs = set(), set()
+    for line in text.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        try:
+            at = state.parse_iso(rec.get("at"))
+        except (TypeError, ValueError):
+            at = None
+        if at is None or at < cutoff:
+            continue
+        out["count"] += 1
+        folders.add(rec.get("folder"))
+        jobs.add(rec.get("job"))
+        arrived, action = str(rec.get("arrived")), str(rec.get("action"))
+        out["by_arrival"][arrived] = out["by_arrival"].get(arrived, 0) + 1
+        out["by_action"][action] = out["by_action"].get(action, 0) + 1
+        if arrived not in ("commit", "no repository") or action == "add":
+            out["unusual"].append({k: rec.get(k) for k in ("at", "folder", "job", "action", "arrived", "commit")})
+    out["folders"], out["jobs"] = len(folders), len(jobs)
+    return out
 
 
 def _pinned(bare: str, path: str | None) -> bool:

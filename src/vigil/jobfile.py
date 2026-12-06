@@ -439,6 +439,12 @@ def _consent_or_refuse(what: str, root: Path, cwd: str | None) -> None:
     commit, so the person at this machine consents once, by folder; the session acts in cwd, so consent must name
     that folder too, not only the repo that asks."""
     unconsented = [str(f) for f in dict.fromkeys((root, Path(cwd) if cwd else root)) if not config.consented(f)]
+    if unconsented and all(config.follows_scripts(f) for f in unconsented):
+        # the narrower consent of `vigil trust --scripts`: it never covers an agent that acts without asking
+        raise JobFileError(
+            f"{what} is refused: this folder's consent covers script jobs only (`vigil trust --scripts`), and a job "
+            f"that acts as you without a prompt needs the full `vigil trust`: run on a terminal: vigil trust "
+            f"{shlex.quote(str(root))}")
     if unconsented:
         raise JobFileError(
             f"{what} is refused: a job file is a repo commit, and it must not act as you without a person. "
