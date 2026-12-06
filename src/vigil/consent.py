@@ -5,16 +5,21 @@ The screens are drawn with termlook, vigil's copy of the suite's terminal look: 
 then the marked lines: one per kind of thing a yes lets happen without asking, naming every job it holds for, the
 gravest kind first; at most three kinds, then a count:
 
-1. a job acts without a prompt, and as which account: one line for every such job, never behind the count, the jobs
-   without any check named first;
-2. it runs commands or writes files (the allow rules and the other Claude files that carry a command);
+1. a job acts without a prompt, and as which account: one line for every such job, the jobs without any check
+   named first;
+2. it may run any command: one line for every job whose rules allow any command or hold a rule shown as written; the
+   job's other rules are said on it too. Neither this line nor the first is ever behind the count, and every rule on
+   it that lets a job run any command is named, never counted;
+   then the narrower kinds of the same rank: named commands (one line), edit files (one line), and the other Claude
+   files that carry a command;
 3. it reaches protected data: a job that declares it, and every job of a folder while vigil's granted interpreter is
    installed, since any job can start it;
 4. it wakes a session on another account or model;
 5. it reads files or the web; folded into a stronger line of the same job when there is one.
 
 A rule is put in words only where the words cannot understate it; any other rule is shown as written and counts as
-wide. A program given by path (`./ls`) is shown with its path and counts as any command. `-v` shows everything: each settings file and rule, the full consent paragraph, the fields, hashes and the
+wide. A program given by path (`./ls`), or with a `*` glued to its name (`tail*`, which matches tailscale), is shown as
+written and counts as any command. `-v` shows everything: each settings file and rule, the full consent paragraph, the fields, hashes and the
 config path.
 """
 
@@ -164,16 +169,23 @@ _WEB = {"WebFetch", "WebSearch"}
 _SHELL_SIGNS = re.compile(r"[;&|`$<>(){}\n]")
 
 
+def _first_word(spec: str) -> str:
+    """The program a Bash rule's pattern names, as written: up to the first white space or `:`. A `*` glued to it
+    stays part of it (`tail*` matches tailscale too, as Claude Code reads it), so `tail*` is never tail."""
+    return re.split(r"[\s:]", spec.strip(), maxsplit=1)[0]
+
+
 def _program(rule: str) -> str:
     """The program a Bash rule names, as written (`./ls` for `Bash(./ls:*)`); "" for any other rule."""
     m = re.fullmatch(r"Bash\((.*)\)", rule.strip(), re.S)
-    return re.split(r"[\s:*]", m.group(1).strip(), maxsplit=1)[0] if m else ""
+    return _first_word(m.group(1)) if m else ""
 
 
 def rule_words(rule: str) -> tuple[str | None, int]:
     """(the words for one allow rule, its rank): 'run any command', 'run mkdir', 'edit files' (2), 'read files',
     'read the web' (5); (None, 2) for a rule vigil shows as written, which counts as wide. A program given by path or
-    with a prefix (`./ls`, `bin/ls`) is never the system tool of that name: it runs any command."""
+    with a prefix (`./ls`, `bin/ls`) is never the system tool of that name: it runs any command. A `*` glued to the
+    name (`tail*`) matches other programs too: shown as written."""
     m = re.fullmatch(r"([A-Za-z_][\w-]*)(?:\((.*)\))?", rule.strip(), re.S)
     if not m:
         return None, 2
@@ -183,7 +195,9 @@ def rule_words(rule: str) -> tuple[str | None, int]:
             return "run any command", 2
         if _SHELL_SIGNS.search(spec):
             return None, 2
-        prog = re.split(r"[\s:*]", spec.strip(), maxsplit=1)[0]
+        prog = _first_word(spec)
+        if "*" in prog:  # `tail*` is any program whose name starts so: shown as written
+            return None, 2
         if "/" in prog or prog in _ANY_COMMAND or re.fullmatch(r"python[\d.]*|pip[\d.]*|node\d*|ruby[\d.]*|perl[\d.]*", prog):
             return "run any command", 2
         if prog in _NAMED_ONLY:
@@ -252,10 +266,11 @@ def view_from_spec(spec: dict) -> dict:
 def claims(view: dict) -> dict:
     """What the Claude files of a job's folders let its sessions do without asking: `words` (rank 2, in words),
     `reads` (rank 5), `raw` (rules shown as written), `other` (the other reasons a file carries a command, as
-    written), `files` (the settings files with allow rules), `rules` [(file, rule)]."""
+    written), `files` (the settings files with allow rules), `rules` [(file, rule)], `each` [(file, rule, words,
+    wide)]: every rule with its words and whether it lets the session run any command (or is shown as written)."""
     from vigil.jobfile import folder_settings, settings_rules
 
-    out = {"words": [], "reads": [], "raw": [], "other": [], "files": [], "rules": []}
+    out = {"words": [], "reads": [], "raw": [], "other": [], "files": [], "rules": [], "each": []}
     for folder, added in view["folders"]:
         where = f"{config.short(folder)}/" if added else ""
         said = f"in the added folder {config.short(folder)}: " if added else ""  # as apply and the tick say it
@@ -268,8 +283,10 @@ def claims(view: dict) -> dict:
                 shown = plain_text(r, RAW_MAX)
                 out["rules"].append((label, shown))
                 words, rank = rule_words(r)
-                if words is None or "/" in _program(r):  # a program given by path is also shown as written
+                wide = words is None or "/" in _program(r)  # a program given by path is also shown as written
+                if wide:
                     out["raw"] += [shown] if shown not in out["raw"] else []
+                out["each"].append((label, shown, words, wide or words == "run any command"))
                 if words is not None:
                     bucket = out["reads"] if rank == 5 else out["words"]
                     bucket += [words] if words not in bucket else []
@@ -298,18 +315,80 @@ def _short_rule(rule: str) -> str:
     if not m:
         return plain_text(rule, 20)
     if m.group(1) == "Bash" and m.group(2) and m.group(2).strip() not in ("*", ":*"):
-        return plain_text(re.split(r"[\s:*]", m.group(2).strip(), maxsplit=1)[0], RAW_MAX)
+        return plain_text(_first_word(m.group(2)), RAW_MAX)
     return m.group(1).lower()
 
 
-def _source(c: dict, command: str) -> str:
-    """Where a marked line's rules come from: up to three rules by name and their files, or their count and `-v`."""
-    if not c["rules"]:
+def _source(rules: list, command: str, keep: list = ()) -> tuple[str, str] | str:
+    """Where a job's part of a marked line comes from: (its rules by name, their files) for up to three rules, else
+    their count and `-v`; the rules in `keep` (those that let it run any command) are named, never counted."""
+    if len(rules) <= 3:
+        return (", ".join(dict.fromkeys(_short_rule(r) for _f, r in rules)),
+                ", ".join(dict.fromkeys(f for f, _r in rules)))
+    kept = list(dict.fromkeys(_short_rule(r) for _f, r in rules if (_f, r) in keep))
+    n = len([x for x in rules if x not in keep])
+    if not kept:
+        return f"{len(rules)} rules: `{command}`"
+    return f"{', '.join(kept)} and {n} more rule{'s' if n != 1 else ''}: `{command}`"
+
+
+def _bracket(parts: list[dict], command: str) -> str:
+    """The bracket after a marked line of rules: for one job its rules and files, for several each job's."""
+    said = [(p["name"], _source(p["rules"], command, p["keep"])) for p in parts if p["rules"]]
+    if not said:
         return ""
-    if len(c["rules"]) > 3:
-        return f" ({len(c['rules'])} rules: `{command}`)"
-    names = ", ".join(dict.fromkeys(_short_rule(r) for _f, r in c["rules"]))
-    return f" ({names}; {', '.join(dict.fromkeys(c['files']))})"
+    if len(parts) == 1:
+        src = said[0][1]
+        return f" ({src[0]}; {src[1]})" if isinstance(src, tuple) else f" ({src})"
+    return " (" + "; ".join(f"{n}: {src[0]} in {src[1]}" if isinstance(src, tuple) else f"{n}: {src}"
+                            for n, src in said) + ")"
+
+
+def _rules_line(kind: str, parts: list[dict], command: str) -> dict:
+    """One marked line for one kind of rules (`any`, `named`, `edit`, `reads`), naming every job it holds for: what
+    they may do (every rule shown as written is named, never counted), then where each job's rules come from."""
+    wide = any(p["any"] for p in parts)
+    runs = list(dict.fromkeys(r for p in parts for r in p["runs"]))
+    verbs = (["run any command"] if wide else []) + ([f"run {join_and(runs)}"] if runs and not wide else [])
+    verbs += ["edit files"] if any(p["edit"] for p in parts) else []
+    verbs += [f"use {r}" for r in dict.fromkeys(r for p in parts for r in p["raw"])]
+    verbs += [_reads([w for p in parts for w in p["reads"]])]
+    names = [p["name"] for p in parts]
+    text = f"{join_and(names)} may {join_and(verbs)} as you without asking{_bracket(parts, command)}"
+    return {"rank": 5 if kind == "reads" else 2, "wide": kind == "any", "text": text, "names": names, "rules": True}
+
+
+def _rule_parts(name: str, c: dict) -> dict:
+    """A job's rules by kind: {kind: its part of that line}. A job that may run any command (or has a rule shown as
+    written) says all its rules on that line; else named commands and edits are a line each, and its reads join the
+    first of them; a job that only reads is on the reads line."""
+    def part(rules, **said):
+        return dict({"name": name, "any": False, "runs": [], "edit": False, "raw": [], "reads": [], "keep": []},
+                    rules=[(f, r) for f, r, *_ in rules], **said)
+
+    each = c["each"]
+    reads = [e for e in each if e[2] in ("read files", "read the web")]
+    if any(e[3] for e in each):
+        return {"any": part(each, any="run any command" in c["words"], edit="edit files" in c["words"],
+                            raw=c["raw"], reads=c["reads"], keep=[(f, r) for f, r, _w, wide in each if wide],
+                            runs=[w[4:] for w in c["words"] if w.startswith("run ") and w != "run any command"])}
+    out = {}
+    named = [e for e in each if (e[2] or "").startswith("run ")]
+    if named:
+        out["named"] = part(named + reads, runs=[w[4:] for w in c["words"] if w.startswith("run ")], reads=c["reads"])
+    if "edit files" in c["words"]:
+        folded = [] if named else reads
+        out["edit"] = part([e for e in each if e[2] == "edit files"] + folded, edit=True,
+                           reads=[] if named else c["reads"])
+    if not out and reads:
+        out["reads"] = part(reads, reads=c["reads"])
+    return out
+
+
+def ordered(lines: list[dict]) -> list[dict]:
+    """The marked lines, gravest first: acting without a prompt, then running any command, so neither is ever behind
+    the count of three; stable within a rank."""
+    return sorted(lines, key=lambda m: (m["rank"], not m.get("wide")))
 
 
 # the modes without a prompt, gravest first: the order of the parts of the line that names such jobs
@@ -330,12 +409,15 @@ def unprompted(parts: list[dict]) -> dict:
             "parts": parts}
 
 
-def marks(views: list[dict], reaches_protected: bool = False, command: str = "vigil trust -v") -> list[dict]:
+def marks(views: list[dict], reaches_protected: bool = False, command: str = "vigil trust -v",
+          here: str = "here") -> list[dict]:
     """The marked lines for the jobs a yes loads: one line per kind, naming every job it holds for, the gravest kind
-    first (stable within a rank). Each is {rank, text, names} and what kind of line it is (rules, files, protected,
+    first (`ordered`). Each is {rank, text, names} and what kind of line it is (rules, wide, files, protected,
     account); the line for the jobs that act without a prompt also has its `parts`. `command` is where the full list
-    of rules is, named when a job has more than three."""
+    of rules is, named when a job has more than three. A caller that shows jobs of several folders names each view
+    `folder/job`."""
     acting: dict = {}  # (gravity, script, mode, account, model) -> the names: the parts of the one rank-1 line
+    kinds: dict = {"any": [], "named": [], "edit": [], "reads": []}  # kind -> each job's part of that one line
     out: list[dict] = []
     for v in views:
         name, acct = v["name"], v["account"] or "default"
@@ -345,19 +427,8 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
             script = v["kind"] == "script"
             grave = (_GRAVEST.index(v["mode"]) if v["mode"] in _GRAVEST else len(_GRAVEST), script)
             acting.setdefault((grave, script, v["mode"], acct, v["model"]), []).append(name)
-        words = [w for w in c["words"] if not (w.startswith("run ") and w != "run any command" and "run any command" in c["words"])]
-        runs = [w[4:] for w in words if w.startswith("run ") and w != "run any command"]
-        verbs = (["run any command"] if "run any command" in words else []) + ([f"run {join_and(runs)}"] if runs else [])
-        verbs += [w for w in words if not w.startswith("run ")]
-        raw = [f"use {r}" for r in c["raw"][:3]]
-        if len(c["raw"]) > 3:
-            n = len(c["raw"]) - 3
-            raw.append(f"{n} more rule{'s' if n != 1 else ''} vigil cannot put in words")
-        reads = _reads(c["reads"])
-        source = _source(c, command)
-        if verbs or raw or reads:
-            said = f"{{who}} may {join_and(verbs + raw + [reads])} as you without asking{source}"
-            out.append(_line(2 if verbs or raw else 5, said, said, [name], rules=True))
+        for kind, part in _rule_parts(name, c).items():
+            kinds[kind].append(part)
         out += [_line(2, f"{{who}}: {why}", f"{{who}}: {why}", [name], files=True) for why in c["other"]]
         if v["protected"]:
             out.append(_line(3, "{who} reads your protected data (Full Disk Access)",
@@ -370,18 +441,19 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
             out.append(_line(4, f"{{who}} starts sessions on your {acct} account{model}",
                              f"{{who}} start sessions on your {acct} account{model}", [name], account=acct))
     if reaches_protected:
-        said = "any job here can reach your protected data (it can start vigil's granted interpreter)"
+        said = f"any job {here} can reach your protected data (it can start vigil's granted interpreter)"
         out.append(_line(3, said, said, [], protected=True))
-    grouped: list[dict] = []
+    grouped: list[dict] = [_rules_line(k, parts, command) for k, parts in kinds.items() if parts]
     for m in out:  # jobs of the same kind, in the same words: one line
-        same = next((g for g in grouped if g["one"] == m["one"]), None)
+        same = next((g for g in grouped if g.get("one") == m["one"]), None)
         if same:
             same["names"] += m["names"]
         else:
             grouped.append(m)
     for m in grouped:  # `{who}` stands first, so a job file's words after it are never replaced
-        one, many = m.pop("one"), m.pop("many")
-        m["text"] = (one if len(m["names"]) <= 1 else many).replace("{who}", join_and(m["names"]), 1)
+        if "one" in m:
+            one, many = m.pop("one"), m.pop("many")
+            m["text"] = (one if len(m["names"]) <= 1 else many).replace("{who}", join_and(m["names"]), 1)
     parts = []
     for (grave, script, mode, acct, model), names in acting.items():
         many = len(names) > 1
@@ -390,7 +462,7 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
         said += {"bypassPermissions": " or check", "auto": " (a classifier decides what runs)"}.get(mode, "")
         said += f", on your {acct} account" + (f", model {model}" if model else "")
         parts.append({"grave": grave, "text": said.replace("{who}", join_and(names), 1), "names": names})
-    return sorted(([unprompted(parts)] if parts else []) + grouped, key=lambda m: m["rank"])
+    return ordered(([unprompted(parts)] if parts else []) + grouped)
 
 
 def question_tail(ranked: list[dict]) -> str:

@@ -9,23 +9,34 @@ add colour and spacing to them.
 - One line per job: name, kind, schedule, and the job's own description.
 - One `!` line per kind of thing a yes lets happen without asking, naming every job it holds for, the gravest kind
   first. At most three kinds are shown; more end in a count ("1 more: `vigil trust -v`"). The cap counts kinds, never
-  jobs:
+  jobs. Whatever lets a job act without a prompt or run any command is never counted away, in trust, apply or setup:
   1. acts without a prompt, and as which account: every such job on this one line, a job without any check
-     (bypassPermissions) first, so no job that acts without a prompt is ever behind the count;
-  2. may run commands or write files (Bash, Edit, Write rules) without asking;
+     (bypassPermissions) first;
+  2. may run any command: every job whose rules allow any command, or hold a rule shown as written, on this one line,
+     right after the first; such a job says its other rules here too, and each rule that lets it run any command is
+     named, never counted;
+     then, of the same rank: may run named commands (one line for every job), may edit files (one line), and a Claude
+     file that carries a command;
   3. reads protected data: for a job that declares it, and for the whole folder where vigil's granted interpreter is
      installed, since any job can start it;
   4. wakes a session with another model or account;
   5. may read files or the web without asking (Read, Grep, Glob, WebFetch, WebSearch). A job with stronger rules
      says its reads on that line, so a read-only folder does not carry the same mark as a writing one.
-- A line too long for the screen wraps under its mark with a hanging indent; it is never cut.
+- A line naming several jobs says after it where each job's rules come from ("ann: ls in .claude/settings.json; bob:
+  cat in .claude/settings.json").
+- In `vigil setup` each job is named with its folder (`shop/nightly`), and the row of a folder says which of its jobs
+  act without a prompt or may run any command. `vigil apply --all` names each job with its project.
+- A line too long for the screen wraps under its mark with a hanging indent; it is never cut. A job's description
+  wraps under its column.
 - Rules are said in words only where the words cannot understate them: Edit is "edit files", Read is "read files".
   Only a bare system tool is named in words ("run mkdir"). A command that can start other programs (git through
   aliases, hooks and config; a shell; an interpreter) reads as "run any command"; so does a rule that names a program
-  by a path (`Bash(./ls:*)`, `Bash(/tmp/x:*)`, `Bash(bin/ls)`), which is also shown as written, path included. A rule
-  vigil cannot put in words is shown as written and counts as wide.
-- Text from the folder (a job's description, a rule) is shown cleaned: control, bidi and zero-width characters
-  dropped, runs of spaces made one, so it cannot write a line of its own or reorder the screen.
+  by a path (`Bash(./ls:*)`, `Bash(/tmp/x:*)`, `Bash(bin/ls)`), which is also shown as written, path included. A `*`
+  glued to a program's name (`Bash(tail*)`, which matches tailscale too) is shown as written; `Bash(tail:*)` and
+  `Bash(tail *)` are tail. A rule vigil cannot put in words is shown as written and counts as any command.
+- Text from the folder (a job's description, a rule) is shown cleaned: control, bidi and zero-width characters and
+  variation selectors dropped, letters that draw nothing (braille blank, Hangul fillers) made a space, runs of spaces
+  made one, so it cannot write a line of its own or reorder the screen.
 - The question and the plan a yes executes come from one read of the job file.
 - One line says what the folder's consent means from now on.
 - The question names what a yes loads, and names the risky jobs, the same ones the `!` lines name.

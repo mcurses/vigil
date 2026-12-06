@@ -166,7 +166,10 @@ def _apply_marks(changes, folders: list[str], command: str) -> list[dict]:
     every job while vigil's granted interpreter is installed."""
     from vigil import consent, interp
 
-    views = [consent.view_from_spec(c.spec) for c in changes if c.spec and c.action in ("add", "update", "settings")]
+    asked = [c for c in changes if c.spec and c.action in ("add", "update", "settings")]
+    several = len({c.project for c in asked}) > 1  # `--all`: each job named with its project, as names repeat
+    views = [dict(consent.view_from_spec(c.spec), name=f"{c.project}/{c.job}" if several else c.spec["job"])
+             for c in asked]
     return consent.marks(views, reaches_protected=bool(views) and bool(interp.binary("granted")), command=command)
 
 

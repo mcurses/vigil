@@ -525,27 +525,30 @@ def _project_name(folder: Path, jobs: list[dict], data: bytes | None = None) -> 
 
 def setup_screen(folders: list[Path], previews: dict, st: dict, prepared: dict, names: dict, verbose: bool = False,
                  asking: bool = True) -> consent.Screen:
-    """`vigil setup`'s one question for the repositories under the code folder: a line per folder, the marked lines of
-    all of them (each led by its folder), what the consent means from now on, and the question."""
+    """`vigil setup`'s one question for the repositories under the code folder: a line per folder (saying which of its
+    jobs act without a prompt or may run any command), the marked lines of all of them, one per kind, each job named
+    `folder/job`, what the consent means from now on, and the question."""
     s = consent.Screen()
     s.title("vigil", "setup")
+    covered = [dict(j, name=f"{d.name}/{j['name']}") for d in folders for j in previews[d]
+               if st[d][j["name"]][0] in ("load", "same")]  # each job named with its folder: names repeat across them
+    ranked = consent.marks(covered, reaches_protected=_reaches_protected(), command="vigil setup -v",
+                           here="in these folders")
     rows = []
     for d in folders:
         jobs = previews[d]
-        n = sum(1 for j in jobs if st[d][j["name"]][0] == "load")
-        rows.append([config.short(d), f"{len(jobs)} job{'s' if len(jobs) != 1 else ''}",
-                     f"loads {', '.join(j['name'] for j in jobs if st[d][j['name']][0] == 'load')}" if n
-                     else "loads nothing now"])
+        loads = [j["name"] for j in jobs if st[d][j["name"]][0] == "load"]
+        fact = f"loads {', '.join(loads)}" if loads else "loads nothing now"
+        said = {}  # what lets a job of this folder act without a prompt or run any command: the row says so too
+        for m in ranked:
+            if m["rank"] == 1 or m.get("wide"):
+                for n in m["names"]:
+                    if n.startswith(f"{d.name}/"):
+                        said.setdefault(n[len(d.name) + 1:], []).append(
+                            "acts without a prompt" if m["rank"] == 1 else "may run any command")
+        fact += "".join(f"; {n} {consent.join_and(whys)}" for n, whys in said.items())
+        rows.append([config.short(d), f"{len(jobs)} job{'s' if len(jobs) != 1 else ''}", fact])
     s.table("new", rows)
-    ranked, parts = [], []
-    for d in folders:  # each line led by its folder; the jobs without a prompt, of every folder, on one line
-        for m in _marked(previews[d], st[d], "vigil setup -v"):
-            if m["rank"] == 1:
-                parts += [dict(p, text=f"{config.short(d)}: {p['text']}", names=[f"{d.name}/{n}" for n in p["names"]])
-                          for p in m["parts"]]
-            else:
-                ranked.append(dict(m, text=f"{config.short(d)}: {m['text']}"))
-    ranked = sorted(([consent.unprompted(parts)] if parts else []) + ranked, key=lambda m: m["rank"])
     if verbose:
         for d in folders:
             s.line()

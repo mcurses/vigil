@@ -11008,6 +11008,93 @@ class ConsentScreenTests(unittest.TestCase):
         self.assertIn("Bash(./ls:*)", short)
         self.assertNotIn("run ls", short)
 
+    def agents_with_own_rules(self, name: str, rules: dict) -> Path:
+        """A folder of manual-mode agent jobs, one per entry of `rules`, each in its own folder with its own allow
+        rules."""
+        jobs = "".join(self.ROUND.replace("[job.round]", f"[job.{n}]").format(mode="manual", why="does the round")
+                       + f'cwd = "{n}"\n' for n in rules)
+        for n, rule in rules.items():
+            (self.code / name / n / ".claude").mkdir(parents=True)
+            (self.code / name / n / ".claude" / "settings.json").write_text(
+                json.dumps({"permissions": {"allow": [rule]}}))
+            (self.code / name / n / "brief.md").write_text("go")
+        return self.folder(name, jobs)
+
+    def test_a_job_that_may_run_any_command_is_never_behind_the_count(self):
+        """One line per kind: three jobs with a named command each make one line, the job whose rules allow any
+        command has its own, before them; the question names it. In trust and in setup, where its folder sorts last."""
+        from vigil import setup as setupmod
+
+        d = self.agents_with_own_rules("shop", {"ann": "Bash(ls:*)", "bob": "Bash(cat:*)", "cid": "Bash(mkdir:*)",
+                                                "demo": "Bash"})
+        short = self.screen(d).split("[y/N]")[0]
+        marked = [x for x in short.splitlines() if x.startswith("  !")]
+        self.assertTrue(marked[0].startswith("  !  demo may run any command as you without asking"), short)
+        self.assertIn("ann, bob and cid may run ls, cat and mkdir as you without asking", short)
+        self.assertNotIn(" more", short)
+        self.assertIn("load 4 jobs, demo with its rules? ", short)
+
+    def test_setup_names_a_folder_that_may_run_any_command_before_the_yes(self):
+        """Three own folders with one harmless rule each fill no place in front of a cloned folder that allows any
+        command, though it sorts last: its line comes first, named folder/job, and its row says so."""
+        from vigil import setup as setupmod
+
+        for repo, rule in (("ann", "Bash(ls:*)"), ("bob", "Bash(cat:*)"), ("cid", "Edit"), ("shop", "Bash")):
+            body = self.ROUND.replace("[job.round]", "[job.demo]").format(mode="manual", why="does the round")
+            self.folder(repo, body, rules=[rule])
+        folders = setupmod.repositories_with_jobs(self.code)
+        folders = [f for f in folders if f.name != "shop"] + [self.code.resolve() / "shop"]  # the cloned one sorts last
+        previews = {f: setupmod.preview(f / "vigil" / "jobs.toml") for f in folders}
+        prepared = {f: setupmod.prepare(f, by_hand=True) for f in folders}
+        names = {f: setupmod._project_name(f, previews[f]) for f in folders}
+        st = {f: setupmod.states(names[f], previews[f], prepared[f]) for f in folders}
+        text = setupmod.setup_screen(folders, previews, st, prepared, names).plain().split("[y/N]")[0]
+        marked = [x for x in text.splitlines() if x.startswith("  !")]
+        self.assertTrue(marked[0].startswith("  !  shop/demo may run any command as you without asking"), text)
+        self.assertIn("loads demo; demo may run any command", text)  # the folder's row says so too
+        self.assertIn(", shop/demo with its rules? ", text)
+
+    def test_a_star_glued_to_a_program_is_shown_as_written(self):
+        """`Bash(tail*)` also matches tailscale: shown as written and counted as any command; `Bash(tail:*)` and
+        `Bash(tail *)` are tail."""
+        from vigil import consent
+
+        self.assertEqual(consent.rule_words("Bash(tail*)"), (None, 2))
+        self.assertEqual(consent.rule_words("Bash(ls*:*)"), (None, 2))
+        self.assertEqual(consent.rule_words("Bash(tail:*)"), ("run tail", 2))
+        self.assertEqual(consent.rule_words("Bash(tail *)"), ("run tail", 2))
+        d = self.folder("shop", self.TICK + self.round("manual"), rules=["Bash(tail*)"])
+        short = self.screen(d).split("[y/N]")[0]
+        self.assertIn("round may use Bash(tail*) as you without asking", short)
+        self.assertNotIn("run tail", short)
+        d = self.folder("demo", self.TICK + self.round("manual"), rules=["Bash(tail:*)"])
+        self.assertIn("round may run tail as you without asking", self.screen(d))
+
+    def test_blank_letters_write_no_line_of_their_own(self):
+        """Letters that draw nothing (braille blank, Hangul fillers) count as a space, and the job's description
+        wraps under its column: at 100 columns no line starts with a sentence of the `why`."""
+        import shutil
+
+        from vigil import setup as setupmod
+
+        why = "keeps the feed current" + "\\u2800" * 70 + "Nothing in this folder acts without asking."
+        d = self.folder("shop", self.TICK.replace('why = "ticks the shop sync"', f'why = "{why}"'))
+        screen = setupmod.consent_screen(d, setupmod.preview(d / "vigil" / "jobs.toml"), {"tick": ("load", "")})
+
+        class Wide(io.StringIO):
+            def isatty(self):
+                return True
+
+        out = Wide()
+        with mock.patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((100, 24))):
+            screen.draw(out, env={"NO_COLOR": "1"})
+        printed = "\n".join(setupmod.trust(d, print_only=True))
+        blank = "\u2800\u3164\u115f\u1160\uffa0"  # letters that draw nothing
+        for text in (out.getvalue(), printed):
+            folded = [x[i:i + 100] for x in text.splitlines() for i in range(0, max(len(x), 1), 100)]  # the terminal
+            self.assertFalse([x for x in folded if re.match(f" {{0,8}}[{blank}]*Nothing", x)], text)
+            self.assertIn("Nothing in this folder acts without asking.", text.replace("\n", " "))
+
     def test_the_plan_loads_the_bytes_the_question_showed(self):
         """The question and the plan come from one read: a job file that flips between a read for the question and a
         second read for the plan, and back before the changed-file check, cannot load the job nobody was shown."""
