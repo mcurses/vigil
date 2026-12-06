@@ -167,27 +167,33 @@ def _changed_code(asked, shown: set | None = None) -> str:
     return "; ".join(parts)
 
 
-def _file_section(s, heading: str, files: list[dict], verbose: bool, own: bool = False) -> None:
-    """What a yes takes, file by file, under its heading: one line each (path, +A −D, the commit's subject, author and
-    when), at most FILES_SHOWN of them unless verbose, then the count with the command that shows them all."""
+def _file_section(s, heading: str, files: list[dict], verbose: bool, own: bool = False, unreadable: int = 0,
+                  why: str | None = None) -> None:
+    """What a yes takes, file by file, under its heading: one line each (path, +A −D, the commit's subject and when),
+    a job's own files (they lead the list) always, at most FILES_SHOWN others unless verbose, then the count with the
+    command that shows them all; then `why`, the section's own line."""
     rows = syncmod.file_rows(files, own=own)
-    keep = rows if verbose else rows[:syncmod.FILES_SHOWN]
-    s.heading(heading, right=f"{len(rows)} file{'s' if len(rows) != 1 else ''}")
+    keep = rows if verbose else rows[:syncmod.shown_count(files)]
+    s.heading(heading, right=syncmod.count_words(len(rows), unreadable))
     if keep:
         s.table([r[0] for r in keep], [list(r[1:]) for r in keep])
     if len(rows) > len(keep):
         s.more(f"and {len(rows) - len(keep)} more files: `vigil apply -v`")
+    if why:
+        s.more(why)
     s.line()
 
 
 def _pulled_section(s, detail: dict, verbose: bool) -> None:
     if detail.get("files"):
-        _file_section(s, syncmod.PULLED_HEADING, detail["files"], verbose)
+        _file_section(s, syncmod.PULLED_HEADING, detail["files"], verbose, unreadable=detail.get("unreadable") or 0,
+                      why=PULLED_WHY)
         return
     from vigil.consent import plain_text
 
     s.heading(syncmod.PULLED_HEADING)
     s.more(f"which files cannot be told: {plain_text(detail.get('unknown') or '?', 120)}")
+    s.more(PULLED_WHY)
     s.line()
 
 
@@ -208,13 +214,13 @@ def _protected_marks(changes, command: str) -> list[dict]:
 
 
 def _pulled_ranked(ranked: list[dict], changes, command: str) -> list[dict]:
-    """The marked lines of a pulled screen: why it asks first, then the lines of the jobs a yes loads, and the protected
-    data line as its own line when any job of the folder can reach it and no line says so yet."""
+    """The marked lines of a pulled screen: the lines of the jobs a yes loads, and the protected data line as its own
+    line when any job of the folder can reach it and no line says so yet. Why it asks is the section's own line
+    (`PULLED_WHY`), not a marked line."""
     from vigil import consent
 
     extra = [] if any(m.get("kind") == "protected data" for m in ranked) else _protected_marks(changes, command)
-    return [{"rank": 0, "text": PULLED_WHY, "names": [], "kind": "a pulled change"}] \
-        + consent.ordered(ranked + extra)
+    return consent.ordered(ranked + extra)
 
 
 def _own_code(asked, pulled: dict | None) -> tuple[list[dict], list[str]]:
@@ -394,7 +400,7 @@ def cmd_apply(args) -> int:
             s.note(consent_plain(pull))
             s.line()
         _yes_no(s, [c.job for c in folder_jobs] if pulled else None, own_jobs)
-        s.ask(asking + consent.question_tail([m for m in ranked if m["rank"]]) + "?")
+        s.ask(asking + consent.question_tail(ranked) + "?")
         return s
 
     if plan.conflicts:
@@ -624,7 +630,7 @@ def cmd_apply_all(args) -> int:
         elif own_jobs:
             many = len({c.project for c in own_jobs}) > 1
             _yes_no(s, None, [f"{c.project}/{c.job}" if many else c.job for c in own_jobs])
-        s.ask(asking + consent.question_tail([m for m in ranked if m["rank"]]) + "?")
+        s.ask(asking + consent.question_tail(ranked) + "?")
         return s
 
     if (changing or pulled) and tty and not yes:
