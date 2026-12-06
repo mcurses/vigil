@@ -4415,15 +4415,36 @@ class SyncTests(unittest.TestCase):
         self.git("pull", "-q", "--no-rebase", str(up), "HEAD")
         self.assertFalse(sync.picks(self.proj))
         self.assertEqual(sync.run_once()["folders"], [])
-        self.assertTrue(any("its job file is gone" in u["words"] for u in sync.unseen()), sync.unseen())
-        self.assertEqual(len(sync.unseen()), 1)
+        gone = lambda: [u["words"] for u in sync.unseen() if "its job file is gone" in u["words"]]
+        self.assertEqual(len(gone()), 1, sync.unseen())
+        self.assertIn("demo/tick: ", gone()[0])  # the job installed from the folder is named
+        self.assertTrue(gone()[0].endswith("its job file is gone, deleted by a pull"), gone())
         sync.run_once()
-        self.assertEqual(len(sync.unseen()), 1)  # recorded once
+        self.assertEqual(len(gone()), 1)  # recorded once
         out = io.StringIO()
         with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out):
             self.assertEqual(main(["undo", str(self.proj)]), 0)
         self.assertIn("demo/tick: held", out.getvalue())
         self.assertIn("undone by the person", state.read_spec("demo", "tick")["held"]["reason"])
+
+    def test_a_program_change_that_came_with_a_deleted_job_file_is_named_when_the_file_returns(self):
+        """A pull deletes jobs.toml and changes the job's program; a later pull restores jobs.toml. The recorded commit
+        stays where the last judged apply left it, so the second apply names the program change."""
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        up = self._upstream_of_bob()
+        original = (up / "vigil" / "jobs.toml").read_text()
+        (up / "vigil" / "jobs.toml").unlink()
+        (up / "tick.sh").write_text("echo changed\n")
+        self._bob_pulls(up, "bob drops the job file and changes the program")
+        sync.run_once()
+        (up / "vigil" / "jobs.toml").write_text(original)
+        self._bob_pulls(up, "bob restores the job file")
+        sync.run_once()
+        self.assertTrue(any("its program changed by a pull (tick.sh)" in u["words"] for u in sync.unseen()),
+                        sync.unseen())
 
     def test_status_shows_a_change_applied_before_midnight_and_then_the_board_drops_it(self):
         """One window for status and the board: an unusual pull applied at 23:50 is printed by `vigil status` at 08:00,

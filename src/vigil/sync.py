@@ -1057,7 +1057,7 @@ def unusual_words(rec: dict) -> str:
     from vigil.consent import plain_text
 
     why = "; ".join(plain_text(r, 200) for r in rec.get("unusual") or [])
-    what = f"a pull {why}" if rec.get("action") == "pull" else f"{rec.get('job')}: {why}"
+    what = f"a pull {why}" if rec.get("action") == "pull" and not rec.get("job") else f"{rec.get('job')}: {why}"
     return f"{_short(str(rec.get('folder')))}: {what}"
 
 
@@ -1209,18 +1209,36 @@ def _upgrade_line(line: str, upgraded: set) -> bool:
 
 def _record_gone_pull(root: Path) -> None:
     """A consented folder whose job file is gone: a pull that reached it is recorded before the folder is skipped, as
-    unusual ("its job file is gone"), so the look-back and the board name it. Recorded once: the commit moves on
-    (`remember_heads`), and not at all while a hold keeps the recorded commit."""
+    unusual ("its job file is gone, deleted by a pull"), under the names of the jobs installed from the folder, so
+    the look-back and the board name it. Recorded once: not again while the folder's last applied row already carries
+    this commit with that reason. The recorded commit stays where a judged apply left it, so a later pull that
+    restores the job file still judges what this one changed."""
     how, kinds, ranges = _arrival(root)
     if how != "pull" or not ranges:
         return
-    since = (state.read_json(_heads_path()) or {}).get(str(root))
-    remember_heads([root])
-    if (state.read_json(_heads_path()) or {}).get(str(root)) == since:
+    head = _head(root)
+    last = None
+    try:
+        for text in applied_path().read_text().splitlines():
+            try:
+                rec = json.loads(text)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("folder") == str(root):
+                last = rec
+    except OSError:
+        pass
+    if last and last.get("commit") == head and GONE_WORDS in (last.get("unusual") or []):
         return
+    names = sorted(f"{sp['project']}/{sp['job']}" for sp in state.installed_specs()
+                   if sp.get("root") and Path(sp["root"]).resolve() == Path(root).resolve())
     record = _pull_record(root, how, kinds, ranges)
-    record["unusual"] = [*record["unusual"], "its job file is gone"]
+    record["unusual"] = [*record["unusual"], GONE_WORDS]
+    record["job"] = ", ".join(names) or None
     _append_applied([record])
+
+
+GONE_WORDS = "its job file is gone, deleted by a pull"
 
 
 def run_once() -> dict:
