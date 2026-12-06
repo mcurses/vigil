@@ -4271,6 +4271,19 @@ class SyncTests(unittest.TestCase):
         self.assertIn("runs the second new program", second)
         self.assertNotIn("runs the first new program", second)
 
+    def test_an_author_address_with_an_escape_byte_prints_without_it(self):
+        from vigil import state, sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        sync._append_applied([{"at": state.iso(state.now()), "folder": str(self.proj), "action": "pull",
+                               "arrived": "pull", "unusual": ["a pull by an author not seen here in 30 days "
+                                                              "(x\x1b[1A\x1b[2K@e.com)"]}])
+        text = self._status(terminal=True)
+        self.assertIn("@e.com", text)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x1b", sync.board_line() or "")
+
     def test_the_board_line_of_unusual_changes(self):
         """One line on the board while unusual changes are unseen: gone after `vigil status` on a terminal, and after
         a day; a quiet day puts nothing there."""

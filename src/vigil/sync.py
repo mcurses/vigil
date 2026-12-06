@@ -1064,9 +1064,12 @@ def applied_summary(days: int = 1, now=None) -> dict:
 
 
 def unusual_words(rec: dict) -> str:
-    """One unusual line of the applied record in words: the folder, what (a job, or a pull) and why."""
-    what = f"a pull {'; '.join(rec.get('unusual') or [])}" if rec.get("action") == "pull" else \
-        f"{rec.get('job')}: {'; '.join(rec.get('unusual') or [])}"
+    """One unusual line of the applied record in words: the folder, what (a job, or a pull) and why (each reason one
+    line, cut: a commit's author address cannot write the screen)."""
+    from vigil.consent import plain_text
+
+    why = "; ".join(plain_text(r, 200) for r in rec.get("unusual") or [])
+    what = f"a pull {why}" if rec.get("action") == "pull" else f"{rec.get('job')}: {why}"
     return f"{_short(str(rec.get('folder')))}: {what}"
 
 
