@@ -8,6 +8,8 @@
 # commit and exits 0 only when the review left nothing that blocks a release.
 # The script runs it and waits; without it the release says it goes out
 # unread. A change after the read means a new run of this script.
+# scripts/release-read-walk.sh is such a command: it lets a version-only
+# commit on top of a read commit pass on that commit's read.
 #
 # Usage: scripts/release.sh <version> [--check]
 set -eu
