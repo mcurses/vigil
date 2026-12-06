@@ -46,7 +46,7 @@ def units_dir() -> Path:
 
 
 def _systemctl() -> str:
-    return os.environ.get("VIGIL_SYSTEMCTL") or "systemctl"
+    return os.environ.get("VIGIL_SYSTEMCTL") or "/usr/bin/systemctl"
 
 
 def _parts(label: str) -> tuple[str, str]:

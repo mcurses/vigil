@@ -135,7 +135,10 @@ def sandboxed() -> bool:
         return False
     home = _account_home()
     ctl_path = shutil.which(ctl) or ctl
+    xdg = [Path(e) / "systemd" / "user" for e in (os.environ.get("XDG_RUNTIME_DIR"),) if e]
+    xdg.append(Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "systemd" / "user")
     return (not _within(state, home / ".local" / "state") and not any(_within(units, home / d) for d in read_dirs)
+            and not (backend.name() == "systemd" and any(_within(units, d) for d in xdg))
             and all(_real(ctl_path) != _real(c) for c in real_ctls))
 
 

@@ -180,9 +180,10 @@ def folders_pass(project: str, job: str, folders: list[dict]) -> None:
 
 def _t(iso) -> dt.datetime | None:
     try:
-        return state.parse_iso(iso)
+        d = state.parse_iso(iso)
     except (TypeError, ValueError):
         return None
+    return d if d is not None and d.tzinfo is not None else None
 
 
 def summary(days: int = 7, now: dt.datetime | None = None) -> dict:
