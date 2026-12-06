@@ -187,6 +187,10 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     file = folder / JOB_FILE
     if not file.is_file():
         raise SetupError(f"nothing to consent to: no {JOB_FILE} in {folder}")
+    try:
+        file_bytes = file.read_bytes()  # the one read the question and the plan are checked against (see `prepare`)
+    except OSError as e:
+        raise SetupError(f"{file}: {e}") from None
     jobs = preview(file)
     if not jobs:
         raise SetupError(f"nothing to consent to: {file} names no job")
@@ -223,10 +227,12 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
             raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {config.short(folder)}`; "
                              "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands; "
                              f"{config.NOT_A_TERMINAL}")
+        prepared = prepare(folder, by_hand=False, scripts=scripts, file_bytes=file_bytes)
     elif not tty:
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
                          f"words (`vigil trust --print` gives the words; script jobs and attended modes only); {config.NOT_A_TERMINAL}.\n{text}")
     else:
+        prepared = prepare(folder, by_hand=True, scripts=scripts, file_bytes=file_bytes)  # before the question, so the yes executes this plan
         print(text)
         try:
             answer = ask("[y/N] ")
@@ -234,28 +240,60 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
             answer = ""
         if answer.strip().lower() not in ("y", "yes"):
             return ["nothing changed"]
-    return consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts, follow_pulls=follow_pulls)
+    return consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts, follow_pulls=follow_pulls,
+                             prepared=prepared)
+
+
+def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: bytes | None = None) -> dict:
+    """The one read of a folder before a consent question: the commit it is at (`judged`, what the yes records), then the
+    job file loaded and planned as it would be under the consent. The question and the yes execute this plan, so a file
+    or a pull that changes while the question waits is not loaded and not recorded as seen. `file_bytes`: the job file
+    as the question's own read saw it; a file that differs from it now was edited between the two reads."""
+    import contextlib
+
+    from vigil import apply as applymod, sync
+
+    prepared: dict = {"judged": sync.heads_now([folder]), "project": None, "plan": None, "early": None, "error": None}
+    try:
+        with config.provisional(folder) if not scripts else contextlib.nullcontext():
+            prepared["project"], prepared["plan"], prepared["early"] = plan_now(folder, by_hand)
+    except (SystemExit, RuntimeError, OSError) as e:
+        prepared["error"] = e
+    if file_bytes is not None and (folder / JOB_FILE).read_bytes() != file_bytes:
+        raise SetupError(f"{JOB_FILE} in {config.short(folder)} changed while it was read for the question: nothing "
+                         f"changed, run `vigil trust {config.short(folder)}` again")
+    return prepared
 
 
 def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None, scripts: bool = False,
-                      follow_pulls: bool = False) -> list[str]:
+                      follow_pulls: bool = False, prepared: dict | None = None) -> list[str]:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
     load minutes later what nobody saw applied. A conflict is not a
-    failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there."""
+    failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there.
+    `prepared` (`prepare`): the plan made before the question, executed as it is; without one it is made here."""
     import contextlib
+
+    from vigil import sync
+
+    if seen is not None and sync.trust_snapshot(folder) != seen:  # a folder without a repository: the bytes the question named
+        raise SetupError(f"{config.short(folder)} changed while the question waited: nothing changed, run "
+                         f"`vigil trust {config.short(folder)}` again")
+    if prepared is None:
+        prepared = prepare(folder, by_hand, scripts)
 
     # the narrower consent never stands in for trusted_roots, not even for the apply now: an unattended job does not load
     with config.provisional(folder) if not scripts else contextlib.nullcontext():
         try:
-            applied = apply_now(folder, applied_by="trust", by_hand=by_hand)
+            if prepared["error"]:
+                raise prepared["error"]
+            applied = apply_plan(folder, prepared["project"], prepared["plan"], prepared["early"], applied_by="trust",
+                                 by_hand=by_hand, judged=prepared["judged"])
         except (SystemExit, RuntimeError, OSError) as e:
             raise SetupError(f"not applied and not consented: {e}; nothing changed, run `vigil trust {config.short(folder)}"
                              f"{' --scripts' if scripts else ''}` again when it is fixed") from None
     if applied and applied[0].startswith("not applied: "):
         raise SetupError(f"{applied[0]}; the folder is not consented, nothing changed")
-    from vigil import sync
-
     sync.record_trust(folder, seen)
     lines = [config.add_follow_scripts(folder) if scripts else config.add_trusted(folder)]
     if follow_pulls:
@@ -280,21 +318,33 @@ def held_jobs(folder: Path, full: bool = True) -> list[str]:
     return [f"{c.job} {c.held}" for c in plan.conflicts if c.held]
 
 
-def apply_now(folder: Path, applied_by: str, by_hand: bool = True) -> list[str]:
-    """Apply a consented folder's job file now, as the tick would (no question); conflicts are reported, not forced.
-    `by_hand` False (a --yes) holds what only the person's terminal yes loads."""
+def plan_now(folder: Path, by_hand: bool = True) -> tuple:
+    """(project, plan, early): the folder's job file loaded and planned, nothing written. `early` is the one line to
+    return instead when the file does not load or the plan has conflicts, else None."""
     from vigil import apply as applymod
 
     try:
         project = load(folder / JOB_FILE)
     except JobFileError as e:
-        return [f"not applied: {e}"]
+        return None, None, [f"not applied: {e}"]
     plan = applymod.plan(project, by_hand=by_hand)
     if plan.conflicts:
-        return [f"not applied, {len(plan.conflicts)} conflict(s): " +
-                "; ".join(f"{c.project}/{c.job}: {c.detail}" for c in plan.conflicts),
-                f"resolve them with `vigil apply` in {config.short(folder)}; the tick reports the folder until then"]
-    done = applymod.execute(plan, ended_by="trust" if applied_by == "trust" else "apply", person=by_hand)
+        return project, plan, [f"not applied, {len(plan.conflicts)} conflict(s): " +
+                               "; ".join(f"{c.project}/{c.job}: {c.detail}" for c in plan.conflicts),
+                               f"resolve them with `vigil apply` in {config.short(folder)}; the tick reports the folder until then"]
+    return project, plan, None
+
+
+def apply_plan(folder: Path, project, plan, early: list[str] | None, applied_by: str, by_hand: bool = True,
+               judged: dict | None = None) -> list[str]:
+    """Execute a plan made by `plan_now`, as the tick would (no question); conflicts are reported, not forced.
+    `by_hand` False (a --yes) holds what only the person's terminal yes loads. `judged`: the commit the question
+    showed, recorded in place of HEAD."""
+    from vigil import apply as applymod
+
+    if early:
+        return early
+    done = applymod.execute(plan, ended_by="trust" if applied_by == "trust" else "apply", person=by_hand, judged=judged)
     for c in plan.changes:
         if c.action in ("add", "update", "settings"):
             spec = state.read_spec(c.project, c.job)
@@ -374,6 +424,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                        "and are not trusted (--yes trusts only --trust folders): " + ", ".join(config.short(d) for d in others)
                        + "; the tick reports them, `vigil trust <folder>` loads one")
     if candidates:
+        read = {d: (d / JOB_FILE).read_bytes() for d in candidates}  # the bytes each preview and plan is checked against
         previews = {d: preview(d / JOB_FILE) for d in candidates}
         from vigil import sync
 
@@ -384,6 +435,12 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                 if config.follows_scripts(d, standing=True):
                     held[d] = ["widening a `--scripts` folder to full trust is the person's yes on a terminal"] + held.get(d, [])
             candidates = [d for d in candidates if d not in held]
+        prepared = {}
+        for d in candidates:  # the plan the yes executes, made before the question waits
+            try:
+                prepared[d] = prepare(d, by_hand=not yes, file_bytes=read[d])
+            except SetupError as e:
+                prepared[d] = e
         if candidates:
             lines = [f"trust these {len(candidates)} folder{'s' if len(candidates) != 1 else ''}? Agent jobs there may act "
                      f"as you without a prompt where the job says so, and {commit_words('one of them')}:"]
@@ -404,7 +461,9 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             if agreed:
                 for d in candidates:
                     try:
-                        lines = consent_and_apply(d, by_hand=not yes, seen=seen[d])
+                        if isinstance(prepared[d], SetupError):
+                            raise prepared[d]
+                        lines = consent_and_apply(d, by_hand=not yes, seen=seen[d], prepared=prepared[d])
                     except SetupError as e:
                         out.append(f"{config.short(d)}: {e}")
                         continue
