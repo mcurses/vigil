@@ -676,10 +676,16 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     plan = applymod.Plan([c for c in plan.changes if c.action != "conflict"])
     plan, upgraded = _upgrades(plan, entry)
     changes = _folder_changes(plan, upgraded)
-    how, kinds = arrival(root) if changes else ("commit", [])
-    records = [_applied_record(root, c, how, kinds) for c in changes]
+    how, kinds, ranges = _arrival(root)
+    since = (state.read_json(_heads_path()) or {}).get(str(root))
+    pulled = _pulled_paths(root, ranges) if how == "pull" else set()
+    records = [_applied_record(root, c, how, kinds, since, pulled) for c in changes]
+    pull = _pull_record(root, how, kinds, ranges) if ranges else None
     done = applymod.execute(plan, ended_by="tick")
-    _append_applied([r for r in records if r["action"] != "remove" or not state.read_spec(*r["job"].split("/", 1))])
+    records = [r for r in records if r["action"] != "remove" or not state.read_spec(*r["job"].split("/", 1))]
+    if pull and _head(root) != since:  # the head moved past the pull: it passed, and is counted
+        records.append(pull)
+    _append_applied(records)
     for c in plan.changes:
         if (c.project, c.job) in upgraded:
             continue  # re-recorded after an upgrade: who applied it stays (execute keeps applied_by)
@@ -742,16 +748,145 @@ def _what_changed(old: dict | None, new: dict | None) -> dict:
     return out
 
 
-def _applied_record(root: Path, c, how: str, kinds: list[str]) -> dict:
+def _applied_record(root: Path, c, how: str, kinds: list[str], since: str | None = None,
+                    pulled: set | None = None) -> dict:
     """One line of applied.jsonl for a change the tick is about to apply (the old record is read before it). `unusual`:
-    what makes it worth a look afterwards, in words (`apply.followed_kinds`); [] when nothing does."""
+    what makes it worth a look afterwards, in words, [] when nothing does: what the tick held before a trusted folder
+    followed (`apply.followed_kinds`), a program the job starts that the commit vigil last recorded (`since`) did not
+    have, and a program of the job a pull changed (`pulled`: the pulled files by their full path)."""
     from vigil import apply as applymod
 
     old = state.read_spec(c.project, c.job)
     new = c.spec if c.action != "remove" else None
+    unusual = applymod.followed_kinds(new, old)
+    progs = sorted((new or {}).get("programs") or {})
+    fresh = [p for p in progs if p not in ((old or {}).get("programs") or {}) and not _was_there(root, since, p)]
+    if fresh:
+        unusual.append("starts a new program (" + ", ".join(_in(root, p) for p in fresh[:3]) + ")")
+    by_pull = [p for p in progs if p in (pulled or ()) and p not in fresh]
+    if by_pull:
+        unusual.append("its program changed by a pull (" + ", ".join(_in(root, p) for p in by_pull[:3]) + ")")
     return {"at": state.iso(state.now()), "folder": str(root), "job": f"{c.project}/{c.job}", "action": c.action,
             "changed": _what_changed(old, new), "commit": _head(root), "arrived": how, "reflog": kinds,
-            "consent": consent_of(root), "unusual": applymod.followed_kinds(new, old)}
+            "consent": consent_of(root), "unusual": unusual}
+
+
+def _in(root: Path, path: str) -> str:
+    """A path by its place in the folder, or shortened when outside it."""
+    rel = os.path.relpath(path, root)
+    return rel if not rel.startswith("..") else _short(path)
+
+
+def _was_there(root: Path, since: str | None, path: str) -> bool:
+    """Whether the file was in the commit vigil last recorded for the folder; True when that cannot be told (no
+    commit recorded, no repository, a file outside it): only a file git shows to be new is named."""
+    if not since:
+        return True
+    try:
+        top = _git(root, "rev-parse", "--show-toplevel").stdout.strip()
+        if not top:
+            return True
+        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(top))
+        if rel.startswith(".."):
+            return True
+        return _git(root, "cat-file", "-e", f"{since}:{rel}").returncode == 0
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return True
+
+
+def _pulled_paths(root: Path, ranges: list[tuple[str, str]]) -> set[str]:
+    """The files a pull changed, by their full real path."""
+    try:
+        top = os.path.realpath(_git(root, "rev-parse", "--show-toplevel").stdout.strip() or root)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {os.path.join(top, f) for f in _pulled_files(root, ranges)}
+
+
+SEEN_DAYS = 30
+
+
+def _seen_path() -> Path:
+    return state.job_dir(PROJECT, JOB) / "seen.json"
+
+
+def remote_url(root) -> str | None:
+    """The URL the folder pulls from: its branch's upstream remote, else `origin`, else its one remote; without the
+    credentials a URL may carry (`https://user:token@host/...` reads `https://host/...`). None without a remote."""
+    root = Path(os.path.expanduser(str(root)))
+    try:
+        names = _git(root, "remote").stdout.split()
+        if not names:
+            return None
+        branch = _git(root, "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
+        name = _git(root, "config", "--get", f"branch.{branch}.remote").stdout.strip() if branch else ""
+        if name not in names:
+            name = "origin" if "origin" in names else (names[0] if len(names) == 1 else "")
+        if not name:
+            return None
+        url = _git(root, "remote", "get-url", name).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return strip_credentials(url) or None
+
+
+def strip_credentials(url: str) -> str:
+    """A remote URL without a user and password: `scheme://user:pass@host/x` reads `scheme://host/x`; an scp-like
+    `git@host:x` names no secret and stays."""
+    return re.sub(r"^([A-Za-z][A-Za-z0-9+.-]*://)[^/@]*@", r"\1", url.strip())
+
+
+def _pull_record(root: Path, how: str, kinds: list[str], ranges: list[tuple[str, str]]) -> dict:
+    """The applied.jsonl line of a pull that passes (counted, and named when unusual): the files, the commits'
+    authors, the remote; `unusual` when the remote or an author was not seen in the folder in the last 30 days (the
+    tick's `seen.json`, seeded on first sight with the remote and the authors of the folder's last 30 days of
+    history). Updates what was seen."""
+    import datetime as dt
+
+    now = state.now()
+    cutoff = now - dt.timedelta(days=SEEN_DAYS)
+    authors: list[str] = []
+    for old, new in ranges:
+        try:
+            res = _git(root, "log", "--format=%ae", f"{old}..{new}", "--")
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        authors += [a for a in res.stdout.split() if a not in authors]
+    url = remote_url(root)
+    data = state.read_json(_seen_path()) or {}
+    mine = data.get(str(root))
+    if not isinstance(mine, dict):
+        mine = {"remotes": {url: state.iso(now)} if url else {}, "authors": {}}
+        base = ranges[0][0] if ranges else "HEAD"
+        try:
+            res = _git(root, "log", f"--since={SEEN_DAYS}.days", "--format=%ae", base, "--")
+            mine["authors"] = {a: state.iso(now) for a in res.stdout.split()}
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    def seen(kind: str, key: str) -> bool:
+        try:
+            at = state.parse_iso((mine.get(kind) or {}).get(key))
+        except (TypeError, ValueError):
+            return False
+        return at is not None and at >= cutoff
+
+    unusual = []
+    new_authors = [a for a in authors if not seen("authors", a)]
+    if new_authors:
+        unusual.append(f"by an author not seen here in {SEEN_DAYS} days ({', '.join(new_authors[:3])}"
+                       + (f" and {len(new_authors) - 3} more" if len(new_authors) > 3 else "") + ")")
+    if url and not seen("remotes", url):
+        unusual.append(f"from a remote not seen here in {SEEN_DAYS} days ({url})")
+    for a in authors:
+        mine.setdefault("authors", {})[a] = state.iso(now)
+    if url:
+        mine.setdefault("remotes", {})[url] = state.iso(now)
+    data[str(root)] = mine
+    state.write_json(_seen_path(), data)
+    return {"at": state.iso(now), "folder": str(root), "job": None, "action": "pull",
+            "files": _pulled_files(root, ranges)[:50], "authors": authors[:20], "remote": url, "commit": _head(root),
+            "arrived": how, "reflog": kinds, "consent": consent_of(root), "unusual": unusual}
 
 
 def _append_applied(records: list[dict]) -> None:
@@ -764,15 +899,16 @@ def _append_applied(records: list[dict]) -> None:
             f.write(json.dumps(r, sort_keys=True) + "\n")
 
 
-def applied_summary(days: int = 1, now=None) -> dict:
-    """What the tick applied on this Mac over the last `days`, as data for the look-back: {"days", "count", "folders",
-    "jobs", "by_arrival": {"commit": n, "pull": n, ...}, "by_action": {...}, "unusual": [...]}. `unusual` lists each
-    change that arrived by pull (or by a way the reflog could not tell) or added a job, oldest first: {"at", "folder",
-    "job", "action", "arrived", "commit"}. No words: the look-back's wording comes later."""
+def applied_summary(days: int = 1, now=None, since=None) -> dict:
+    """What the tick applied on this Mac over the last `days` (or from `since` on), as data for the look-back:
+    {"days", "count", "folders", "jobs", "by_arrival": {"commit": n, "pull": n, ...}, "by_action": {...}, "unusual":
+    [...]}. `count` is every line: each job change and each pull that passed. `unusual` lists each line with unusual
+    words, oldest first: {"at", "folder", "job", "action", "arrived", "commit", "words"}, `words` the line for a
+    person (`unusual_words`)."""
     import datetime as dt
 
     now = now or state.now()
-    cutoff = now - dt.timedelta(days=days)
+    cutoff = since or now - dt.timedelta(days=days)
     out: dict = {"days": days, "count": 0, "folders": 0, "jobs": 0, "by_arrival": {}, "by_action": {}, "unusual": []}
     try:
         text = applied_path().read_text()
@@ -790,18 +926,67 @@ def applied_summary(days: int = 1, now=None) -> dict:
             at = state.parse_iso(rec.get("at"))
         except (TypeError, ValueError):
             at = None
-        if at is None or at < cutoff:
+        if at is None or at < cutoff or at > now:
             continue
         out["count"] += 1
         folders.add(rec.get("folder"))
-        jobs.add(rec.get("job"))
+        if rec.get("job"):
+            jobs.add(rec.get("job"))
         arrived, action = str(rec.get("arrived")), str(rec.get("action"))
         out["by_arrival"][arrived] = out["by_arrival"].get(arrived, 0) + 1
         out["by_action"][action] = out["by_action"].get(action, 0) + 1
-        if arrived not in ("commit", "no repository") or action == "add":
-            out["unusual"].append({k: rec.get(k) for k in ("at", "folder", "job", "action", "arrived", "commit")})
+        if rec.get("unusual"):
+            u = {k: rec.get(k) for k in ("at", "folder", "job", "action", "arrived", "commit")}
+            u["words"] = unusual_words(rec)
+            out["unusual"].append(u)
     out["folders"], out["jobs"] = len(folders), len(jobs)
     return out
+
+
+def unusual_words(rec: dict) -> str:
+    """One unusual line of the applied record in words: the folder, what (a job, or a pull) and why."""
+    what = f"a pull {'; '.join(rec.get('unusual') or [])}" if rec.get("action") == "pull" else \
+        f"{rec.get('job')}: {'; '.join(rec.get('unusual') or [])}"
+    return f"{_short(str(rec.get('folder')))}: {what}"
+
+
+def _seen_mark_path() -> Path:
+    return state.job_dir(PROJECT, JOB) / "lookback-seen.json"
+
+
+def mark_seen(now=None) -> None:
+    """`vigil status` on a terminal: the person has seen the look-back; the board drops its line."""
+    state.write_json(_seen_mark_path(), {"at": state.iso(now or state.now())})
+
+
+def lookback_lines(now=None) -> list[str]:
+    """`vigil status`'s look-back: how much the tick applied today (since local midnight) and in how many folders,
+    then each unusual one in words; [] on a day the tick applied nothing."""
+    now = now or state.now()
+    s = applied_summary(now=now, since=now.replace(hour=0, minute=0, second=0, microsecond=0))
+    if not s["count"]:
+        return []
+    out = [f"look-back: {s['count']} change{'s' if s['count'] != 1 else ''} applied in {s['folders']} "
+           f"folder{'s' if s['folders'] != 1 else ''} today"
+           + (f"; {len(s['unusual'])} worth a look:" if s["unusual"] else "")]
+    out += [f"  {_hhmm(u['at'])}  {u['words']}" for u in s["unusual"]]
+    return out
+
+
+def board_line(now=None) -> str | None:
+    """The board's one line while unusual changes are unseen: those of the last day newer than the person's last
+    `vigil status` on a terminal (`mark_seen`); None on a quiet day or once seen."""
+    now = now or state.now()
+    s = applied_summary(days=1, now=now)
+    try:
+        seen = state.parse_iso((state.read_json(_seen_mark_path()) or {}).get("at"))
+    except (TypeError, ValueError):
+        seen = None
+    fresh = [u for u in s["unusual"] if seen is None or state.parse_iso(u["at"]) > seen]
+    if not fresh:
+        return None
+    named = "; ".join(u["words"] for u in fresh[:2]) + (f"; and {len(fresh) - 2} more" if len(fresh) > 2 else "")
+    return f"{named} (`vigil status` shows them)"
 
 
 def _pinned(bare: str, path: str | None) -> bool:

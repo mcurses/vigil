@@ -4141,6 +4141,81 @@ class SyncTests(unittest.TestCase):
 
     TICK_LINE = "this folder is trusted and the change is committed, so vigil's next tick"
 
+    def _pull_from_bob(self, text: str = "echo pulled\n"):
+        """A clone that commits as bob, the folder's origin, and a pull of its change to tick.sh."""
+        up = self.tmp / "upstream"
+        if not up.exists():
+            subprocess.run(["git", "clone", "-q", str(self.proj), str(up)], check=True, capture_output=True)
+            for args in (["config", "user.email", "bob@example.invalid"], ["config", "user.name", "bob"]):
+                subprocess.run(["git", "-C", str(up), *args], check=True, capture_output=True)
+            self.git("remote", "add", "origin", f"https://ann:secret@example.invalid/shop.git")
+            self.git("config", f"remote.origin.pushurl", str(up))
+        (up / "tick.sh").write_text(text)
+        subprocess.run(["git", "-C", str(up), "commit", "-qam", "pulled change"], check=True, capture_output=True)
+        self.git("pull", "-q", "--no-rebase", str(up), "HEAD")
+
+    def _status(self, terminal: bool = False) -> str:
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config
+        from vigil.cli import main
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(config, "person_at_terminal", return_value=terminal):
+            main(["status"])
+        return out.getvalue()
+
+    def test_status_counts_today_and_names_an_unusual_pull(self):
+        """The look-back: `vigil status` says how much the tick applied today and in how many folders, and names each
+        unusual change in words: a pull by an author not seen in the folder in 30 days, a program a pull changed, a
+        program that was not there at the last apply."""
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        self._pull_from_bob()
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
+        text = self._status()
+        self.assertIn("look-back: 3 changes applied in 1 folder today; 2 worth a look:", text)
+        self.assertIn(": a pull by an author not seen here in 30 days (bob@example.invalid)", text)
+        self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
+        self.assertNotIn("secret", sync.applied_path().read_text())
+        self.assertEqual(sync.remote_url(self.proj), "https://example.invalid/shop.git")
+        # bob seen once is no longer new; a job starting a script that was not there is
+        self._pull_from_bob("echo again\n")
+        (self.proj / "new.sh").write_text("echo new\n")
+        self.commit(self.JOB.replace('"tick.sh"', '"new.sh"'))
+        sync.run_once()
+        text = self._status()
+        self.assertEqual(text.count("by an author not seen"), 1)
+        self.assertIn("demo/tick: starts a new program (new.sh)", text)
+
+    def test_the_board_line_of_unusual_changes(self):
+        """One line on the board while unusual changes are unseen: gone after `vigil status` on a terminal, and after
+        a day; a quiet day puts nothing there."""
+        import datetime as dt
+
+        from vigil import board, state, sync
+
+        def line(now=None):
+            items = board.fixes_widget([], None, None, 20, None, now)[1]["items"]
+            return [i["detail"] for i in items if i["title"] == "Applied by itself, worth a look"]
+
+        self.commit(self.JOB)
+        sync.run_once()
+        self.assertEqual(line(), [])  # a quiet day: a new job alone is nothing to look at
+        self._pull_from_bob()
+        sync.run_once()
+        self.assertEqual(len(line()), 1)
+        self.assertIn("a pull by an author not seen here in 30 days (bob@example.invalid)", line()[0])
+        self.assertEqual(line(state.now() + dt.timedelta(days=1, minutes=1)), [])  # after a day
+        self._status(terminal=False)
+        self.assertEqual(len(line()), 1)  # a session's status is not the person's look
+        self._status(terminal=True)
+        self.assertEqual(line(), [])
+
     def test_apply_off_a_terminal_says_the_tick_applies_a_trusted_committed_change(self):
         self.commit(self.JOB)
         code, err = self._apply_off_terminal()
@@ -4924,7 +4999,7 @@ class ScriptsConsentTests(unittest.TestCase):
         s = sync.applied_summary(days=1)
         self.assertEqual((s["count"], s["by_arrival"], s["by_action"]),
                          (2, {"commit": 2}, {"settings": 1, "add": 1}))
-        self.assertEqual([u["job"] for u in s["unusual"]], ["demo/feed"])  # a new job is the unusual one
+        self.assertEqual(s["unusual"], [])  # a new script job starting a committed script is nothing unusual
         self.assertEqual(sync.applied_summary(days=1, now=state.now() + dt.timedelta(days=3))["count"], 0)
 
     def test_undo_holds_the_job_until_a_terminal_apply(self):

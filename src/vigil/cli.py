@@ -831,6 +831,11 @@ def cmd_status(args) -> int:
         for f in (sync.get("report") or {}).get("folders") or []:  # a held pull: the files the person would approve
             for line in syncmod.pulled_lines(f, "  ", named=True):
                 print(line)
+    if not args.project and not args.owner:
+        for line in syncmod.lookback_lines():  # what the tick applied today, the unusual ones in words
+            print(line)
+        if config.person_at_terminal():
+            syncmod.mark_seen()  # the person saw them: the board drops its line
     _scheduler_lines(data)
     if not args.project and not args.owner:
         from vigil import holds

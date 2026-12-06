@@ -603,6 +603,11 @@ def fixes_widget(jobs: list[dict], sync: dict | None, ctx: dict | None, order: i
     if line:
         items = items + [{"title": "Waited for you", "state": "warn" if (holds or {}).get("open") else "info",
                           "detail": line.removeprefix("waited for you: ")}]
+    from vigil import sync as syncmod
+
+    unusual = syncmod.board_line(now)  # the look-back: one line while unusual changes are unseen, none on a quiet day
+    if unusual:
+        items = items + [{"title": "Applied by itself, worth a look", "state": "info", "detail": unusual}]
     return ("List", {"items": items},
             {"title": "Needs a look", "section": "now", "size": "full", "order": order, "refs": refs,
              "why": "what needs a look, whose fix it is, and the button or command that fixes it"})
