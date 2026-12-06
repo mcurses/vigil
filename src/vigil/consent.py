@@ -527,7 +527,7 @@ def standing(ranked: list[dict], where: str = "this folder", scripts: bool = Fal
     if scripts:
         return ["From now on, commits made here change script jobs as you, without asking;",
                 "a script can still start a session itself. "
-                + ("Agent jobs wait." if follow_pulls else "Pulls that bring code, and agent jobs, wait.")] \
+                + ("Agent jobs wait." if follow_pulls else "Pulls and agent jobs wait.")] \
             + ([PULLS_LINE] if follow_pulls else [])
     who = (f"Anyone who can push to {plain_text(remote, 200)} runs as you here." if remote
            else "Anyone who can commit in this folder runs as you here." if where == "this folder"

@@ -4972,7 +4972,7 @@ class ScriptsConsentTests(unittest.TestCase):
 
         self.scripts_trust()
         short = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True))
-        self.assertIn("a script can still start a session itself. Pulls that bring code, and agent jobs, wait.", short)
+        self.assertIn("a script can still start a session itself. Pulls and agent jobs wait.", short)
         self.assertNotIn("someone else's commits runs too", short)
         # the whole consent is on -v (and in --help and the README)
         text = " ".join(l.strip() for l in setupmod.trust(self.proj, print_only=True, scripts=True, verbose=True))
@@ -4982,7 +4982,7 @@ class ScriptsConsentTests(unittest.TestCase):
                       "a script can still start one itself", text)
         self.assertIn("An unattended agent job needs the full `vigil trust`", text)
         self.assertNotIn("cannot start an agent", text)
-        self.assertIn("by pull, merge or rebase waits", text)
+        self.assertIn("by pull, merge or rebase always waits", text)
         text = "\n".join(setupmod.trust(self.proj, print_only=True, scripts=True, follow_pulls=True))
         self.assertIn("code that arrives here from someone else's commits runs too", text)
 
@@ -11539,7 +11539,7 @@ class ConsentScreenTests(unittest.TestCase):
               · round  agent   daily 02:00  waits for vigil apply here: agent jobs need your look
 
               From now on, commits made here change script jobs as you, without asking;
-              a script can still start a session itself. Pulls that bring code, and agent jobs, wait.
+              a script can still start a session itself. Pulls and agent jobs wait.
 
               Trust scripts in ~/code/shop and load 1 job? [y/N]
               y yes · n no · v every detail
@@ -11608,7 +11608,7 @@ class ConsentScreenTests(unittest.TestCase):
         self.assertIn("  Anyone who can push to https://example.invalid/shop.git runs as you here.\n", text)
         self.assertNotIn("secret", text)
         self.assertIn("  From now on, whatever reaches this folder (your commits, pulls and merges)\n", text)
-        self.assertNotIn("Pulls", self.screen(d, scripts=True).split("Trust")[0].replace("Pulls that bring code", ""))
+        self.assertNotIn("Pulls", self.screen(d, scripts=True).split("Trust")[0].replace("Pulls and agent jobs", ""))
 
     def test_after_the_yes_a_job_skipped_for_a_missing_profile_is_named(self):
         d = self.folder("shop", self.TICK + self.round(extra='profile = "bob"\n'))
