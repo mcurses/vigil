@@ -86,6 +86,7 @@ def cmd_apply(args) -> int:
               "would import that code at each fire: apply with the installed vigil, or pass --from-checkout to mean it",
               file=sys.stderr)
         return 1
+    judged = syncmod.heads_now([project.root]) if tty and not yes else None  # the commit read first: the plan and the pull are judged after it
     plan = applymod.plan(project, force=args.force, by_hand=tty and not yes, check_owner=True)
     if plan.conflicts:
         _print_plan(plan, verbose=True)
@@ -105,7 +106,6 @@ def cmd_apply(args) -> int:
     # a by-hand plan skips `scoped`, so the pull is judged here: the person is shown it (it names the files) and the yes
     # takes it, also when nothing runs new code; the head is recorded past it only by that yes (`execute(person=...)`)
     pull = syncmod.pulled_hold(project.root) if tty and not yes else None
-    judged = syncmod.heads_now([project.root]) if tty and not yes else None  # the commit shown, before the question waits
     if pull:
         print(f"\n{pull}")
     if asked and not yes and not tty:
@@ -189,14 +189,14 @@ def cmd_apply_all(args) -> int:
             gone = not (Path(root) / JOB_FILE).exists()
             refused.append((where, "its job file is gone" if gone else "its job file was refused, for the reason above"))
             continue
+        if tty and not yes:
+            judged.update(syncmod.heads_now([root]))  # read before the plan and the pull are judged
         plan = applymod.plan(project, by_hand=tty and not yes, check_owner=True)
         for c in plan.changes:
             if own(c):
                 own_changes.setdefault((c.project, c.job), c)
         mine = applymod.Plan([c for c in plan.changes if not own(c)])
         pull = syncmod.pulled_hold(root) if tty and not yes and not mine.conflicts else None
-        if tty and not yes:
-            judged.update(syncmod.heads_now([root]))
         if pull:
             pulled.append(where)
         if mine.conflicts:

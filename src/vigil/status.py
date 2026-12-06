@@ -98,6 +98,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     if healthy is not None and current and (now - current).total_seconds() >= healthy:
         failures = 0  # a keepalive run alive past its restart delay is healthy; the end of the run records it so
 
+    no_consent = not crashed and hb.get("last_result") == "failed" and (
+        hb.get("last_needs") == "trust" or str(hb.get("last_error") or "").startswith("no consent for"))
     watch = _watch(sched, hb, now, running)
     if running and watch:
         # the loop runs all the time: what it does now; a watcher failing five times in a row is failing, and the
@@ -116,8 +118,9 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         st = "down"
     elif notes["next_refused"] and hb.get("last_result") in ("failed", "timeout"):
         st = "refused"  # the next run waits for the person's yes, judged now: an old failed or timed-out record does not hide it
-    elif not crashed and hb.get("last_result") == "failed" and (
-            hb.get("last_needs") == "trust" or str(hb.get("last_error") or "").startswith("no consent for")):
+    elif no_consent and late:
+        st = "late"  # launchd stopped firing it: the old refusal does not make that read as waiting for the next run
+    elif no_consent:
         st = "waiting"  # refused for lack of consent, and the folder has it now (the refused branch judged that): not failing
         before_yes = True
     elif crashed or hb.get("last_result") in ("failed", "timeout"):

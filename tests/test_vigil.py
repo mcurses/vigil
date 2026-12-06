@@ -5129,6 +5129,82 @@ class ScriptsConsentTests(unittest.TestCase):
             self.assertEqual(sync.arrival(self.proj)[0], "pull", argv)  # the second pull still holds
             self.assertIn("by pull", sync.pulled_hold(self.proj) or "")
 
+    def test_a_job_added_during_the_trust_question_is_not_loaded_by_the_yes(self):
+        """The security critic, 2026-12-06 (third run), finding 1: the yes planned the file again as it was after the wait."""
+        from vigil import setup as setupmod
+
+        self.cfg.write_text("")
+        (self.proj / "feed.sh").write_text("echo one\n")
+        (self.proj / "brief.md").write_text("go")
+        self.commit(self.JOB)
+
+        def ask(_question):
+            (self.proj / "vigil" / "jobs.toml").write_text(self.JOB + self.AGENT.format(mode="bypassPermissions"))
+            return "y"
+
+        lines = setupmod.trust(self.proj, tty=True, ask=ask)
+        self.assertNotIn("bot", "\n".join(lines))
+        self.assertIsNotNone(state.read_spec("demo", "tick"))
+        self.assertIsNone(state.read_spec("demo", "bot"))
+
+    def test_a_pull_during_the_scripts_trust_question_is_not_recorded_as_seen(self):
+        from vigil import setup as setupmod, sync
+
+        self.cfg.write_text("")
+        (self.proj / "feed.sh").write_text("echo one\n")
+        (self.proj / "brief.md").write_text("go")
+        self.commit(self.JOB)
+        shown = sync._head(self.proj)
+        other = self.tmp / "bob"
+        subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
+        for args in (["config", "user.email", "b@example.invalid"], ["config", "user.name", "bob"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+
+        def ask(_question):
+            (other / "feed.sh").write_text("echo from bob\n")
+            (other / "vigil" / "jobs.toml").write_text(self.JOB + self.AGENT.format(mode="acceptEdits"))
+            subprocess.run(["git", "-C", str(other), "commit", "-qam", "bob"], check=True, capture_output=True)
+            self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+            return "y"
+
+        setupmod.trust(self.proj, tty=True, scripts=True, ask=ask)
+        self.assertNotEqual(sync._head(self.proj), shown)
+        self.assertEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], shown)
+        self.assertIn("by pull", sync.pulled_hold(self.proj) or "")
+        self.assertIsNone(state.read_spec("demo", "bot"))
+
+    def test_a_pull_between_judging_the_pull_and_recording_the_head_still_holds(self):
+        """The security critic, 2026-12-06 (third run), finding 2: the head was read one git call after the pull was judged."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config, sync
+        from vigil.cli import main
+
+        self.pulled_helper()
+        real = sync.pulled_hold
+        other = self.tmp / "bob"
+
+        def judge_then_pull(root):
+            out = real(root)
+            subprocess.run(["git", "-C", str(other), "pull", "-q", "--no-rebase", str(self.proj), "HEAD"],
+                           check=True, capture_output=True)
+            (other / "lib.sh").write_text("echo landed between\n")
+            subprocess.run(["git", "-C", str(other), "commit", "-qam", "lib between"], check=True, capture_output=True)
+            self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+            return out
+
+        shown = sync._head(self.proj)
+        with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                mock.patch.object(sync, "pulled_hold", side_effect=judge_then_pull), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("builtins.input", return_value="y"):
+            self.assertEqual(main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml")]), 0)
+        self.assertNotEqual(sync._head(self.proj), shown)
+        self.assertEqual(json.loads(sync._heads_path().read_text())[str(self.proj)], shown)
+        self.assertIn("by pull", real(self.proj) or "")
+
     def pulled_helper_again(self):
         """A further pull of lib.sh on top of the state a terminal apply left, for a second round of the same check."""
         other = self.tmp / "bob"
@@ -6017,6 +6093,22 @@ class AgentRunTests(unittest.TestCase):
         # a run after the consent that fails for another reason is failing again
         state.update_heartbeat("demo", "daily", last_needs=None, last_error="the session exited 1")
         self.assertEqual(statusmod.job_status(spec, {spec["label"]: None}, state.now())["state"], "failing")
+
+    def test_a_late_job_with_an_old_refusal_reads_late_and_is_noted(self):
+        """The security critic, 2026-12-06 (third run), finding 3: the waiting reading ranked above late."""
+        from vigil import press, status as statusmod
+
+        spec = self.spec(permission="dontAsk")
+        old = (state.now() - dt.timedelta(days=12)).isoformat()
+        spec["applied_at"] = old
+        state.write_spec(spec)
+        state.update_heartbeat("demo", "daily", state="idle", last_result="failed", last_exit=1, consecutive_failures=1,
+                               last_start=old, last_end=old, last_needs="trust",
+                               last_error=f"no consent for dontAsk: {self.repo} not in trusted_roots")
+        self._with_trust()
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertEqual(row["state"], "late", row)
+        self.assertNotEqual(press.fix_items([row], {}, {})[0], [])
 
     def test_a_session_whose_transcript_stops_growing_is_stalled_and_stopped(self):
         self.mode("stalled")
