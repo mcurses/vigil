@@ -4945,7 +4945,7 @@ class ScriptsConsentTests(unittest.TestCase):
         (entry,) = sync.run_once()["folders"]
         self.assertEqual(entry["state"], "held", entry)
         self.assertIn("by pull", entry["detail"])
-        self.assertIn("--widen", entry["detail"])
+        self.assertNotIn("--widen", entry["detail"])
         self.assertNotIn("--follow-pulls", entry["detail"])
         self.assertEqual(state.read_spec("demo", "tick")["programs"], before)
         config._add_to_list("follow_pulls", self.proj)  # an entry written before the flag was deleted
