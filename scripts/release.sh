@@ -1,7 +1,13 @@
 #!/bin/sh
 # A release is a reinstall of what is on main. The version bump commit and the
 # notes file are the maintainer's, written before the run; the script only
-# checks them and installs.
+# checks them, has the release commit read, and installs.
+#
+# The read: `git config vigil.releaseRead '<command>'` (local, never tracked)
+# names a command that is given the commit's full sha, reviews exactly that
+# commit and exits 0 only when the review left nothing that blocks a release.
+# The script runs it and waits; without it the release says it goes out
+# unread. A change after the read means a new run of this script.
 #
 # Usage: scripts/release.sh <version> [--check]
 set -eu
@@ -44,6 +50,17 @@ git ls-files --error-unmatch "$notes" >/dev/null 2>&1 ||
 if [ "$check" = 1 ]; then
     echo "release: $version ready to install on this Mac"
     exit 0
+fi
+
+sha=$(git rev-parse HEAD)
+read_cmd=$(git config --get vigil.releaseRead || true)
+if [ -n "$read_cmd" ]; then
+    echo "release: reading $sha before the release (vigil.releaseRead); this waits for the review"
+    sh -c "$read_cmd" release-read "$sha" || fail "the read of $sha did not clear it; nothing installed"
+    [ "$(git rev-parse HEAD)" = "$sha" ] && [ -z "$(git status --porcelain)" ] ||
+        fail "the tree changed during the read of $sha; run the release again for a new read"
+else
+    echo "release: no read configured (git config vigil.releaseRead), so $sha goes out unread" >&2
 fi
 
 # every launcher imports vigil from the tool's lib/pythonX.Y/site-packages: a reinstall on another minor Python
