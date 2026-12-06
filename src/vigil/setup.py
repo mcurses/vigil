@@ -210,6 +210,10 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         raise SetupError("--follow-pulls is the person's yes on a terminal: code that arrives from someone else's commits "
                          f"runs too, and --yes cannot stand in for that: `vigil trust {config.short(folder)}"
                          f"{' --scripts' if scripts else ''} --follow-pulls`; {config.NOT_A_TERMINAL}")
+    if yes and not scripts and config.follows_scripts(folder, standing=True):
+        raise SetupError("widening a `--scripts` folder to full trust is the person's yes on a terminal: full trust follows "
+                         "pulls, agent jobs and jobs that wake a session, which `--scripts` kept waiting, and --yes cannot "
+                         f"stand in for that: `vigil trust {config.short(folder)}`; {config.NOT_A_TERMINAL}")
     if yes:
         held = held_jobs(folder, full=not scripts)
         if scripts:  # the narrower consent loads no session without the person at a terminal, as its tick does not
@@ -376,6 +380,9 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
         seen = {d: sync.trust_snapshot(d) for d in candidates}  # the bytes this question names
         if yes:
             held = {d: h for d in candidates if (h := held_jobs(d))}
+            for d in candidates:  # a `--scripts` folder: full trust follows pulls and agent jobs, which --scripts kept waiting
+                if config.follows_scripts(d, standing=True):
+                    held[d] = ["widening a `--scripts` folder to full trust is the person's yes on a terminal"] + held.get(d, [])
             candidates = [d for d in candidates if d not in held]
         if candidates:
             lines = [f"trust these {len(candidates)} folder{'s' if len(candidates) != 1 else ''}? Agent jobs there may act "
