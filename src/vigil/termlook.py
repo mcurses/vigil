@@ -10,7 +10,8 @@ import os
 import shutil
 import sys
 
-T = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tokens.json"), encoding="utf-8"))
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tokens.json"), encoding="utf-8") as _f:
+    T = json.load(_f)
 S = T["symbol"]
 
 
