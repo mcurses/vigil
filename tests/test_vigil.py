@@ -4248,9 +4248,8 @@ class SyncTests(unittest.TestCase):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
     def test_status_shows_an_unusual_row_the_board_has_dropped_whatever_its_age(self):
-        """The seen mark is a place in applied.jsonl, not a time. With no mark yet, the first row written puts the
-        mark at the line count before it, so a row nobody looked at is shown whatever its age: 25 hours on, 3 days
-        on. The board's line is for a day only."""
+        """The seen mark is a place in applied.jsonl, not a time. With no mark yet the mark is line 0, so a row nobody
+        looked at is shown whatever its age: 25 hours on, 3 days on. The board's line is for a day only."""
         import datetime as dt
         from unittest import mock
 
@@ -4259,19 +4258,33 @@ class SyncTests(unittest.TestCase):
         self.commit(self.JOB)
         self.assertFalse(sync._seen_mark_path().exists())
         sync.run_once()
-        self.assertTrue(sync._seen_mark_path().exists())  # written before the first row
+        self.assertFalse(sync._seen_mark_path().exists())  # nothing writes a mark but a status a person read
         self._pull_from_bob()
         sync.run_once()
         later = state.now() + dt.timedelta(hours=25)
         with mock.patch.object(state, "now", return_value=later):
             self.assertIsNone(sync.board_line())  # the board's line is for a day
             text = self._status()
-            self.assertIn("2 worth a look:", text)
+            self.assertIn("3 worth a look:", text)  # the first apply of the job too: no mark, so line 0
+            self.assertIn("demo/tick: starts a new program (tick.sh)", text)
             self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
         with mock.patch.object(state, "now", return_value=state.now() + dt.timedelta(days=3)):
             self.assertIsNone(sync.board_line())
             self.assertIn("demo/tick: its program changed by a pull (tick.sh)", self._status(terminal=True))
             self.assertNotIn("worth a look", self._status(terminal=True))  # shown on a terminal: now seen
+
+    def test_an_unusual_row_nobody_saw_stays_unseen_when_the_next_row_is_appended(self):
+        """No mark yet: appending an ordinary row writes no mark, so the unusual row an older vigil wrote is shown."""
+        from vigil import sync
+
+        def row(unusual):
+            return {"at": "2026-12-01T10:00:00+01:00", "folder": str(self.proj), "job": "tick", "action": "change",
+                    "arrived": "commit", "unusual": unusual}
+
+        sync._append_applied([row(["starts a new program (new.sh)"])])
+        sync._append_applied([row([])])
+        self.assertFalse(sync._seen_mark_path().exists())
+        self.assertEqual(len(sync.unseen()), 1)
 
     def test_an_old_format_mark_is_converted_to_a_line_count_once(self):
         """A mark an older vigil wrote, `{"at": time}`: the rows after that time are shown, the rows before it

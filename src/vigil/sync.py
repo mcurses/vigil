@@ -997,11 +997,6 @@ def _append_applied(records: list[dict]) -> None:
         return
     path = applied_path()
     state.ensure_dir(path.parent)
-    if not _seen_mark_path().exists():  # no mark yet: what is there now is history; every row from here on is shown
-        try:
-            mark_seen(len(path.read_text().splitlines()))
-        except OSError:
-            mark_seen(0)
     with state.private_open(path, "a") as f:  # it names folders and commits
         for r in records:
             f.write(json.dumps(r, sort_keys=True) + "\n")
@@ -1098,8 +1093,8 @@ def _seen_line(lines: list[str]) -> int | None:
 
 def unseen(now=None) -> list[dict]:
     """The unusual rows of applied.jsonl after the seen mark (`mark_seen`, a line count), whatever their age, oldest
-    first; each carries its `line` number. `_append_applied` writes the mark before the first row, so with no mark
-    (or one past the end of a file that got shorter) every unusual row there is counts."""
+    first; each carries its `line` number. With no mark (or one past the end of a file that got shorter) the mark is
+    line 0, so every unusual row there is counts; the first status printed to a person writes the mark."""
     try:
         lines = applied_path().read_text().splitlines()
     except OSError:
