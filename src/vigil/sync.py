@@ -202,7 +202,9 @@ def _code_like(path: Path) -> bool:
     if path.suffix.lower() in CODE_SUFFIXES or path.name in CODE_NAMES:
         return True
     try:
-        if path.is_file() and os.access(path, os.X_OK):
+        if not path.is_file():
+            return False
+        if os.access(path, os.X_OK):
             return True
         with open(path, "rb") as f:
             return f.read(2) == b"#!"
@@ -211,15 +213,32 @@ def _code_like(path: Path) -> bool:
 
 
 def _leading_first(root: Path, top: str, files: list[dict]) -> list[dict]:
-    """Mark the files a job is made of ("lead": the folder's gated paths, `gated_paths`; where the job file does not
-    load, every code-like file instead) and put them before the others, each group in the order it came. The screen
-    counts only the others behind "and N more files"."""
+    """Mark the files a job may run ("lead": a gated path of the folder, `gated_paths`, compared by file identity so a
+    job file's letter case does not matter, or any code-like file, `_code_like`, which covers a helper a script sources
+    or imports) and put them before the others, each group in the order it came. The screen counts only the others
+    behind "and N more files"."""
     base = Path(top) if top else root
+    gated: set[tuple[int, int]] = set()
     try:
-        gated = {os.path.realpath(p) for p in gated_paths(root, load(root / FILE))}
-        is_lead = lambda f: os.path.realpath(base / f["path"]) in gated
+        for p in gated_paths(root, load(root / FILE)):
+            try:
+                st = os.stat(p)
+                gated.add((st.st_dev, st.st_ino))
+            except OSError:
+                pass
     except Exception:
-        is_lead = lambda f: _code_like(base / f["path"])
+        pass
+
+    def is_lead(f: dict) -> bool:
+        path = base / f["path"]
+        try:
+            st = os.stat(path)
+            if (st.st_dev, st.st_ino) in gated:
+                return True
+        except OSError:
+            pass
+        return _code_like(path)
+
     for f in files:
         f["lead"] = bool(is_lead(f))
     return [f for f in files if f["lead"]] + [f for f in files if not f["lead"]]
