@@ -207,3 +207,43 @@ def installed_specs(project: str | None = None, include_unreadable: bool = False
                        f"spec.json is not this job's (label {str(spec.get('label'))[:60]!r}, not vigil.{pdir.name}.{jdir.name})")
                 out.append({"project": pdir.name, "job": jdir.name, "unreadable": why})
     return out
+
+
+def answers_path() -> Path:
+    return state_root() / "answers.jsonl"
+
+
+def log_answer(shown: dt.datetime, command: str, folder: str | None, answer: str, jobs: int) -> None:
+    """One row per y/N answer a person gave at a consent screen: when it was shown and answered, the command, the folder
+    (None for several), yes or no and how many jobs it covered. No question text, nothing typed beyond y or n. A log
+    that cannot be written never stops the answer."""
+    row = {"shown": iso(shown), "answered": iso(now()), "command": command, "folder": folder, "answer": answer,
+           "jobs": jobs}
+    try:
+        ensure_dir(state_root())
+        with private_open(answers_path(), "a") as f:
+            f.write(json.dumps(row, sort_keys=True) + "\n")
+    except OSError:
+        pass
+
+
+def answers_summary(days: int = 7, at: dt.datetime | None = None) -> dict:
+    """{"asked", "yes", "within_5s"} over the rows answered in the last `days` days."""
+    at = at or now()
+    out = {"asked": 0, "yes": 0, "within_5s": 0}
+    try:
+        lines = answers_path().read_text().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            r = json.loads(line)
+            done, shown = parse_iso(r["answered"]), parse_iso(r["shown"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if done is None or shown is None or done < at - dt.timedelta(days=days):
+            continue
+        out["asked"] += 1
+        out["yes"] += r.get("answer") == "yes"
+        out["within_5s"] += (done - shown).total_seconds() <= 5
+    return out

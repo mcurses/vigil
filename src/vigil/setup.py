@@ -245,20 +245,26 @@ def printed(screen: consent.Screen) -> list[str]:
     return [line for line in screen if line.strip() != T["word"]["key_hint"]]
 
 
-def _asked(build, ask) -> bool:
-    """Show a consent screen and ask; `v` shows every detail and asks again."""
+def _asked(build, ask, command: str = "", folder: str | None = None, jobs: int = 0) -> bool:
+    """Show a consent screen and ask; `v` shows every detail and asks again. The one place a y/N question is asked
+    (`vigil apply` asks through it too): a yes or no is logged (`state.log_answer`: when it was shown and answered,
+    the command, the folder, how many jobs); `v` is not an answer, and no answer at all (end of input) is not logged."""
     screen, verbose = build(False), False
     while True:
         screen.show()
         sys.stdout.flush()
+        shown = state.now()
         try:
             answer = ask("  ").strip().lower()
         except EOFError:
-            answer = ""
+            return False
         if answer in ("v", "-v") and not verbose:
             screen, verbose = build(True), True
             continue
-        return answer in ("y", "yes")
+        said = answer in ("y", "yes")
+        if command:
+            state.log_answer(shown, command, folder, "yes" if said else "no", jobs)
+        return said
 
 
 def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool | None = None, ask=input,
@@ -333,7 +339,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
                          f"words (`vigil trust --print` gives the words; script jobs and attended modes only); "
                          f"{config.NOT_A_TERMINAL}.\n" + "\n".join(printed(build(verbose))))
-    elif not _asked(lambda v: build(v or verbose), ask):
+    elif not _asked(lambda v: build(v or verbose), ask, "trust", str(folder), len(jobs)):
         s = consent.Screen()  # under the question it answers: the result alone, no second title
         s.result("same", "nothing changed")
         s.line()
@@ -407,7 +413,8 @@ def trust_widen(tty: bool | None = None, ask=input) -> consent.Screen:
         s.result("same", "nothing to widen", "no folder is trusted for scripts only")
         s.line()
         return s
-    if not _asked(lambda v: widen_screen(folders), ask):
+    if not _asked(lambda v: widen_screen(folders), ask, "trust", str(folders[0]) if len(folders) == 1 else None,
+                     sum(len(preview(d / JOB_FILE)) for d in folders)):
         s = consent.Screen()
         s.result("same", "nothing changed")
         s.line()
@@ -751,7 +758,8 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                 out += [line for line in build(verbose, asking=False) if line]
                 agreed = True
             else:
-                agreed = _asked(lambda v: build(v or verbose), ask)
+                agreed = _asked(lambda v: build(v or verbose), ask, "setup", str(candidates[0]) if len(candidates) == 1 else None,
+                                sum(len(previews[d]) for d in candidates))
             if agreed:
                 for d in candidates:
                     try:

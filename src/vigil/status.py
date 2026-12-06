@@ -295,7 +295,7 @@ def collect(project: str | None = None, owner: str | None = None) -> dict:
             "launchctl": "ok" if loaded is not None else "unavailable",
             "scheduler": {"name": backend.name(), "notes": backend.notes()}, "jobs": jobs,
             "sync": {"on": sync.connected() is not None, "report": sync.last_report()},
-            "holds": holds.summary()}
+            "holds": holds.summary(), "answers_7d": state.answers_summary(7, now)}
 
 
 def mark_recorded_shown(project: str, job: str) -> None:

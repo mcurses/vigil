@@ -288,20 +288,12 @@ def _apply_marks(changes, folders: list[str], command: str) -> list[dict]:
     return consent.marks(views, reaches_protected=bool(views) and bool(interp.binary("granted")), command=command)
 
 
-def _ask_screen(build) -> bool:
-    """Show a plan and ask; `v` shows every detail and asks again."""
-    verbose = False
-    while True:
-        build(verbose).show()
-        sys.stdout.flush()
-        try:
-            answer = input("  ").strip().lower()
-        except EOFError:
-            answer = ""
-        if answer in ("v", "-v") and not verbose:
-            verbose = True
-            continue
-        return answer in ("y", "yes")
+def _ask_screen(build, command: str, folder: str | None, jobs: int) -> bool:
+    """Show a plan and ask; `v` shows every detail and asks again. The question is asked, and its answer logged, by
+    `setup._asked`, the one place."""
+    from vigil import setup as setupmod
+
+    return setupmod._asked(build, input, command, folder, jobs)
 
 
 def _after_rows(s, plan, done: list[str], home: str | None) -> int:
@@ -426,7 +418,7 @@ def cmd_apply(args) -> int:
     if (asked or pull) and not yes and tty:
         n = sum(1 for c in plan.changes if c.action in ("add", "update", "settings", "remove"))
         words = f"Load {n} job{'s' if n != 1 else ''} in {where}" if n else f"Take the pulled change in {where}"
-        if not _ask_screen(lambda v: screen(v or verbose, words)):
+        if not _ask_screen(lambda v: screen(v or verbose, words), "apply", str(project.root), n):
             _fail(f"apply {where}", "nothing applied")
             return 1
     else:
@@ -641,7 +633,7 @@ def cmd_apply_all(args) -> int:
                                  if c.action in ("add", "update", "settings", "remove"))
         words = (f"Load {'these ' if k != 1 else 'this '}{k} job{'s' if k != 1 else ''} in {n} folder{'s' if n != 1 else ''}" if k
                  else f"Take the pulled change{'s' if len(pulled) != 1 else ''} in {', '.join(w for w, _p, _d in pulled)}")
-        if not _ask_screen(lambda v: screen(v or verbose, words)):
+        if not _ask_screen(lambda v: screen(v or verbose, words), "apply", None, k):
             _fail("apply --all", "nothing applied")
             return 1
     else:

@@ -5056,6 +5056,37 @@ class ScriptsConsentTests(unittest.TestCase):
         (ep,) = holds._episodes(holds._lines("demo", "tick"))
         self.assertEqual((ep["cause"], ep["ended_by"]), ("held_change", "apply"))
 
+    def test_a_yes_and_a_no_each_write_one_row_to_the_answer_log_and_status_counts_them(self):
+        """One row per y/N answer: when it was shown and answered, the command, the folder, yes or no, the jobs; `v`
+        is not an answer, a refusal without a terminal writes nothing, and `status --json` counts the last 7 days."""
+        import contextlib
+        import io
+
+        from vigil import setup as setupmod, status as statusmod
+
+        self.cfg.write_text("")
+        (self.proj / "feed.sh").write_text("echo one\n")
+        (self.proj / "brief.md").write_text("go")
+        self.commit(self.JOB)
+        log = state.answers_path()
+        with self.assertRaises(setupmod.SetupError):
+            setupmod.trust(self.proj, tty=False, scripts=True)
+        self.assertFalse(log.exists())
+        answers = iter(["v", "n"])
+        with contextlib.redirect_stdout(io.StringIO()):
+            setupmod.trust(self.proj, tty=True, scripts=True, ask=lambda _p: next(answers))
+            setupmod.trust(self.proj, tty=True, scripts=True, ask=lambda _p: "y")
+        rows = [json.loads(line) for line in log.read_text().splitlines()]
+        self.assertEqual([r["answer"] for r in rows], ["no", "yes"])
+        self.assertEqual({k for k in rows[0]}, {"shown", "answered", "command", "folder", "answer", "jobs"})
+        self.assertEqual((rows[0]["command"], rows[0]["folder"], rows[0]["jobs"]), ("trust", str(self.proj), 1))
+        self.assertEqual(oct(log.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(statusmod.collect(None, None)["answers_7d"], {"asked": 2, "yes": 1, "within_5s": 2})
+        old = dict(rows[0], answered="2020-01-01T00:00:10+00:00", shown="2020-01-01T00:00:00+00:00")
+        with open(log, "a") as f:
+            f.write(json.dumps(old) + "\n")
+        self.assertEqual(statusmod.collect(None, None)["answers_7d"]["asked"], 2)  # older than 7 days: not counted
+
     def test_widen_moves_every_scripts_folder_to_full_trust_on_a_terminal_only(self):
         """`vigil trust --widen`: one screen naming each --scripts folder, its jobs and who can push to it, one
         question; the yes moves the folder into trusted_roots and out of follow_scripts and follow_pulls. Without a
