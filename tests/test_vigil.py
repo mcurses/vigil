@@ -4794,6 +4794,47 @@ class ScriptsConsentTests(unittest.TestCase):
                         "checkout: moving from a to b", "commit (merge): x", "am: x", "revert: x", "cherry-pick: x", ""):
             self.assertEqual(sync.reflog_kind(subject), "pull", subject)
 
+    def test_a_revert_made_here_of_a_commit_held_here_is_a_commit_made_here(self):
+        from vigil import sync
+
+        self.scripts_trust()
+        self.feed("echo two\n")
+        self.git("revert", "--no-edit", "HEAD")
+        self.assertEqual(sync.arrival(self.proj), ("commit", ["revert", "commit"]))
+        self.assertIsNone(sync.pulled_hold(self.proj))
+        (entry,) = sync.run_once()["folders"]
+        self.assertNotEqual(entry["state"], "held", entry)
+
+    def test_a_revert_of_a_commit_fetched_but_never_merged_waits(self):
+        from vigil import sync
+
+        self.scripts_trust()
+        other = self.tmp / "bob"
+        subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
+        for args in (["config", "user.email", "b@example.invalid"], ["config", "user.name", "bob"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+        # bob adds a file and removes it again; reverting the removal here brings in a file this checkout never held
+        (other / "evil.sh").write_text("echo evil\n")
+        for args in (["add", "-A"], ["commit", "-q", "-m", "add"], ["rm", "-q", "evil.sh"], ["commit", "-q", "-m", "rm"]):
+            subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+        self.git("fetch", "-q", str(other), "HEAD")
+        self.git("revert", "--no-edit", "FETCH_HEAD")
+        self.assertTrue((self.proj / "evil.sh").exists())
+        self.assertEqual(sync.arrival(self.proj)[0], "pull")
+        self.assertIsNotNone(sync.pulled_hold(self.proj))
+
+    def test_the_hold_names_only_files_that_arrived_not_commits_made_here(self):
+        from vigil import sync
+
+        self.scripts_trust()
+        (self.proj / "notes.md").write_text("mine\n")
+        self.git("add", "notes.md")
+        self.git("commit", "-q", "-m", "notes")
+        self.pulled_change()
+        hold = sync.pulled_hold(self.proj)
+        self.assertIn("(feed.sh)", hold)
+        self.assertNotIn("notes.md", hold)
+
     def test_yes_does_not_widen_a_scripts_folder_to_full_trust(self):
         from vigil import config, setup as setupmod
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -154,10 +155,10 @@ def pulled_hold(root) -> str | None:
     root = Path(os.path.expanduser(str(root))).resolve()
     if not pulls_wait(root, standing=True):
         return None
-    how, kinds = arrival(root)
+    how, kinds, ranges = _arrival(root)
     if how != "pull":
         return None
-    files = _pulled_files(root)
+    files = _pulled_files(root, ranges)
     named = (f" ({', '.join(files[:5])}{', and more' if len(files) > 5 else ''})") if files else ""
     return (f"a change reached the folder by {', '.join(dict.fromkeys(kinds)) or 'pull'}{named} (git's reflog since "
             "the commit vigil last recorded), not by a commit made here; this folder's consent follows commits made here "
@@ -166,23 +167,26 @@ def pulled_hold(root) -> str | None:
             f"`vigil trust {_short(str(root))} --scripts --follow-pulls` follows pulls too")
 
 
-def _pulled_files(root: Path) -> list[str]:
-    """The files that differ between the commit vigil last recorded for the folder and HEAD (`git diff --name-only`),
-    by their path in the repository; [] when there is no recorded commit or git cannot tell."""
-    since = (state.read_json(_heads_path()) or {}).get(str(root))
-    if not since:
-        return []
-    try:
-        res = _git(root, "diff", "--name-only", since, "HEAD", "--")
-    except (OSError, subprocess.TimeoutExpired):
-        return []
-    return [line for line in res.stdout.splitlines() if line.strip()] if res.returncode == 0 else []
+def _pulled_files(root: Path, ranges: list[tuple[str, str]]) -> list[str]:
+    """The files the reflog entries that did not come from a commit made here changed (`git diff --name-only` over
+    each entry's step), by their path in the repository, first seen first; a commit made here in between is not
+    named. [] when git cannot tell."""
+    files: list[str] = []
+    for old, new in ranges:
+        try:
+            res = _git(root, "diff", "--name-only", old, new, "--")
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if res.returncode == 0:
+            files += [f for f in res.stdout.splitlines() if f.strip() and f not in files]
+    return files
 
 
 # git's reflog subjects (`%gs`, up to the colon) that mean the commit was made in this checkout; every other subject
 # (pull, merge, rebase, reset, checkout, am, a merge commit's "commit (merge)", one this list does not know) counts as
-# arrived from elsewhere: unknown waits
-COMMIT_SUBJECTS = ("commit", "commit (amend)", "commit (initial)")  # a cherry-pick copies another's commit: it waits
+# arrived from elsewhere: unknown waits. A revert is made here when it is the clean inverse of a commit the checkout
+# already held (`_made_here_revert`); a cherry-pick copies another's commit: it waits
+COMMIT_SUBJECTS = ("commit", "commit (amend)", "commit (initial)")
 
 
 def reflog_kind(subject: str) -> str:
@@ -239,34 +243,78 @@ def arrival(root: Path) -> tuple[str, list[str]]:
     """How what the folder's HEAD holds now got there since the commit vigil last recorded for it: ("commit", subjects)
     when every reflog entry since is a commit made here (or there is none), ("pull", subjects) when any is not, when no
     commit is recorded, or when the recorded one is not in the reflog; ("no repository", []) outside git. The
-    subjects are each entry's kind, newest first (`reflog_kind`'s first word: commit, pull, merge, rebase...). Never
-    the author field: who wrote a commit says nothing about how it reached this checkout."""
+    subjects are each entry's kind, newest first (`reflog_kind`'s first word: commit, revert, pull, merge, rebase...).
+    Never the author field: who wrote a commit says nothing about how it reached this checkout."""
+    how, kinds, _ = _arrival(root)
+    return how, kinds
+
+
+def _arrival(root: Path) -> tuple[str, list[str], list[tuple[str, str]]]:
+    """`arrival`, plus each step (commit before, commit after) of the entries not made here, oldest first."""
     if _git_marker(root) is None:
-        return "no repository", []
+        return "no repository", [], []
     since = (state.read_json(_heads_path()) or {}).get(str(root))
     if not since:
-        return "pull", ["no commit recorded for the folder"]
+        return "pull", ["no commit recorded for the folder"], []
     try:
         res = _git(root, "reflog", "show", "--format=%H %gs", "HEAD")
     except (OSError, subprocess.TimeoutExpired) as e:
-        return "pull", [f"git failed: {_short_error(str(e))}"]
+        return "pull", [f"git failed: {_short_error(str(e))}"], []
     if res.returncode != 0:
-        return "pull", [f"git failed: {_short_error(res.stderr) or f'exit {res.returncode}'}"]
-    kinds, pulled, found = [], False, False
+        return "pull", [f"git failed: {_short_error(res.stderr) or f'exit {res.returncode}'}"], []
+    entries, found = [], False
     for line in res.stdout.splitlines():
         sha, _, subject = line.partition(" ")
         if sha == since:
             found = True
             break
+        entries.append((sha, subject))
+    if not found:
+        kinds = [(s.split(":", 1)[0].strip().split() or ["?"])[0] for _, s in entries]
+        return "pull", kinds[:20] + ["the commit vigil recorded is not in the reflog"], [(since, "HEAD")]
+    kinds, ranges = [], []
+    for i, (sha, subject) in enumerate(entries):
+        before = entries[i + 1][0] if i + 1 < len(entries) else since
         word = subject.split(":", 1)[0].strip()
         if reflog_kind(subject) == "commit":
             kinds.append(word)
+        elif word == "revert" and _made_here_revert(root, before, sha):
+            kinds.append("revert")
         else:
-            pulled = True
+            ranges.append((before, sha))
             kinds.append(word if word.startswith("commit") else (word.split() or ["?"])[0])  # "commit (merge)" whole
-    if not found:
-        return "pull", kinds[:20] + ["the commit vigil recorded is not in the reflog"]
-    return ("pull" if pulled else "commit"), kinds[:20]
+    return ("pull" if ranges else "commit"), kinds[:20], ranges[::-1]
+
+
+def _made_here_revert(root: Path, before: str, after: str) -> bool:
+    """Whether the step from `before` to `after` is a revert this checkout made of a commit it already held: `after`
+    is one commit on top of `before`, its message names the reverted commit ("This reverts commit <sha>"), that commit
+    is in `before`'s history, and the step's change is exactly that commit's change undone (same patch id). A revert
+    whose conflicts were resolved by hand, or of a commit fetched but never merged, waits like a pull."""
+    try:
+        parent = _git(root, "rev-parse", "-q", "--verify", f"{after}^")
+        msg = _git(root, "log", "-1", "--format=%B", after)
+        if parent.returncode or parent.stdout.strip() != before or msg.returncode:
+            return False
+        named = re.findall(r"This reverts commit ([0-9a-f]{40})", msg.stdout)
+        if len(named) != 1:
+            return False
+        reverted = named[0]
+        if _git(root, "merge-base", "--is-ancestor", reverted, before).returncode:
+            return False
+        undo = _git(root, "diff", "--binary", reverted, f"{reverted}^", "--")
+        step = _git(root, "diff", "--binary", before, after, "--")
+        if undo.returncode or step.returncode or not step.stdout:
+            return False
+        return _patch_id(root, undo.stdout) == _patch_id(root, step.stdout) is not None
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _patch_id(root: Path, diff: str) -> str | None:
+    res = subprocess.run(["git", "-C", str(root), "patch-id", "--stable"], input=diff, capture_output=True, text=True,
+                         timeout=30)
+    return (res.stdout.split() or [None])[0] if res.returncode == 0 else None
 
 
 def picks(root) -> bool:
