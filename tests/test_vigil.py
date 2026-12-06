@@ -1536,7 +1536,10 @@ class ApplyTests(unittest.TestCase):
         lines = out.getvalue().splitlines()
         ago = r"committed \d+ seconds? ago"  # two reads of git's relative time may fall either side of a second
         self.assertEqual(re.sub(ago, "", lines[0]), re.sub(ago, "", row["stopped"]))  # before the table
-        self.assertTrue(lines[1].startswith("JOB"), lines[1])
+        # then the changed file under its heading, then the table
+        self.assertEqual(lines[1], "  Changed since your last apply (demo/plain)")
+        self.assertRegex(lines[2], r'^  ~ tick\.sh  \+1 −1  "two" by ')
+        self.assertTrue(lines[3].startswith("JOB"), lines[3])
         self.assertNotIn("drift:", out.getvalue())  # said once
         item = board_press_items([row])[0]
         self.assertIn(row["stopped"], item["detail"])
@@ -5302,6 +5305,214 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertIsNone(agent)
         self.assertIn("by pull", why or "")
         self.assertFalse(sync.tick_would_apply(load(self.proj / "vigil" / "jobs.toml")))
+
+
+class PulledScreenTests(unittest.TestCase):
+    """The apply question for a held pull, and for a job's own changed code: it leads with what a yes takes, one line
+    per file (path, +A −D, the commit's subject, author and when), then why it asks, then one line each for yes and
+    no; the same file lines under their heading in `vigil status` and the tick's notes."""
+
+    JOB = ScriptsConsentTests.JOB
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.proj = self.tmp / "shop"
+        (self.proj / "vigil").mkdir(parents=True)
+        self.cfg = self.tmp / "config.toml"
+        self.cfg.write_text("")
+        env = {"VIGIL_STATE_DIR": str(self.tmp / "state"), "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+               "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp)), "VIGIL_CONFIG": str(self.cfg),
+               "HOME": str(self.tmp), "NO_COLOR": "1"}
+        self._old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.addCleanup(self._restore)
+        self.git("init", "-q")
+        self.git("config", "user.email", "ann@example.invalid")
+        self.git("config", "user.name", "ann")
+        (self.proj / "feed.sh").write_text("echo one\n")
+        (self.proj / "vigil" / "jobs.toml").write_text(self.JOB)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "jobs")
+        self.file = str(self.proj / "vigil" / "jobs.toml")
+
+    def _restore(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def git(self, *args, where: Path | None = None):
+        subprocess.run(["git", "-C", str(where or self.proj), *args], check=True, capture_output=True)
+
+    def trust_scripts(self):
+        from vigil import setup as setupmod
+
+        setupmod.trust(self.proj, yes=True, tty=False, scripts=True)
+
+    def bring(self, commits: list[tuple[dict, str, str]]):
+        """Commits made in another clone, each (files, subject, author), that reach shop by `git pull`."""
+        other = self.tmp / "demo"
+        if not other.exists():
+            subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
+            self.git("config", "user.email", "bob@example.invalid", where=other)
+        for files, subject, author in commits:
+            for name, text in files.items():
+                (other / name).parent.mkdir(parents=True, exist_ok=True)
+                (other / name).write_text(text)
+            self.git("add", "-A", where=other)
+            self.git("-c", f"user.name={author}", "commit", "-q", "-m", subject, where=other)
+        self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+
+    def ask(self, answers=("n",), width: int | None = None) -> str:
+        """The apply question as a person at a terminal sees it, plain; `width`: a terminal that many columns wide."""
+        from vigil import config, termlook
+        from vigil.cli import main
+
+        class Tty(io.StringIO):
+            def isatty(self):
+                return width is not None
+
+        out = Tty()
+        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(io.StringIO()), mock.patch("builtins.input", side_effect=list(answers)), \
+                mock.patch.object(termlook.shutil, "get_terminal_size",
+                                  return_value=os.terminal_size((width or 100, 24))):
+            main(["apply", "-f", self.file])
+        return out.getvalue()
+
+    @staticmethod
+    def section(out: str, heading: str) -> list[str]:
+        """The lines under a heading, up to the first blank line."""
+        lines = out.splitlines()
+        at = next(i for i, line in enumerate(lines) if line.strip().startswith(heading))
+        rest = lines[at + 1:]
+        return rest[:rest.index("")] if "" in rest else rest
+
+    TIME = r"today \d\d:\d\d"
+
+    def test_a_pulled_file_reads_with_its_subject_author_and_time_then_why_yes_and_no(self):
+        self.trust_scripts()
+        self.bring([({"lib.sh": "echo from bob\n"}, "Fix the retry loop", "bob")])
+        out = self.ask()
+        lines = out.splitlines()
+        self.assertRegex(lines[3], r"^  Pulled into this folder, not written here ─+ 1 file$")  # it leads
+        self.assertEqual(len(self.section(out, "Pulled into this folder")), 1)
+        self.assertRegex(self.section(out, "Pulled into this folder")[0],
+                         rf'^  \+ lib\.sh  \+1 −0  "Fix the retry loop" by bob, {self.TIME}$')
+        self.assertIn("  !  These files came by pull, not by a commit made here, and this folder's consent covers only",
+                      lines)
+        at = lines.index("  No: every job of this folder waits until you apply.")
+        self.assertEqual(lines[at - 1], "  Yes: every job of this folder runs with these files, its scheduled runs too.")
+        self.assertIn("[y/N]", lines[at + 2])
+        self.assertNotIn("git's reflog", out)  # the long sentence went to `-v`
+        self.assertIn("git's reflog", self.ask(("v", "n")))
+
+    def test_a_file_touched_by_three_pulled_commits_is_one_line(self):
+        self.trust_scripts()
+        self.bring([({"lib.sh": "a\n"}, "one", "ann"), ({"lib.sh": "a\nb\nc\n"}, "two", "cid"),
+                    ({"lib.sh": "b\nc\nd\n"}, "three", "bob")])
+        (line,) = self.section(self.ask(), "Pulled into this folder")
+        self.assertRegex(line, rf'^  \+ lib\.sh  \+3 −0  in 3 commits, latest "three" by bob, {self.TIME}$')
+
+    def test_twelve_pulled_files_show_eight_then_a_count_and_v_shows_all(self):
+        self.trust_scripts()
+        self.bring([({f"f{i:02}.sh": "x\n" * i for i in range(12)}, "many", "bob")])
+        out = self.ask()
+        self.assertRegex(out.splitlines()[3], r"12 files$")
+        lines = self.section(out, "Pulled into this folder")
+        self.assertEqual([line.split()[1] for line in lines[:8]], [f"f{i:02}.sh" for i in range(8)])
+        self.assertEqual(lines[8:], ["  · and 4 more files: `vigil apply -v`"])
+        second = self.ask(("v", "n")).split("[y/N]")[1]
+        self.assertEqual(len(self.section(second, "Pulled into this folder")), 12)
+
+    def test_a_jobs_own_changed_code_in_a_folder_without_consent(self):
+        from vigil import runner
+        from vigil.cli import main
+
+        self.ask(("y",))  # the person's first apply records feed.sh
+        (self.proj / "feed.sh").write_text("echo two\necho more\n")
+        out = self.ask()
+        self.assertEqual(self.section(out, "Changed since your last apply"),
+                         ["  ~ feed.sh  +2 −1  changed since your last apply, not committed"])
+        lines = out.splitlines()
+        self.assertRegex(lines[3], r"^  Changed since your last apply ─+ 1 file$")
+        at = lines.index("  No: tick does not run until you apply.")
+        self.assertEqual(lines[at - 1], "  Yes: tick runs this code from now on.")
+        self.assertNotIn("Pulled into", out)
+        # committed since the last apply: the commit says who and when
+        self.git("-c", "user.name=cid", "commit", "-qam", "Feed twice")
+        (line,) = self.section(self.ask(), "Changed since your last apply")
+        self.assertRegex(line, rf'^  ~ feed\.sh  \+2 −1  "Feed twice" by cid, {self.TIME}$')
+        # `vigil status` shows the stopped job's changed file under its heading
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            runner.run_job(state.read_spec("demo", "tick"), "schedule")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        lines = out.getvalue().splitlines()
+        at = lines.index("  Changed since your last apply (demo/tick)")
+        self.assertRegex(lines[at + 1], rf'^  ~ feed\.sh  \+2 −1  "Feed twice" by cid, {self.TIME}$')
+
+    def test_the_heading_stands_above_pulled_files_in_status_and_the_ticks_notes(self):
+        from vigil import sync
+        from vigil.cli import main
+
+        self.trust_scripts()
+        self.bring([({"lib.sh": "echo from bob\n"}, "Fix the retry loop", "bob")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            main(["sync", "on"])
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "held")
+        for argv, heading in ((["sync"], "    Pulled into this folder, not written here"),
+                              (["status"], "  Pulled into this folder, not written here (~/shop)")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(argv)
+            lines = out.getvalue().splitlines()
+            at = lines.index(heading)
+            self.assertRegex(lines[at + 1], rf'^ +\+ lib\.sh  \+1 −0  "Fix the retry loop" by bob, {self.TIME}$', argv)
+        # the board's item leaves the Mac: it names no author or subject
+        self.assertNotIn("bob", json.dumps(sync.attention(sync.last_report())))
+
+    def test_a_subject_and_author_are_cleaned_and_a_long_subject_is_cut(self):
+        self.trust_scripts()
+        self.bring([({"a.sh": "1\n"}, "ann\u202egnp.exe\u200b fix\x1b[31m red", "b\u2066ob"),
+                    ({"b.sh": "2\n"}, "x" * 200, "bob")])
+        lines = self.section(self.ask(), "Pulled into this folder")
+        for bad in ("\u202e", "\u200b", "\x1b", "\u2066"):
+            self.assertNotIn(bad, "".join(lines))
+        self.assertIn('"anngnp.exe fix[31m red" by bob', lines[0])
+        subject = re.search(r'"(x+…)" by bob', lines[1])
+        self.assertIsNotNone(subject, lines[1])
+        self.assertLessEqual(len(subject.group(1)), 36)
+        self.assertRegex(lines[1], rf"{self.TIME}$")  # cut, never wrapped: the time ends the line
+
+    def test_the_question_fits_80_and_100_columns(self):
+        self.trust_scripts()
+        deep = "shop/demo/shop/demo/shop/demo/shop/demo/lib.sh"
+        self.bring([({deep: "a\n", "b.sh": "b\n"}, "y" * 200, "bob"), ({deep: "a\nb\n"}, "z" * 120, "cid" * 9)])
+        for width in (80, 100):
+            out = self.ask(width=width)
+            self.assertIn("Pulled into this folder, not written here", out)
+            self.assertIn("No: every job of this folder waits until you apply.", out)
+            for line in out.splitlines():
+                self.assertLessEqual(len(line), width, (width, line))
+            for line in self.section(out, "Pulled into this folder"):
+                self.assertRegex(line, rf"{self.TIME}$", width)
+        (self.proj / "feed.sh").write_text("echo " + "q" * 300 + "\n")
+        self.git("-c", "user.name=" + "ann" * 20, "commit", "-qam", "w" * 300)
+        for width in (80, 100):
+            for line in self.ask(width=width).splitlines():
+                self.assertLessEqual(len(line), width, (width, line))
+
+    def test_when_words(self):
+        from vigil import sync
+
+        now = dt.datetime(2026, 12, 6, 15, 0).astimezone()
+        at = lambda *a: int(dt.datetime(*a).astimezone().timestamp())
+        self.assertEqual(sync.when_words(at(2026, 12, 6, 14, 41), now), "today 14:41")
+        self.assertEqual(sync.when_words(at(2026, 12, 5, 9, 2), now), "yesterday 09:02")
+        self.assertEqual(sync.when_words(at(2026, 11, 30, 9, 2), now), "2026-11-30")
 
 
 class AddDirTests(unittest.TestCase):

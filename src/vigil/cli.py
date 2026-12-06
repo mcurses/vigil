@@ -161,6 +161,79 @@ def _changed_code(asked) -> str:
     return "; ".join(parts)
 
 
+def _file_section(s, heading: str, files: list[dict], verbose: bool, own: bool = False) -> None:
+    """What a yes takes, file by file, under its heading: one line each (path, +A −D, the commit's subject, author and
+    when), at most FILES_SHOWN of them unless verbose, then the count with the command that shows them all."""
+    rows = syncmod.file_rows(files, own=own)
+    keep = rows if verbose else rows[:syncmod.FILES_SHOWN]
+    s.heading(heading, right=f"{len(rows)} file{'s' if len(rows) != 1 else ''}")
+    if keep:
+        s.table([r[0] for r in keep], [list(r[1:]) for r in keep])
+    if len(rows) > len(keep):
+        s.more(f"and {len(rows) - len(keep)} more files: `vigil apply -v`")
+    s.line()
+
+
+def _pulled_section(s, detail: dict, verbose: bool) -> None:
+    if detail.get("files"):
+        _file_section(s, syncmod.PULLED_HEADING, detail["files"], verbose)
+        return
+    from vigil.consent import plain_text
+
+    s.heading(syncmod.PULLED_HEADING)
+    s.more(f"which files cannot be told: {plain_text(detail.get('unknown') or '?', 120)}")
+    s.line()
+
+
+def _pulled_why(details: list[dict]) -> str:
+    """The one sentence why a pull is asked about: how it came, and what the folder's consent covers."""
+    how = ", ".join(dict.fromkeys(h for d in details for h in d["how"].split(", "))) or "pull"
+    whose = "this folder's" if len(details) == 1 else "these folders'"
+    return (f"These files came by {how}, not by a commit made here, and {whose} consent covers only commits made "
+            "here: any of its jobs may run them.")
+
+
+def _own_code(asked, pulled: dict | None) -> tuple[list[dict], list[str]]:
+    """The programs of the asked jobs that changed since the last apply (`sync.own_code_entries`), one entry per file,
+    a file the pull already shows left out; and the jobs that run them."""
+    seen = {os.path.realpath(os.path.join(pulled.get("top") or "", f["path"])) for f in (pulled or {}).get("files") or []}
+    files, jobs = [], []
+    for c in asked:
+        if c.action not in ("update", "settings") or not c.spec:
+            continue
+        old = (state.read_spec(c.project, c.job) or {}).get("programs") or {}
+        entries = syncmod.own_code_entries(c.spec.get("root"), old, c.spec.get("programs") or {})
+        root = c.spec.get("root") or ""
+        for e in entries:
+            where = os.path.realpath(os.path.join(root, e["path"]))
+            if where in seen:
+                continue
+            seen.add(where)
+            files.append(e)
+            jobs.append(c.job)
+    return files, list(dict.fromkeys(jobs))
+
+
+def _who(names: list[str]) -> str:
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names) if len(names) <= 3 \
+        else f"{len(names)} jobs"
+
+
+def _yes_no(s, pulled: bool, own_jobs: list[str]) -> None:
+    """One line for what a yes does, one for what a no leaves, for a pull or a job's own changed code."""
+    if pulled:
+        s.line("Yes: every job of this folder runs with these files, its scheduled runs too.")
+        s.line("No: every job of this folder waits until you apply.")
+    elif own_jobs:
+        who = _who(own_jobs)
+        one = len(own_jobs) == 1
+        s.line(f"Yes: {who} run{'s' if one else ''} this code from now on.")
+        s.line(f"No: {who} do{'es' if one else ''} not run until you apply.")
+    else:
+        return
+    s.line()
+
+
 def _apply_marks(changes, folders: list[str], command: str) -> list[dict]:
     """The marked lines of an apply: what the jobs that run new code may do without asking, and protected data for
     every job while vigil's granted interpreter is installed."""
@@ -258,6 +331,11 @@ def cmd_apply(args) -> int:
     def screen(v: bool, asking: str | None = None) -> consent.Screen:
         s = consent.Screen()
         s.title("vigil", f"apply {where}")
+        if asking is not None:  # what a yes takes leads the screen: the files, then the jobs
+            if pulled:
+                _pulled_section(s, pulled, v)
+            if own_files:
+                _file_section(s, syncmod.CHANGED_HEADING, own_files, v, own=True)
         if not plan.changes:
             s.more("no jobs")
         _plan_rows(s, plan, project.name, v or bool(plan.conflicts))
@@ -268,14 +346,18 @@ def cmd_apply(args) -> int:
             s.line()
             return s
         ranked = _apply_marks(asked, [where], f"vigil apply -v")
-        if pull:
-            ranked.insert(0, {"rank": 0, "text": consent_plain(pull), "names": [], "kind": "a pulled change"})
+        if pulled:
+            ranked.insert(0, {"rank": 0, "text": _pulled_why([pulled]), "names": [], "kind": "a pulled change"})
         from vigil import setup as setupmod
 
         setupmod.caution(s, ranked, "vigil apply -v", v)
         if changed := _changed_code(asked):
             s.note(consent_plain(changed))
             s.line()
+        if v and pull:
+            s.note(consent_plain(pull))
+            s.line()
+        _yes_no(s, bool(pulled), own_jobs)
         s.ask(asking + consent.question_tail([m for m in ranked if m["rank"]]) + "?")
         return s
 
@@ -293,6 +375,11 @@ def cmd_apply(args) -> int:
     # a by-hand plan skips `scoped`, so the pull is judged here: the person is shown it (it names the files) and the yes
     # takes it, also when nothing runs new code; the head is recorded past it only by that yes (`execute(person=...)`)
     pull = syncmod.pulled_hold(project.root) if tty and not yes else None
+    pulled = (syncmod.pulled_detail(project.root) or {"how": "pull", "files": [], "unknown": None}) if pull else None
+    # a job's own changed program, shown file by file where no tick follows the folder's commits (where one does, a
+    # committed change is the tick's to record)
+    own_files, own_jobs = (_own_code(asked, pulled) if tty and not yes and not syncmod.picks(project.root)
+                           else ([], []))
     if (asked or pull) and not yes and tty:
         n = sum(1 for c in plan.changes if c.action in ("add", "update", "settings", "remove"))
         words = f"Load {n} job{'s' if n != 1 else ''} in {where}" if n else f"Take the pulled change in {where}"
@@ -370,7 +457,7 @@ def cmd_apply_all(args) -> int:
     own_changes: dict[tuple[str, str], object] = {}
     asked: list = []
     judged: dict = {}  # each folder's commit as judged and shown: the yes records that, not HEAD at execute time
-    pulled: list[tuple[str, str]] = []  # folders whose pulled change the yes would take (a by-hand plan skips `scoped`)
+    pulled: list[tuple] = []  # (folder, hold, files) whose pulled change the yes would take (a by-hand plan skips `scoped`)
     groups: list[tuple] = []  # (where, right, plan or None, refused sentence or None), in the order shown
     same: list[tuple[str, int]] = []
     for root in roots:
@@ -392,7 +479,7 @@ def cmd_apply_all(args) -> int:
         mine.home = project.name
         pull = syncmod.pulled_hold(root) if tty and not yes and not mine.conflicts else None
         if pull:
-            pulled.append((where, pull))
+            pulled.append((where, pull, syncmod.pulled_detail(root) or {"how": "pull", "files": [], "unknown": None}))
         if mine.conflicts:
             groups.append((where, "refused", mine, None))
             refused.append((where, "held for the person's `vigil apply` on a terminal, without --yes"
@@ -453,14 +540,17 @@ def cmd_apply_all(args) -> int:
             s.line()
         for where, right, plan, error in groups:
             s.heading(where, right)
+            for w, _pull, detail in pulled:  # what a yes takes leads the folder: its pulled files
+                if w == where and asking is not None:
+                    _pulled_section(s, detail, v)
             if plan is not None:
                 _plan_rows(s, plan, getattr(plan, "home", None), v or bool(plan.conflicts))
             if error:
                 s.row("bad", "jobs.toml", consent_plain(error))
                 s.detail("nothing in this folder is applied until that is fixed")
-            for w, pull in pulled:
-                if w == where:
-                    s.row("needs_you", "pulled", consent_plain(pull))
+            for w, pull, _detail in pulled:
+                if w == where and (asking is None or v):
+                    s.note(consent_plain(pull))
             s.line()
         if same:
             n = sum(k for _w, k in same)
@@ -469,6 +559,9 @@ def cmd_apply_all(args) -> int:
         if asking is None:
             return s
         ranked = _apply_marks(asked, [], "vigil apply --all -v")
+        if pulled:
+            ranked.insert(0, {"rank": 0, "text": _pulled_why([d for _w, _p, d in pulled]), "names": [],
+                              "kind": "a pulled change"})
         from vigil import setup as setupmod
 
         if ranked:
@@ -477,15 +570,21 @@ def cmd_apply_all(args) -> int:
         if changed := _changed_code(asked):
             s.note(consent_plain(changed))
             s.line()
-        s.ask(asking + consent.question_tail(ranked) + "?")
+        if pulled:
+            s.line("Yes: every job of these folders runs with these files, its scheduled runs too."
+                   if len(pulled) > 1 else "Yes: every job of this folder runs with these files, its scheduled runs too.")
+            s.line("No: every job of these folders waits until you apply." if len(pulled) > 1
+                   else "No: every job of this folder waits until you apply.")
+            s.line()
+        s.ask(asking + consent.question_tail([m for m in ranked if m["rank"]]) + "?")
         return s
 
     if (changing or pulled) and tty and not yes:
-        folders = set(changing) | {w for w, _p in pulled}
+        folders = set(changing) | {w for w, _p, _d in pulled}
         n, k = len(folders), sum(1 for w, p in todo if w in folders for c in p.changes
                                  if c.action in ("add", "update", "settings", "remove"))
         words = (f"Load these {k} job{'s' if k != 1 else ''} in {n} folder{'s' if n != 1 else ''}" if k
-                 else f"Take the pulled change{'s' if len(pulled) != 1 else ''} in {', '.join(w for w, _p in pulled)}")
+                 else f"Take the pulled change{'s' if len(pulled) != 1 else ''} in {', '.join(w for w, _p, _d in pulled)}")
         if not _ask_screen(lambda v: screen(v or verbose, words)):
             _fail("apply --all", "nothing applied")
             return 1
@@ -587,6 +686,22 @@ def _protect_line() -> None:
         print(f"protect: {words}")
 
 
+def _own_code_lines(j: dict) -> list[str]:
+    """A stopped job's own programs that changed since the last apply, one line each under their heading (only on
+    this Mac's `vigil status`: the lines carry commit subjects and authors, which a board or note never does)."""
+    from vigil.jobfile import changed_program_files
+
+    spec = state.read_spec(j["project"], j["job"]) or {}
+    changed = dict(changed_program_files(spec)) if spec.get("programs") and not spec.get("builtin") else {}
+    if not changed:
+        return []
+    old = {f: sha for f, sha in spec["programs"].items() if f in changed}
+    files = syncmod.own_code_entries(spec.get("root"), old, changed)
+    where = config.short(spec["root"]) if spec.get("root") else "its folder"
+    return syncmod.file_lines(f"{syncmod.CHANGED_HEADING} ({j['project']}/{j['job']})", files,
+                              f"`vigil apply -v` in {where}", "  ", own=True)
+
+
 def cmd_status(args) -> int:
     data = statusmod.collect(args.project, args.owner)
     if args.json:
@@ -597,6 +712,8 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # a job stopped until the person's apply comes before anything else
         if j.get("stopped"):
             print(j["stopped"])
+            for line in _own_code_lines(j):
+                print(line)
     rows = [("JOB", "KIND", "STATE", "SCHEDULE", "LAST RUN", "RESULT", "TOOK", "NEXT", "OWNER")]
     for j in data["jobs"]:
         running = j["state"] == "running" or bool((j.get("watch") or {}).get("phase"))  # a live watch loop
@@ -663,6 +780,9 @@ def cmd_status(args) -> int:
         trouble = attention(sync.get("report"))
         print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
                               else "every consented folder's job file is applied as committed (vigil sync lists them)"))
+        for f in (sync.get("report") or {}).get("folders") or []:  # a held pull: the files the person would approve
+            for line in syncmod.pulled_lines(f, "  ", named=True):
+                print(line)
     _scheduler_lines(data)
     if not args.project and not args.owner:
         from vigil import holds
