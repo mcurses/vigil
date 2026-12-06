@@ -10,7 +10,7 @@ file. `vigil apply` turns them into launchd agents on a Mac or systemd user unit
 - **A hold on a changed script.** When code arrives that you did not make (a pull, a merge), the jobs it touches wait,
   with the files named, until you look.
 - **Undo.** `vigil undo <job>` takes a job out and holds its folder until you apply again.
-- **A daily look-back.** One note a day on what failed, stopped, or waited for you.
+- **Failures reach you.** A job that keeps failing is reported to its owner, at most once a day per job.
 - **Plain scripts first.** A shell script needs no agent, no cloud and no app left open.
 - **macOS and Linux, one model.** The same job file runs under launchd and systemd.
 
@@ -733,6 +733,7 @@ The tests replace launchctl and systemctl with fakes that record calls, so nothi
 
 In this order: what only vigil does comes first, sessions on a timer after.
 
+- A daily look-back: one note on what ran, failed, stopped or waited for you.
 - A skip reason for each run that did not happen (asleep, still running, held), and one catch-up after sleep.
 - Reading Claude's own report of a session's state where it gives one (docs/design/claude-state.md).
 - A reviewable list of what each job may do without asking, revocable per job.
