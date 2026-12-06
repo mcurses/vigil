@@ -44,7 +44,9 @@ add colour and spacing to them.
   variation selectors dropped, letters that draw nothing (braille blank, Hangul fillers) made a space, runs of spaces
   made one, so it cannot write a line of its own or reorder the screen.
 - The question and the plan a yes executes come from one read of the job file.
-- One line says what the folder's consent means from now on.
+- Two sentences say what the folder's consent means from now on: who reaches the folder (anyone who can push to
+  its remote, credentials stripped, or with no remote anyone who can commit in it), then what follows by itself and
+  what still waits.
 - The question names what a yes loads, and names the risky jobs, the same ones the `!` lines name.
 - After the yes, one line per job: loaded, waiting with the reason, or skipped with the reason.
 - `-v` adds each settings file and rule, the full consent paragraph, hashes, fields and the config path.
@@ -54,7 +56,9 @@ add colour and spacing to them.
 ```
 vigil trust ~/code/shop
   + tick    script  every 1h      ticks the shop sync
-From now on, a commit to this folder by anyone who can commit there changes what runs as you, without asking.
+Anyone who can commit in this folder runs as you here.
+From now on, whatever reaches this folder (your commits, pulls and merges) runs as you without asking, except a new
+unattended agent, new protected data and vigil's config; what ran is shown afterwards, and `vigil undo` stops it.
 Trust ~/code/shop and load 1 job? [y/N]
 ```
 
@@ -73,7 +77,9 @@ vigil trust ~/code/shop
   + round   agent   daily 02:00   reads the shop inbox
 ! round may run any command and edit files as you without asking (git, edit;
 !   .claude/settings.json)
-From now on, a commit to this folder by anyone who can commit there changes what runs as you, including these rules, without asking.
+Anyone who can commit in this folder runs as you here.
+From now on, whatever reaches this folder (your commits, pulls and merges) runs as you without asking, except a new
+unattended agent, new protected data and vigil's config; what ran is shown afterwards, and `vigil undo` stops it.
 Trust ~/code/shop and load 2 jobs, round with its rules? [y/N]
 ```
 
@@ -84,7 +90,7 @@ vigil trust ~/code/shop --scripts
   + tick    script  every 1h      ticks the shop sync
   · round   agent   daily 02:00   waits for `vigil apply` here: agent jobs need your look
 From now on, commits made here change script jobs as you, without asking; a script can still start a session itself.
-Pulls and agent jobs wait.
+Pulls that bring code, and agent jobs, wait.
 Trust scripts in ~/code/shop and load 1 job? [y/N]
 ```
 
@@ -99,7 +105,9 @@ vigil trust ~/code/demo
   + round   agent   daily 06:00   reviews the night's changes
 ! round acts as you without any prompt, on your default account
 ! round may run mkdir and read files and the web as you without asking (28 rules: `vigil trust -v`)
-From now on, a commit to this folder by anyone who can commit there changes what runs as you, including what round may do, without asking.
+Anyone who can commit in this folder runs as you here.
+From now on, whatever reaches this folder (your commits, pulls and merges) runs as you without asking, except a new
+unattended agent, new protected data and vigil's config; what ran is shown afterwards, and `vigil undo` stops it.
 Trust ~/code/demo and load 2 jobs, round acting without prompts? [y/N]
 ```
 
@@ -114,7 +122,9 @@ Any job of the folder can start that interpreter, so the folder's yes reaches pr
 vigil trust ~/code/shop
   + tick    script  every 1h      ticks the shop sync
 ! any job here can reach your protected data (it can start vigil's granted interpreter)
-From now on, a commit to this folder by anyone who can commit there changes what runs as you, without asking.
+Anyone who can commit in this folder runs as you here.
+From now on, whatever reaches this folder (your commits, pulls and merges) runs as you without asking, except a new
+unattended agent, new protected data and vigil's config; what ran is shown afterwards, and `vigil undo` stops it.
 Trust ~/code/shop and load 1 job, with access to protected data? [y/N]
 ```
 

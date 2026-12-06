@@ -9017,8 +9017,8 @@ class SetupTests(unittest.TestCase):
         # Since the suite's terminal look (2026-12-06): the short screen keeps the standing line and, with the granted
         # interpreter, a caution line; the whole paragraph ("within five minutes") is on -v, in --help and the README.
         d = self.repo("iota")
-        standing = ["  From now on, a commit to this folder by anyone who can commit there",
-                    "  changes what runs as you, without asking."]
+        standing = ["  Anyone who can commit in this folder runs as you here.",
+                    "  From now on, whatever reaches this folder (your commits, pulls and merges)"]
         protected = "  !  any job here can reach your protected data (it can start vigil's granted interpreter)"
         text = setupmod.trust(d, print_only=True)
         self.assertEqual(text[text.index(standing[0]):][:2], standing)
@@ -11383,8 +11383,11 @@ class ConsentScreenTests(unittest.TestCase):
 
               + tick  script  every 1 h  ticks the shop sync
 
-              From now on, a commit to this folder by anyone who can commit there
-              changes what runs as you, without asking.
+              Anyone who can commit in this folder runs as you here.
+              From now on, whatever reaches this folder (your commits, pulls and merges)
+              runs as you without asking, except a new unattended agent, new protected
+              data and vigil's config; what ran is shown afterwards, and `vigil undo`
+              stops it.
 
               Trust ~/code/shop and load 1 job? [y/N]
               y yes · n no · v every detail
@@ -11402,8 +11405,11 @@ class ConsentScreenTests(unittest.TestCase):
               !  round may run any command and edit files as you without asking (git, edit;
               !    .claude/settings.json)
 
-              From now on, a commit to this folder by anyone who can commit there
-              changes what runs as you, including these rules, without asking.
+              Anyone who can commit in this folder runs as you here.
+              From now on, whatever reaches this folder (your commits, pulls and merges)
+              runs as you without asking, except a new unattended agent, new protected
+              data and vigil's config; what ran is shown afterwards, and `vigil undo`
+              stops it.
 
               Trust ~/code/shop and load 2 jobs, round with its rules? [y/N]
               y yes · n no · v every detail
@@ -11422,7 +11428,7 @@ class ConsentScreenTests(unittest.TestCase):
               · round  agent   daily 02:00  waits for vigil apply here: agent jobs need your look
 
               From now on, commits made here change script jobs as you, without asking;
-              a script can still start a session itself. Pulls and agent jobs wait.
+              a script can still start a session itself. Pulls that bring code, and agent jobs, wait.
 
               Trust scripts in ~/code/shop and load 1 job? [y/N]
               y yes · n no · v every detail
@@ -11446,8 +11452,11 @@ class ConsentScreenTests(unittest.TestCase):
               !  round may run mkdir and read files and the web as you without asking (28 rules:
               !    `vigil trust ~/code/demo -v`)
 
-              From now on, a commit to this folder by anyone who can commit there
-              changes what runs as you, including what round may do, without asking.
+              Anyone who can commit in this folder runs as you here.
+              From now on, whatever reaches this folder (your commits, pulls and merges)
+              runs as you without asking, except a new unattended agent, new protected
+              data and vigil's config; what ran is shown afterwards, and `vigil undo`
+              stops it.
 
               Trust ~/code/demo and load 2 jobs, round acting without prompts? [y/N]
               y yes · n no · v every detail
@@ -11467,13 +11476,28 @@ class ConsentScreenTests(unittest.TestCase):
 
               !  any job here can reach your protected data (it can start vigil's granted interpreter)
 
-              From now on, a commit to this folder by anyone who can commit there
-              changes what runs as you, without asking.
+              Anyone who can commit in this folder runs as you here.
+              From now on, whatever reaches this folder (your commits, pulls and merges)
+              runs as you without asking, except a new unattended agent, new protected
+              data and vigil's config; what ran is shown afterwards, and `vigil undo`
+              stops it.
 
               Trust ~/code/shop and load 1 job, with access to protected data? [y/N]
               y yes · n no · v every detail
 
         """))
+
+    def test_the_trust_screen_names_who_can_push_to_the_remote(self):
+        """Full trust says plainly who reaches the folder: anyone who can push to the remote it pulls from, its
+        credentials stripped; with no remote, anyone who can commit in it."""
+        d = self.folder("shop", self.TICK)
+        subprocess.run(["git", "-C", str(d), "remote", "add", "origin", "https://ann:secret@example.invalid/shop.git"],
+                       check=True, capture_output=True)
+        text = self.screen(d)
+        self.assertIn("  Anyone who can push to https://example.invalid/shop.git runs as you here.\n", text)
+        self.assertNotIn("secret", text)
+        self.assertIn("  From now on, whatever reaches this folder (your commits, pulls and merges)\n", text)
+        self.assertNotIn("Pulls", self.screen(d, scripts=True).split("Trust")[0].replace("Pulls that bring code", ""))
 
     def test_after_the_yes_a_job_skipped_for_a_missing_profile_is_named(self):
         d = self.folder("shop", self.TICK + self.round(extra='profile = "bob"\n'))

@@ -224,7 +224,10 @@ def consent_screen(folder: Path, jobs: list[dict], st: dict, scripts: bool = Fal
         _verbose_jobs(s, jobs, st, prepared, project)
     ranked = _marked(jobs, st, f"vigil trust {where} -v")
     caution(s, ranked, f"vigil trust {where} -v", verbose)
-    s.note(*consent.standing(ranked, scripts=scripts, follow_pulls=follow_pulls))
+    from vigil.sync import remote_url
+
+    s.note(*consent.standing(ranked, scripts=scripts, follow_pulls=follow_pulls,
+                             remote=None if scripts else remote_url(folder)))
     if verbose:
         _verbose_consent(s, folder, scripts, prepared, file_bytes)
     s.line()
@@ -562,7 +565,7 @@ def setup_screen(folders: list[Path], previews: dict, st: dict, prepared: dict, 
             p = prepared[d] if not isinstance(prepared[d], SetupError) else None
             _verbose_jobs(s, previews[d], st[d], p, names[d])
     caution(s, ranked, "vigil setup -v", verbose)
-    s.note(*consent.standing(ranked, where="one of these folders"))
+    s.note(*consent.standing(ranked, where="these folders"))
     if verbose:
         s.line()
         for line in wrap(consent.FOLDER_CONSENT, 90):

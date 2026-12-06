@@ -478,8 +478,11 @@ collaborator's commit you pull, a session working in the folder), can add or cha
 five minutes, without a question; a job acts as you with what its mode and the folder's Claude files allow. While
 vigil's granted interpreter is installed, such a job can also run with access to your protected data, since any job
 can start that interpreter itself. What still waits for your `vigil apply` on a terminal: a job turning protected, an
-agent job (or the session a script wakes) turning to a mode without prompts, an unattended job's profile changing, the
-folder's Claude files that run commands when new or changed, and a program vigil cannot record.
+agent job (or the session a script wakes) turning to a mode without prompts, a program vigil cannot record, and what
+no commit carries (the local Claude settings, a file a hook runs outside the folder); vigil's own config never arrives
+through a folder. New commands in the folder's Claude files, an agent's other profile or model and a new agent job are
+applied, and `vigil status` lists them afterwards with what else was unusual; `vigil undo <folder>` stops what the
+last change loaded.
 
 `vigil trust <folder> --scripts` is narrower: it covers script jobs only. A commit here, by you or by a session, runs
 as you outside any session's sandbox, within five minutes. An agent job, or a job that declares the session it wakes,
