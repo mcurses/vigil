@@ -868,8 +868,8 @@ def undo(spec: dict) -> list[str]:
     state.write_spec(dict(stored, held={"reason": reason, "at": state.iso(state.now())}))
     holds.refused(project, job, "held_change", reason, run=False)
     out = [f"{project}/{job}: held, {reason}"]
-    out.append("taken out of launchd" if launchd.unload(spec["label"]) else
-               "launchd still holds it; each run it starts is refused while the job is held")
+    out.append(f"taken out of {backend.name()}" if backend.unload(spec["label"]) else
+               f"{backend.name()} still holds it; each run it starts is refused while the job is held")
     said = _stop_wrapper(spec)
     if said != "not running":
         out.append(f"its run: {said}")
