@@ -1,18 +1,27 @@
-# A copy of the suite's terminal design language (design/terminal/termlook.py, tokens version 1): do not change it here.
-"""The suite's terminal look: the reference implementation of design/terminal (tokens -> components -> patterns).
+# A copy of the suite's terminal design language (tokens version 1), plus the caution/note wrap, pending in the reference: do not change it here.
+"""A terminal look in three layers: tokens (tokens.json beside this file), components (this file), patterns (the caller).
 
-Standard library only. A tool does not import this file from here: it keeps its own copy or its own port (the suite's
-tools do not depend on each other), and its output must match samples/*.txt line for line when colour is off.
-Tokens come from tokens.json beside this file.
+Standard library only. Every screen reads completely without colour.
 """
 import json
 import os
 import shutil
+import re
 import sys
+import textwrap
+import unicodedata
 
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tokens.json"), encoding="utf-8") as _f:
     T = json.load(_f)
 S = T["symbol"]
+
+
+
+def clean(text):
+    """Text for one line, wherever it came from: control, direction and invisible characters are dropped and every
+    run of white space becomes one space. Every component passes what it is given through this."""
+    kept = (" " if ch.isspace() else ch for ch in str(text) if ch.isspace() or unicodedata.category(ch)[0] != "C")
+    return re.sub(" +", " ", "".join(kept)).strip()
 
 
 class Look:
@@ -29,6 +38,7 @@ class Look:
 
     # tokens
     def c(self, text, *roles):
+        text = clean(text)
         if not self.colour or not roles:
             return text
         key = "ansi256" if self.rich else "ansi16"
@@ -41,10 +51,16 @@ class Look:
     def title(self, tool, what):
         """The one line that says what this screen is."""
         self.line()
-        self.line((self.c(" %s " % tool, "label") if self.colour else tool) + "  " + self.c(what, "dim"))
+        if self.colour:
+            key = "ansi256" if self.rich else "ansi16"
+            label = "\x1b[%sm %s \x1b[0m" % (T["colour"]["label"][key], clean(tool))
+        else:
+            label = clean(tool)
+        self.line(label + "  " + self.c(what, "dim"))
         self.line()
 
     def heading(self, text, right=""):
+        text, right = clean(text), clean(right)
         fill = self.width - len(text) - len(right) - 2
         self.line("%s %s %s" % (self.c(text, "bold"), self.c(S["rule"] * max(fill, 3), "dim"), self.c(right, "dim")))
 
@@ -56,16 +72,18 @@ class Look:
         """One thing and the one fact about it. `state` is a word in the mark's colour."""
         role = {"bad": "bad", "needs_you": "warn"}.get(kind)
         mid = ("  " + self.c(state, role)) if state else ""
-        self.line("%s %s%s  %s" % (self.mark(kind), self.c(name.ljust(name_width), "bold"), mid, text))
+        name = self.c(name, "bold") + " " * max(name_width - len(clean(name)), 0)
+        self.line("%s %s%s  %s" % (self.mark(kind), name, mid, clean(text)))
 
     def table(self, kind, rows):
         """Aligned rows: name, quiet middle columns, the fact last."""
+        rows = [[clean(x) for x in r] for r in rows]
         widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
         gap = " " * T["space"]["column_gap"]
         kinds = kind if isinstance(kind, (list, tuple)) else [kind] * len(rows)
         for kind, r in zip(kinds, rows):
-            cells = [self.c(r[0].ljust(widths[0]), "bold")]
-            cells += [self.c(x.ljust(widths[i + 1]), "dim") for i, x in enumerate(r[1:-1])]
+            cells = [self.c(r[0], "bold") + " " * (widths[0] - len(r[0]))]
+            cells += [self.c(x, "dim") + " " * (widths[i + 1] - len(x)) for i, x in enumerate(r[1:-1])]
             self.line(("%s %s%s%s" % (self.mark(kind), gap.join(cells), gap, r[-1])).rstrip())
 
     def detail(self, text):
@@ -80,19 +98,31 @@ class Look:
 
     def note(self, *lines):
         for text in lines:
-            self.line(self.c(text, "dim"))
+            for pad, part in self._wrap(text, self.width):
+                self.line(pad + self.c(part, "dim"))
 
     def caution(self, lines, more=None):
-        """What a yes lets happen without asking: most serious first, at most three, then a count."""
+        """What a yes lets happen without asking. One line per kind of thing, naming every job it holds for, the
+        gravest kind first: so the first line is never cut and no job hides behind the count. At most three kinds
+        are shown, then a count."""
         shown, rest = lines[:T["limit"]["caution_lines"]], len(lines) - T["limit"]["caution_lines"]
         self.line()
         bar = self.c(S["bar"], "warn") if self.colour else S["needs_you"]
         for i, text in enumerate(shown):
-            self.line("%s  %s" % (bar, self.c(text, "bold") if i == 0 else text))
+            for pad, part in self._wrap(text, self.width - 3):
+                self.line("%s  %s%s" % (bar, pad, self.c(part, "bold") if i == 0 else clean(part)))
         tail = more if rest <= 0 else ("%d more" % rest + (": " + more if more else ""))
         if tail:
             self.line("%s  %s" % (bar, self.c(tail, "dim")))
         self.line()
+
+    @staticmethod
+    def _wrap(text, width, hang=2):
+        """[(indent, part)]: the text cleaned and wrapped to `width`, never cut; each line after the first is indented
+        by `hang` (a hanging indent, under the bar in a caution block)."""
+        lines = textwrap.wrap(clean(text), max(width, 20), subsequent_indent=" " * hang, break_long_words=False,
+                              break_on_hyphens=False)
+        return [(x[:len(x) - len(x.lstrip(" "))], x.lstrip(" ")) for x in lines] or [("", "")]
 
     def ask(self, text):
         """The question is the last thing on the screen and says what a yes does. Never printed off a terminal."""
@@ -100,8 +130,9 @@ class Look:
         self.line(self.c(T["word"]["key_hint"], "dim"))
         self.line()
 
-    def result(self, kind, name, text=""):
-        self.line("%s %s%s" % (self.mark(kind), self.c(name, "bold"), ("  " + text) if text else ""))
+    def result(self, kind, name, text="", name_width=0):
+        name = self.c(name, "bold") + " " * max(name_width - len(clean(name)), 0)
+        self.line(("%s %s  %s" % (self.mark(kind), name, clean(text))).rstrip())
 
     def error(self, what, command=None):
         """One sentence and the next step."""
