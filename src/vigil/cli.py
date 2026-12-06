@@ -1236,8 +1236,16 @@ def cmd_undo(args) -> int:
         return 1
     folder = Path(os.path.expanduser(args.job))
     if ("/" in args.job or args.job in (".", "..")) and folder.is_dir():
-        if not syncmod.picks(folder):
-            print(f"vigil: {config.short(folder)} is not a folder the tick follows", file=sys.stderr)
+        here = folder.resolve()
+        installed = any(sp.get("root") and Path(os.path.expanduser(str(sp["root"]))).resolve() == here
+                        for sp in state.installed_specs() if not sp.get("builtin"))
+        try:
+            followed = here in syncmod._roots()
+        except ConfigError:
+            followed = False
+        if not followed and not installed:
+            print(f"vigil: {config.short(folder)} is not a folder the tick follows or one a job was installed from",
+                  file=sys.stderr)
             return 1
         for line in applymod.undo_folder(folder):
             print(line)

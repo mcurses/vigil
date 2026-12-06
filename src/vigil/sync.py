@@ -1206,12 +1206,29 @@ def _upgrade_line(line: str, upgraded: set) -> bool:
     return len(parts) > 1 and tuple(parts[1].split("/", 1)) in upgraded
 
 
+def _record_gone_pull(root: Path) -> None:
+    """A consented folder whose job file is gone: a pull that reached it is recorded before the folder is skipped, as
+    unusual ("its job file is gone"), so the look-back and the board name it. Recorded once: the commit moves on
+    (`remember_heads`), and not at all while a hold keeps the recorded commit."""
+    how, kinds, ranges = _arrival(root)
+    if how != "pull" or not ranges:
+        return
+    since = (state.read_json(_heads_path()) or {}).get(str(root))
+    remember_heads([root])
+    if (state.read_json(_heads_path()) or {}).get(str(root)) == since:
+        return
+    record = _pull_record(root, how, kinds, ranges)
+    record["unusual"] = [*record["unusual"], "its job file is gone"]
+    _append_applied([record])
+
+
 def run_once() -> dict:
     """One pass over the consented folders; the report is kept beside the tick's state and returned."""
     folders = []
     for root in _roots():
         file = root / FILE
         if not file.is_file():
+            _record_gone_pull(root)
             continue
         entry = {"root": str(root), "state": "unchanged", "detail": "", "done": []}
         folders.append(entry)

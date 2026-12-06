@@ -4358,6 +4358,36 @@ class SyncTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertIn("undone by the person", sync.folder_hold(self.proj) or "")
 
+    def test_a_pull_that_deletes_the_job_file_is_recorded_and_undo_of_the_folder_still_holds_its_job(self):
+        """A consented folder whose vigil/jobs.toml a pull removed: the tick records the pull (its job file is gone)
+        before skipping the folder, and `vigil undo <folder>` stops and holds the job that is still installed."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config, sync
+        from vigil.cli import main
+
+        self.commit(self.JOB)
+        sync.run_once()
+        up = self.tmp / "upstream"
+        subprocess.run(["git", "clone", "-q", str(self.proj), str(up)], check=True, capture_output=True)
+        for args in (["config", "user.email", "bob@example.invalid"], ["config", "user.name", "bob"],
+                     ["rm", "-q", "vigil/jobs.toml"], ["commit", "-qm", "bob drops the job file"]):
+            subprocess.run(["git", "-C", str(up), *args], check=True, capture_output=True)
+        self.git("pull", "-q", "--no-rebase", str(up), "HEAD")
+        self.assertFalse(sync.picks(self.proj))
+        self.assertEqual(sync.run_once()["folders"], [])
+        self.assertTrue(any("its job file is gone" in u["words"] for u in sync.unseen()), sync.unseen())
+        self.assertEqual(len(sync.unseen()), 1)
+        sync.run_once()
+        self.assertEqual(len(sync.unseen()), 1)  # recorded once
+        out = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out):
+            self.assertEqual(main(["undo", str(self.proj)]), 0)
+        self.assertIn("demo/tick: held", out.getvalue())
+        self.assertIn("undone by the person", state.read_spec("demo", "tick")["held"]["reason"])
+
     def test_status_shows_a_change_applied_before_midnight_and_then_the_board_drops_it(self):
         """One window for status and the board: an unusual pull applied at 23:50 is printed by `vigil status` at 08:00,
         and only then is the board's line gone. A status piped on (`vigil status | grep x`), or one that printed no
