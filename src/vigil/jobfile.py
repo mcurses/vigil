@@ -267,7 +267,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         _string(raw, k)
     for k in ("protected", "run_at_load", "keepalive"):
         _flag(raw, k)
-    for k in ("owner", "why", "model", "role", "brief", "profile"):
+    for k in ("owner", "why", "model", "role", "brief", "profile", "cwd"):
         v = _string(raw, k)
         if v is not None and _CONTROL.search(v):
             raise JobFileError(f"{k} must be one line without control characters: the apply line and the prompt show it as is")
