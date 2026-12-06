@@ -24,7 +24,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from vigil import config, holds, launchd, state
+from vigil import config, backend, holds, state
 from vigil.jobfile import (RESERVED_PROJECT, Job, JobFileError, claude_files, load, program_shas, sha_matches,
                            this_host, uncommitted_claude_files)
 from vigil.schedule import Schedule, format_duration
@@ -68,9 +68,9 @@ def off() -> str:
     spec = connected()
     if not spec:
         return "not on"
-    if not launchd.unload(spec["label"]):
+    if not backend.unload(spec["label"]):
         return f"{PROJECT}/{JOB}: launchd still holds it; its files are kept"
-    for path in (launchd.plist_path(spec["label"]), launchd.launcher_path(PROJECT, JOB)):
+    for path in (*backend.unit_paths(spec["label"]), backend.launcher_path(PROJECT, JOB)):
         if path.exists():
             path.unlink()
     state.remove_spec(PROJECT, JOB)
@@ -432,11 +432,11 @@ def applied_summary(days: int = 1, now=None) -> dict:
 
 def _pinned(bare: str, path: str | None) -> bool:
     """A program or tool path the tick may record without a person: the one regular file the bare name resolves to
-    with exactly the PATH the job's runs use (launchd.job_path(); PATH is a key a job cannot set), never the tick's
+    with exactly the PATH the job's runs use (backend.job_path(); PATH is a key a job cannot set), never the tick's
     own PATH or an override in its environment."""
     import shutil
 
-    found = shutil.which(bare, path=launchd.job_path())
+    found = shutil.which(bare, path=backend.job_path())
     return bool(path and found and found == path and os.path.isfile(os.path.realpath(path)))
 
 

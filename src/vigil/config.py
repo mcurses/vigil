@@ -118,17 +118,25 @@ _provisional: list[str] = []  # folders consented in this process only, while `v
 
 
 def sandboxed() -> bool:
-    """Whether vigil writes its state and launch agents into folders the caller named (a test): only then may
-    $VIGIL_CONFIG choose the trusted folders. Otherwise one variable would move consent for an apply that writes
-    launchers into the person's launchd."""
-    state, agents = os.environ.get("VIGIL_STATE_DIR"), os.environ.get("VIGIL_LAUNCH_AGENTS_DIR")
-    ctl = os.environ.get("VIGIL_LAUNCHCTL")
-    if not (state and agents and ctl):
+    """Whether vigil writes its state and its scheduler's unit files into folders the caller named, and drives a
+    stand-in for the scheduler's control program (a test): only then may $VIGIL_CONFIG choose the trusted folders.
+    Otherwise one variable would move consent for an apply that writes launchers into the person's scheduler. The
+    variables are this platform's: VIGIL_LAUNCH_AGENTS_DIR and VIGIL_LAUNCHCTL on macOS, VIGIL_SYSTEMD_USER_DIR and
+    VIGIL_SYSTEMCTL on Linux."""
+    from vigil import backend
+
+    try:
+        dir_var, ctl_var, read_dirs, real_ctls = backend.sandbox_vars()
+    except RuntimeError:
+        return False
+    state, units = os.environ.get("VIGIL_STATE_DIR"), os.environ.get(dir_var)
+    ctl = os.environ.get(ctl_var)
+    if not (state and units and ctl):
         return False
     home = _account_home()
     ctl_path = shutil.which(ctl) or ctl
-    return (not _within(state, home / ".local" / "state") and not _within(agents, home / "Library")
-            and _real(ctl_path) != _real("/bin/launchctl"))
+    return (not _within(state, home / ".local" / "state") and not any(_within(units, home / d) for d in read_dirs)
+            and all(_real(ctl_path) != _real(c) for c in real_ctls))
 
 
 def _within(path, folder) -> bool:

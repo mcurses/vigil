@@ -29,7 +29,7 @@ import re
 import subprocess
 import sys
 
-from vigil import config, launchd, state
+from vigil import config, backend, state
 from vigil.status import folder_arg as _q
 from vigil.schedule import long_lived
 
@@ -435,14 +435,14 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
         if last and (now - last).total_seconds() < gap:
             return (f"not carried out: a board run started {int((now - last).total_seconds() // 60)} min ago "
                     f"(one per {max(gap // 60, 1)} min at most)"), None
-        launcher = launchd.launcher_path(project, job)
+        launcher = backend.launcher_path(project, job)
         if not launcher.is_file():
             return "not carried out: the job has no launcher; the terminal's vigil apply writes it", None
         # as a fire runs it (the job's own launcher, so its own interpreter), not as a run typed at a terminal: a press
         # is no person at a terminal (runner, `typed`). The trigger travels in the environment: the command line stays
         # the launcher's, which is what `vigil stop` recognises. The environment is a fire's, not the feed's.
         state.update_heartbeat(project, job, last_board_run=state.iso(now))  # before the launch: the run may write too
-        _spawn([str(launcher)], str(state.state_root()), launchd.fire_env("board"))
+        _spawn([str(launcher)], str(state.state_root()), backend.fire_env("board"))
         return f"run started (pressed on {device})", state.iso(now)
     if button == "tell":
         owner = (job_spec.get("owner") or "").strip()
