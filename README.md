@@ -1,19 +1,29 @@
 # vigil
 
-Background jobs for a project, defined once in the repo and kept honest.
+Background jobs for a project, declared once in the repo, run only with your consent, and watched.
 
-A project lists its jobs in `vigil/jobs.toml`. `vigil apply` turns them into launchd agents on this Mac.
-Every run goes through one wrapper, which:
+A project lists its jobs in `vigil/jobs.toml`: plain scripts, always-on daemons, and Claude sessions on a timer, in one
+file. `vigil apply` turns them into launchd agents on a Mac or systemd user units on Linux. What sets vigil apart:
 
-- holds a lock, so runs don't overlap;
-- enforces the timeout on the whole process group;
-- writes a log per run;
-- keeps a heartbeat file.
+- **Consent per folder.** Nothing in a folder runs as you until you have said yes to that folder on a terminal. The
+  question names each job, and each thing a job may do without asking.
+- **A hold on a changed script.** When code arrives that you did not make (a pull, a merge), the jobs it touches wait,
+  with the files named, until you look.
+- **Undo.** `vigil undo <job>` takes a job out and holds its folder until you apply again.
+- **A daily look-back.** One note a day on what failed, stopped, or waited for you.
+- **Plain scripts first.** A shell script needs no agent, no cloud and no app left open.
+- **macOS and Linux, one model.** The same job file runs under launchd and systemd.
 
-`vigil status` then says for each job whether it is ok, failing, running, or **late**. Late means no run finished
-within its interval plus a margin. That is how a dead launchd job becomes visible.
+Every run goes through one wrapper. It holds a lock so runs don't overlap, enforces the timeout on the whole process
+group, writes a log per run and keeps a heartbeat file. `vigil status` then says for each job whether it is ok,
+failing, running, waiting for you, or **late**. Late means no run finished within its interval plus a margin; that is
+how a dead job becomes visible.
 
-vigil has no daemon of its own: launchd does the scheduling and vigil does the bookkeeping.
+Claude sessions on a timer are one kind of job among these. Claude's own desktop and cloud scheduled tasks cover much
+of that on their own; vigil adds consent, the hold and the look-back around such sessions, and keeps them next to the
+scripts they work with.
+
+vigil has no daemon of its own: launchd or systemd does the scheduling, and vigil does the bookkeeping.
 
 ## Install
 
@@ -721,5 +731,10 @@ The tests replace launchctl and systemctl with fakes that record calls, so nothi
 
 ## Not yet
 
-- Choosing the account with the most usage left.
+In this order: what only vigil does comes first, sessions on a timer after.
+
+- A skip reason for each run that did not happen (asleep, still running, held), and one catch-up after sleep.
+- Reading Claude's own report of a session's state where it gives one (docs/design/claude-state.md).
+- A reviewable list of what each job may do without asking, revocable per job.
 - Keepalive agent jobs, such as a role that should always have a session.
+- Choosing the account with the most usage left.
