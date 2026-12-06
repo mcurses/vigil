@@ -5,9 +5,13 @@ in every folder of `trusted_roots` (the machine's config) for vigil/jobs.toml, a
 without the terminal question: a committed job in a consented folder runs without anyone typing apply (the whole purpose of vigil is to start unattended jobs; consent by folder). The gate is the commit: a
 file, or a brief it names, that differs from HEAD is left alone until committed. Nothing is ever forced: a conflict
 is reported (vigil sync, vigil status, the board's "Needs a look"), and a person resolves it with vigil apply there.
-Two things a commit alone does not load, because consent by folder never named them: a job turning `protected = true`
-(the Full Disk Access interpreter) and a folder's Claude files that run commands (a hook, an `also` key, an MCP
-server) when they are new or changed; the tick reports them as conflicts and a terminal `vigil apply` loads them.
+A fully trusted folder follows whatever reaches it (commits made here, pulls, merges); only a fixed list still waits
+for a terminal `vigil apply` (`apply._held` with `follows`): a job turning `protected = true` (the Full Disk Access
+interpreter), an agent job, or the session a script wakes, turning unattended (auto, dontAsk, bypassPermissions), and
+what no commit of the folder carries (a run vigil cannot record, a file a hook runs outside the Claude files' tree, the
+local settings). A folder never trusted and vigil's own config never reach the tick. New or changed Claude files that
+run commands (hooks, MCP servers, a status line), an agent job's other profile or model, and a new agent job in an
+attended mode are applied and recorded as unusual for the look-back.
 
 A folder of `follow_scripts` (`vigil trust --scripts`) has the narrower consent: the tick follows its commits for script
 jobs as in a trusted folder; a change of an agent job (or of a script job that wakes a session) waits for a terminal
@@ -593,10 +597,17 @@ def tick_plan(project, root: Path | None = None) -> tuple[tuple[str, str] | None
     file's resolved place: a `vigil/` linked elsewhere must still meet its own folder's gate."""
     from vigil import apply as applymod
 
-    gate = _gate(root or project.root.resolve(), project)
+    where = root or project.root.resolve()
+    gate = _gate(where, project)
     if gate:
         return gate, None
-    return None, applymod.plan(project, by_hand=False)
+    return None, applymod.plan(project, by_hand=False, follows=follows(where))
+
+
+def follows(root) -> bool:
+    """Whether the tick follows what reaches this folder (full trust): it then holds only the fixed list
+    (`apply._held`). A `--scripts` folder keeps its narrower consent (`scoped`)."""
+    return bool(config.consented(root)) and not config.follows_scripts(root)
 
 
 def tick_would_apply(project, plan=None, forced: bool = False) -> bool:
@@ -637,8 +648,8 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
         what = " ".join(line.strip() for line in str(e).splitlines())  # the parser's first line is only the path
         entry.update(state="unloadable", detail=(what if isinstance(e, JobFileError) else f"{type(e).__name__}: {what}")[:300])
         return
-    # a job turning protected, Claude files that run commands, an undone job, an agent job of a `--scripts` folder and
-    # a pull where pulls wait are held for a terminal apply (`tick_plan`: `_held`, `scoped`)
+    # the fixed list (`_held`), an undone job, an agent job of a `--scripts` folder and a pull where pulls wait are
+    # held for a terminal apply (`tick_plan`: `_held`, `scoped`)
     gate, plan = tick_plan(project, root)
     if gate:
         entry.update(state=gate[0], detail=gate[1])
@@ -732,11 +743,15 @@ def _what_changed(old: dict | None, new: dict | None) -> dict:
 
 
 def _applied_record(root: Path, c, how: str, kinds: list[str]) -> dict:
-    """One line of applied.jsonl for a change the tick is about to apply (the old record is read before it)."""
+    """One line of applied.jsonl for a change the tick is about to apply (the old record is read before it). `unusual`:
+    what makes it worth a look afterwards, in words (`apply.followed_kinds`); [] when nothing does."""
+    from vigil import apply as applymod
+
     old = state.read_spec(c.project, c.job)
+    new = c.spec if c.action != "remove" else None
     return {"at": state.iso(state.now()), "folder": str(root), "job": f"{c.project}/{c.job}", "action": c.action,
-            "changed": _what_changed(old, c.spec if c.action != "remove" else None), "commit": _head(root),
-            "arrived": how, "reflog": kinds, "consent": consent_of(root)}
+            "changed": _what_changed(old, new), "commit": _head(root), "arrived": how, "reflog": kinds,
+            "consent": consent_of(root), "unusual": applymod.followed_kinds(new, old)}
 
 
 def _append_applied(records: list[dict]) -> None:

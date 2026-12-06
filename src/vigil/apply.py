@@ -168,11 +168,14 @@ def _agent_field(a: dict, sub: str) -> str:
     return str(v)
 
 
-def plan(project: Project, force: bool = False, by_hand: bool = True, check_owner: bool = False) -> Plan:
+def plan(project: Project, force: bool = False, by_hand: bool = True, check_owner: bool = False,
+         follows: bool = False) -> Plan:
     """What apply would do. `by_hand` is True only for a person at a terminal without --yes; otherwise (the tick, an
     apply without a terminal or with --yes, `vigil trust --yes`) it holds, as a conflict marked `held`, what needs the
-    person's word (`_held`), and a terminal `vigil apply` loads it. `check_owner` asks axos whether each changed job's
-    owner resolves; only `vigil apply` and `vigil diff` set it, so the tick starts no other tool."""
+    person's word (`_held`), and a terminal `vigil apply` loads it. `follows`: the tick's plan of a fully trusted
+    folder (`sync.tick_plan`), which follows what arrived there and holds only the fixed list (`_held`). `check_owner`
+    asks axos whether each changed job's owner resolves; only `vigil apply` and `vigil diff` set it, so the tick starts
+    no other tool."""
     backend.require_supported()
     p = Plan()
     wanted: set[str] = set()
@@ -218,7 +221,7 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
             # a one-off that has had its run: the entry may stay in the file; a changed entry is a new one-off
             p.changes.append(Change("done", job.project, job.name, job.label, f"ran once, {old_spec['done_at']}"))
             continue
-        p.changes.append(_plan_job(job, old_spec, loaded, force, warnings, by_hand, owners))
+        p.changes.append(_plan_job(job, old_spec, loaded, force, warnings, by_hand, owners, follows))
 
     from vigil.board import OLD_PROJECT, PROJECT as BUILTIN_PROJECT
 
@@ -330,7 +333,7 @@ def _owner_unresolved(job) -> str | None:
 
 
 def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str], by_hand: bool = True,
-              owners: dict | None = None) -> Change:
+              owners: dict | None = None, follows: bool = False) -> Change:
     """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
     spec = job.to_spec()
     for key in ("run", "precheck"):
@@ -343,7 +346,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         undone = _undone_hold(old_spec, job.project, job.name, job.label, spec["root"])
         if undone:
             return undone
-        held = _held(spec, old_spec)
+        held = _held(spec, old_spec, follows)
         if held:
             return Change("conflict", job.project, job.name, job.label, f"{held}: {HELD_SUFFIX}", held=held)
         local = _local_held(spec, old_spec)
@@ -449,7 +452,7 @@ def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
     return None
 
 
-def _held(spec: dict, old_spec: dict | None) -> str | None:
+def _held(spec: dict, old_spec: dict | None, follows: bool = False) -> str | None:
     """Why only the person's yes on a terminal loads a job, or None: a job that turns protected (it would run on the
     Full Disk Access interpreter), an agent turning unattended, an installed agent turning bypassPermissions from any
     other mode, an installed unattended agent changing its profile, a new or changed run or precheck that vigil cannot
@@ -457,9 +460,13 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
     and a folder's Claude files that run commands (hooks, `also` keys, MCP servers) when they are new or changed. A
     terminal `vigil apply` without --yes loads them: the person reads the plan there. A job already protected, or
     settings already consented and unchanged, pass. The yes guards how freely a job acts and as which account; what
-    the job is told (brief, why, the folder's CLAUDE.md) is the folder's commits."""
-    from vigil.jobfile import changed_holds, recorded_folders
+    the job is told (brief, why, the folder's CLAUDE.md) is the folder's commits.
 
+    `follows`: the tick in a fully trusted folder, which follows whatever arrives there. It holds only the fixed list:
+    a job turning protected, an agent (or the session a script wakes) turning unattended or bypassPermissions, and what
+    no commit of the folder carries (a run vigil cannot record, a file a hook runs outside the Claude files' tree, the
+    local settings). Another profile and Claude files of the tree that carry new commands are applied and recorded as
+    unusual (`followed_kinds`)."""
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return "reads protected data (Full Disk Access)"
     # an agent job's session, or the one a script job wakes (wakes): the same three holds, worded for which it is
@@ -475,20 +482,57 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
         # folder consented for the lesser mode never named it
         return f"would {acts} as you with no check at all (bypassPermissions)"
     old_account, account = old_agent.get("account"), agent.get("account")
-    if mode in config.UNATTENDED_MODES and old_spec is not None and old_account and account != old_account:
+    if (not follows and mode in config.UNATTENDED_MODES and old_spec is not None and old_account
+            and account != old_account):
         # the profile is the account a session acts and spends as; the folder's yes never named another one
         return f"would {acts} and {spends} as another account (profile {old_account} \u2192 {account})"
     cannot = _unrecordable(spec, old_spec)
     if cannot:
         return f"vigil cannot record what this runs ({cannot})"
-    # every folder the session loads Claude files from, by the same reading a run refuses on; a folder the old spec
-    # did not record (new, or an older vigil's) holds only for what gives a reason
-    old = recorded_folders((old_spec or {}).get("agent")) if old_spec is not None else {}
-    reasons = [where + r for where, fs in recorded_folders(spec.get("agent")).items()
-               for r in changed_holds(old.get(where), fs, known=old.get(where) is not None)]
+    reasons = [where + r for where, r in _claude_reasons(spec, old_spec) if not follows or not _arrives(r)]
     if reasons:
         return "its folder's Claude files carry commands (" + "; ".join(reasons) + ")"
     return None
+
+
+def _claude_reasons(spec: dict, old_spec: dict | None) -> list[tuple[str, str]]:
+    """(where, reason) of each new or changed Claude file that carries a command, of every folder the session loads
+    Claude files from, by the same reading a run refuses on; a folder the old spec did not record (new, or an older
+    vigil's) gives only what carries a reason."""
+    from vigil.jobfile import changed_holds, recorded_folders
+
+    old = recorded_folders((old_spec or {}).get("agent")) if old_spec is not None else {}
+    return [(where, r) for where, fs in recorded_folders(spec.get("agent")).items()
+            for r in changed_holds(old.get(where), fs, known=old.get(where) is not None)]
+
+
+def _arrives(reason: str) -> bool:
+    """A Claude-files reason a commit of the folder carries (a file of the tree the commit gate covers), not a file a
+    hook runs outside the tree or the untracked local settings, which the tick holds in a trusted folder too."""
+    return not (reason.endswith(" is run by a hook") or reason.startswith(".claude/settings.local.json"))
+
+
+def followed_kinds(spec: dict | None, old_spec: dict | None) -> list[str]:
+    """What the tick applied in a fully trusted folder that the tick held before it followed (`_held` without
+    `follows`), in words for the look-back: Claude files with new or changed commands, another profile or model, a new
+    agent job in an attended mode. [] for anything else."""
+    if not spec:
+        return []
+    out = []
+    files = list(dict.fromkeys(where + r.split(" ", 1)[0] for where, r in _claude_reasons(spec, old_spec)
+                               if _arrives(r)))
+    if files:
+        out.append("new commands in its Claude files (" + ", ".join(files[:3])
+                   + (f" and {len(files) - 3} more" if len(files) > 3 else "") + ")")
+    agent, old_agent = _acting_table(spec), _acting_table(old_spec)
+    if old_spec is not None and agent:
+        if old_agent.get("account") and agent.get("account") != old_agent.get("account"):
+            out.append(f"another profile ({old_agent.get('account')} \u2192 {agent.get('account')})")
+        if agent.get("model") != old_agent.get("model"):
+            out.append(f"another model ({old_agent.get('model') or 'default'} \u2192 {agent.get('model') or 'default'})")
+    if old_spec is None and spec.get("kind") == "agent":
+        out.append(f"a new agent job ({agent.get('permission') or 'default'} mode)")
+    return out
 
 
 def _undone_hold(old_spec: dict | None, project: str, job: str, label: str, root: str) -> Change | None:

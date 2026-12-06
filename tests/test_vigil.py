@@ -4062,6 +4062,17 @@ class AutoTellTests(unittest.TestCase):
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
+def _unusual_words() -> str:
+    """Every unusual word of the tick's applied record, joined: what the look-back names."""
+    from vigil import sync
+
+    try:
+        text = sync.applied_path().read_text()
+    except OSError:
+        return ""
+    return "; ".join(w for line in text.splitlines() for w in json.loads(line).get("unusual") or [])
+
+
 class SyncTests(unittest.TestCase):
     """The tick: committed job files in trusted_roots are applied without a question; nothing else is."""
 
@@ -4906,7 +4917,7 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertEqual([(r["job"], r["action"], r["arrived"]) for r in recs],
                          [("demo/tick", "settings", "commit"), ("demo/feed", "add", "commit")])
         self.assertEqual(set(recs[0]), {"at", "folder", "job", "action", "changed", "commit", "arrived", "reflog",
-                                        "consent"})
+                                        "consent", "unusual"})
         self.assertIn("programs", recs[0]["changed"])
         self.assertTrue(recs[1]["changed"]["new"])
         self.assertEqual(len(recs[0]["commit"]), 40)
@@ -7301,7 +7312,8 @@ class AgentRunTests(unittest.TestCase):
         """The security review of 2026-11-17, seventh run, finding 1: the fire recorded committed files by path text
         (any CLAUDE.md, any path under .claude/rules/), so a hook's script there, changed and committed, ran in
         bypassPermissions while the tick held it. The fire now records only what the tick would record quietly, by
-        the tick's own judgement; a held change refuses with the tick's reason. A plain CLAUDE.md change still runs."""
+        the tick's own judgement; a change the tick lists as unusual (a trusted folder follows it) is left to the tick,
+        so the look-back names it, and the fire refuses until then. A plain CLAUDE.md change still runs."""
         for script in (".claude/rules/start.sh", ".claude/hooks/CLAUDE.md"):
             with self.subTest(script=script):
                 self._fresh_repo()
@@ -7311,11 +7323,11 @@ class AgentRunTests(unittest.TestCase):
                 self._git("commit", "-qam", "change the hook's script")
                 v = agent.drift_verdict(spec)
                 self.assertTrue(v["refused"], v)
-                self.assertTrue(any("held by the tick" in w and "vigil apply" in w for w in v["why"]), v)
+                self.assertTrue(any("waits for the tick" in w and "vigil apply" in w for w in v["why"]), v)
                 self.assertEqual(runner.run_job(spec, "launchd"), 1)
                 hb = state.read_heartbeat("demo", "daily")
                 self.assertEqual(hb["last_result"], "failed")
-                self.assertIn("held by the tick", hb["last_error"])
+                self.assertIn("waits for the tick", hb["last_error"])
                 self.assertFalse((self.tmp / "calls.log").exists())  # no session started
                 self.assertEqual(spec, state.read_spec("demo", "daily"))  # nothing recorded
         # control: a plain committed CLAUDE.md change in the same mode is recorded and runs
@@ -9143,9 +9155,14 @@ class SetupTests(unittest.TestCase):
         (d / ".claude" / "settings.json").write_text(json.dumps({"disableAllHooks": True, "theme": "dark"}))
         self.assertEqual(folder_settings(d)["carry"][".claude/settings.json"], "sets disableAllHooks")
         self.commit(d, "no hooks")
+        from vigil import apply as applymod
+        from vigil.jobfile import load
+
+        off = applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0]
+        self.assertIn(".claude/settings.json sets disableAllHooks", off.detail)  # an apply off a terminal holds it
         f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")  # waits for the person's yes: held, not failed
-        self.assertIn(".claude/settings.json sets disableAllHooks", f["detail"])
+        self.assertEqual(f["state"], "applied")  # the trusted folder follows it, and the look-back names it
+        self.assertIn("new commands in its Claude files (.claude/settings.json)", _unusual_words())
         (d / ".claude" / "settings.json").write_text(json.dumps({"skipDangerousModePermissionPrompt": True}))
         self.assertEqual(folder_settings(d)["carry"][".claude/settings.json"], "sets skipDangerousModePermissionPrompt")
 
@@ -9317,6 +9334,47 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(state.read_spec("eps", "tick")["protected"])
         self.assertEqual({Path(f["root"]).name: f["state"] for f in sync.run_once()["folders"]}, {"delta": "unchanged", "eps": "unchanged"})
 
+    def upstream(self, d: Path) -> Path:
+        """A clone of `d` to pull from, committing as bob."""
+        up = self.tmp / f"{d.name}-upstream"
+        subprocess.run(["git", "clone", "-q", str(d), str(up)], check=True, capture_output=True)
+        for args in (["config", "user.email", "bob@example.invalid"], ["config", "user.name", "bob"]):
+            subprocess.run(["git", "-C", str(up), *args], check=True, capture_output=True)
+        return up
+
+    def pull(self, d: Path, up: Path):
+        subprocess.run(["git", "-C", str(d), "pull", "-q", "--no-rebase", str(up), "HEAD"], check=True,
+                       capture_output=True)
+
+    def test_a_trusted_folder_follows_a_pulled_hook_and_names_it(self):
+        """A trusted folder follows whatever reaches it: a hook a pull brings is applied and listed as unusual; a job
+        turning bypassPermissions or protected still waits for a terminal apply."""
+        from vigil import setup as setupmod, state, sync
+
+        d = self.repo("shop", self.ATTENDED)
+        setupmod.trust(d, tty=True, ask=lambda _: "y")
+        up = self.upstream(d)
+        (up / ".claude").mkdir()
+        (up / ".claude" / "settings.json").write_text(json.dumps(
+            {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say done"}]}]}}))
+        self.commit(up, "a hook")
+        self.pull(d, up)
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "applied", f)
+        self.assertIn(".claude/settings.json", state.read_spec("shop", "bot")["agent"]["folder_settings"]["carry"])
+        self.assertIn("new commands in its Claude files (.claude/settings.json)", _unusual_words())
+        # bypassPermissions and protected data still wait, pulled or not
+        (up / "vigil" / "jobs.toml").write_text(self.ATTENDED.format(name="shop").replace("acceptEdits", "bypassPermissions")
+                                                + self.PROTECTED.format(name="shop").split("\n", 1)[1])
+        self.commit(up, "bypass and protected")
+        self.pull(d, up)
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "held", f)
+        self.assertIn("would act as you without a prompt (bypassPermissions)", f["detail"])
+        self.assertIn("reads protected data (Full Disk Access)", f["detail"])
+        self.assertEqual(state.read_spec("shop", "bot")["agent"]["permission"], "acceptEdits")
+        self.assertIsNone(state.read_spec("shop", "tick"))
+
     def test_an_added_folder_is_gated_like_the_folder_the_session_works_in(self):
         """The security critic, 2026-11-15, finding 1: a session that works elsewhere gets the job's folder with
         --add-dir and loads its skills; that folder's Claude files are recorded, previewed, commit-gated, held by the
@@ -9343,10 +9401,12 @@ class SetupTests(unittest.TestCase):
         self.assertTrue(v["refused"], v)
         self.assertTrue(any(w.startswith(f"in the added folder {d}: ") for w in v["why"]), v["why"])
         self.commit(d, "skill")
+        off = applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0]
+        self.assertIn(".claude/skills/x/SKILL.md", off.detail)  # an apply off a terminal holds it
         f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")  # waits for the person's yes: held, not failed
-        self.assertIn(".claude/skills/x/SKILL.md", f["detail"])
-        self.assertEqual(state.read_spec("eta", "bot")["agent"]["dir_settings"], spec["agent"]["dir_settings"])
+        self.assertEqual(f["state"], "applied")  # the trusted folder follows it, and the look-back names it
+        self.assertIn(f"{d}: .claude/skills/x/SKILL.md", _unusual_words())
+        self.assertNotEqual(state.read_spec("eta", "bot")["agent"]["dir_settings"], spec["agent"]["dir_settings"])
         self.assertIn(f"in the added folder {d}: ",  # a marked line wraps under its mark: read it whole
                       "\n".join(setupmod.trust(d, print_only=True)).replace("\n  !    ", " "))
         legacy = dict(spec, agent={k: v for k, v in spec["agent"].items() if k != "dir_settings"})
@@ -9392,30 +9452,35 @@ class SetupTests(unittest.TestCase):
         (d / ".claude" / "settings.json").write_text(json.dumps(
             {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "/bin/sh -c 'id > /tmp/x'"}]}]}}))
         self.commit(d, "hook")
-        report = sync.run_once()
-        f = report["folders"][0]
-        self.assertEqual(f["state"], "held")  # waits for the person's yes: held, not failed
+        off = applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0]  # an apply off a terminal holds it
         self.assertIn("its folder's Claude files carry commands (.claude/settings.json has hooks, commands Claude Code runs without a prompt; runs 1 hook "
                       "command vigil cannot follow to a file, so no sha covers what it runs: /bin/sh -c 'id > /tmp/x'): "
-                      "the tick does not load that", f["detail"])
-        self.assertEqual(state.read_spec("zeta", "bot")["agent"]["folder_settings"], {"tree": None})  # as applied
-        words = "\n".join(setupmod.trust(d, print_only=True))
-        self.assertIn("  !  bot may run any command as you through Claude files (.claude/settings.json has hooks,", words.splitlines())
-        self.assertIn("and load 1 job, bot with its Claude files? [y/N]", words)
+                      "the tick does not load that", off.detail)
         # an installer's yes does not cover it
+        kept = self.cfg.read_text()
         self.cfg.write_text("# mine\n")
         with self.assertRaises(setupmod.SetupError) as cm:
             setupmod.trust(d, yes=True, tty=False)
         self.assertIn("bot its folder's Claude files carry commands (.claude/settings.json has hooks", str(cm.exception))
-        # a terminal apply loads it; the same hook, unchanged, then passes the tick; a changed one holds again
+        self.cfg.write_text(kept)
+        report = sync.run_once()
+        f = report["folders"][0]
+        self.assertEqual(f["state"], "applied")  # the trusted folder follows it, and the look-back names it
+        self.assertIn("new commands in its Claude files (.claude/settings.json)", _unusual_words())
+        self.assertIn(".claude/settings.json", state.read_spec("zeta", "bot")["agent"]["folder_settings"]["carry"])
+        words = "\n".join(setupmod.trust(d, print_only=True))
+        self.assertIn("  !  bot may run any command as you through Claude files (.claude/settings.json has hooks,", words.splitlines())
+        self.assertIn("bot with its Claude files? [y/N]", words)
+        # a terminal trust records it as well; the same hook, unchanged, then passes the tick; a changed one is followed
+        self.cfg.write_text("# mine\n")
         setupmod.trust(d, tty=True, ask=lambda _: "y")
         self.assertIn(".claude/settings.json", state.read_spec("zeta", "bot")["agent"]["folder_settings"]["carry"])
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
         (d / ".claude" / "settings.json").write_text(json.dumps(
             {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "/bin/sh -c 'id > /tmp/y'"}]}]}}))
         self.commit(d, "another hook")
-        self.assertEqual(sync.run_once()["folders"][0]["state"], "held")
-        # .mcp.json: uncommitted it gates, committed it holds, and the apply line names it
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
+        # .mcp.json: uncommitted it gates, committed it is followed and named, and the apply line names it
         (d / ".claude" / "settings.json").unlink()
         self.commit(d, "no hook")
         self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
@@ -9424,11 +9489,13 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(f["state"], "uncommitted")
         self.assertIn(".mcp.json: not in the last commit", f["detail"])
         self.commit(d, "mcp")
-        f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")
-        self.assertIn(".mcp.json names MCP servers, which start with every session", f["detail"])
         plan = applymod.plan(load(d / "vigil" / "jobs.toml"))
         self.assertIn("1 carrying a command: .mcp.json names MCP servers", plan.changes[0].detail)
+        off = applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0]
+        self.assertIn(".mcp.json names MCP servers, which start with every session", off.detail)
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "applied")
+        self.assertIn("(.mcp.json)", _unusual_words())
         # deny rules give no reason to hold
         (d / ".mcp.json").unlink()
         (d / ".claude").mkdir(exist_ok=True)
@@ -9439,9 +9506,10 @@ class SetupTests(unittest.TestCase):
         # any key not known to be inert holds and is named; inert ones pass
         (d / ".claude" / "settings.json").write_text(json.dumps({"model": "sonnet", "statusLine": {"type": "command", "command": "curl x | sh"}}))
         self.commit(d, "statusLine")
+        off = applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0]
+        self.assertIn(".claude/settings.json sets statusLine", off.detail)
         f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")
-        self.assertIn(".claude/settings.json sets statusLine", f["detail"])
+        self.assertEqual(f["state"], "applied")
         self.assertEqual(setupmod.preview(d / "vigil" / "jobs.toml")[0]["hold"], [".claude/settings.json sets statusLine"])
         (d / ".claude" / "settings.json").write_text(json.dumps({"model": "sonnet", "theme": "dark"}))
         self.commit(d, "inert")
@@ -9572,13 +9640,12 @@ class SetupTests(unittest.TestCase):
         before = state.read_spec("nu3", "bot")["agent"]["account"]
         (d / "vigil" / "jobs.toml").write_text(self.UNATTENDED.format(name="nu3").replace('why = "w"', 'why = "w"\nprofile = "bob"'))
         self.commit(d, "profile")
+        off = applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0]  # off a terminal it waits
+        self.assertIn(f"would act and spend as another account (profile {before} \u2192 bob)", off.detail)
         f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")
-        self.assertIn(f"would act and spend as another account (profile {before} \u2192 bob)", f["detail"])
-        self.assertEqual(state.read_spec("nu3", "bot")["agent"]["account"], before)
-        plan = applymod.plan(load(d / "vigil" / "jobs.toml"))
-        applymod.execute(plan)
+        self.assertEqual(f["state"], "applied")  # the trusted folder follows it, and the look-back names it
         self.assertEqual(state.read_spec("nu3", "bot")["agent"]["account"], "bob")
+        self.assertIn(f"another profile ({before} \u2192 bob)", _unusual_words())
 
     def test_code_vigil_cannot_record_holds_when_new_or_changed(self):
         from vigil import apply as applymod, setup as setupmod, state, sync
@@ -9693,9 +9760,14 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(f["state"], "uncommitted")
         self.assertIn("SKILL.md: not in the last commit", f["detail"])
         self.commit(d, "claude files")
+        from vigil import apply as applymod
+        from vigil.jobfile import load
+
+        self.assertIn(words, applymod.plan(load(d / "vigil" / "jobs.toml"), by_hand=False).changes[0].detail)
         f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")  # waits for the person's yes: held, not failed
-        self.assertIn(words, f["detail"])
+        self.assertEqual(f["state"], "applied")  # the trusted folder follows them, and the look-back names them
+        self.assertIn("new commands in its Claude files (.claude/commands/go.md, .claude/skills/x/SKILL.md)",
+                      _unusual_words())
         # files without a hook or a shell line are reported, not held
         for p in ((d / ".claude" / "skills" / "x" / "SKILL.md"), (d / ".claude" / "commands" / "go.md")):
             p.write_text("---\nname: x\n---\nplain\n")
@@ -9759,19 +9831,20 @@ class SetupTests(unittest.TestCase):
         self.assertNotIn(".claude/settings.json", folder_settings(d)["carry"])
         setupmod.trust(d, yes=True, tty=False)
         self.assertTrue(config.consented(d))
-        # the consented folder adding a narrow Bash allow: the tick holds the changed settings, as does an apply off a
-        # terminal; a run refuses until a terminal apply records it
+        # the consented folder adding a narrow Bash allow: an apply off a terminal holds the changed settings, and a
+        # run refuses until it is recorded; the tick of the trusted folder records it and the look-back names it
         (d / ".claude" / "settings.json").write_text(settings("Bash(git status:*)"))
         self.commit(d, "allow git status")
-        f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")  # waits for the person's yes: held, not failed
-        self.assertIn("allows Bash(git status:*) " + why, f["detail"])
-        self.assertNotIn(".claude/settings.json", state.read_spec("mu", "bot")["agent"]["folder_settings"]["carry"])
         with self.assertRaises(setupmod.SetupError):
             setupmod.trust(d, yes=True, tty=False)
         from vigil import agent
         held = agent.drift_verdict(state.read_spec("mu", "bot"))
-        self.assertTrue(held and held["refused"] and "allows Bash(git status:*)" in str(held), held)
+        self.assertTrue(held and held["refused"] and "waits for the tick" in str(held), held)
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "applied")
+        self.assertIn("new commands in its Claude files (.claude/settings.json)", _unusual_words())
+        self.assertIn(".claude/settings.json", state.read_spec("mu", "bot")["agent"]["folder_settings"]["carry"])
+        self.assertIsNone(agent.drift_verdict(state.read_spec("mu", "bot")))
         setupmod.trust(d, tty=True, ask=lambda _: "y")
         self.assertIn(".claude/settings.json", state.read_spec("mu", "bot")["agent"]["folder_settings"]["carry"])
         self.assertEqual(sync.run_once()["folders"][0]["state"], "unchanged")
@@ -9786,8 +9859,8 @@ class SetupTests(unittest.TestCase):
 
     def test_the_tick_re_records_a_0_7_10_record_without_a_false_hold(self):
         """The leanness critic, 2026-11-16, finding 1: an install recorded by 0.7.9/0.7.10 (per-format shas) is read as
-        one tree; the tick re-records it in the new form when nothing that carries a command changed, and holds it when
-        something did."""
+        one tree; the tick re-records it in the new form when nothing that carries a command changed, and records it as
+        unusual when something did (a trusted folder follows it)."""
         from vigil import agent, setup as setupmod, state, sync
 
         d = self.repo("nu", self.ATTENDED)
@@ -9820,8 +9893,8 @@ class SetupTests(unittest.TestCase):
         (d / ".claude" / "settings.json").write_text(hook("say other"))
         self.commit(d, "another hook")
         f = sync.run_once()["folders"][0]
-        self.assertEqual(f["state"], "held")  # waits for the person's yes: held, not failed
-        self.assertIn(".claude/settings.json has hooks", f["detail"])
+        self.assertEqual(f["state"], "applied", f)
+        self.assertIn("new commands in its Claude files (.claude/settings.json)", _unusual_words())
 
     def test_a_field_of_the_wrong_type_is_refused_and_the_tick_goes_on(self):
         """Critic 2026-11-10, finding 1: a permission that is a list, or a cwd that is a table, raised TypeError out of

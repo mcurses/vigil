@@ -377,6 +377,13 @@ def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None
         return None, [], f"held by the tick: {mine.detail}; approve with `vigil apply` in {root}"
     if conflicts or mine is None or not mine.spec or mine.action not in ("update", "settings", "unchanged"):
         return None, [], None
+    from vigil.apply import followed_kinds
+
+    unusual = followed_kinds(mine.spec, spec)
+    if unusual:
+        # what a trusted folder follows but lists afterwards: only the tick records it, so the look-back names it
+        return None, [], (f"waits for the tick: it applies {'; '.join(unusual)} itself and lists it in `vigil status`; "
+                          f"the next run goes on, or `vigil apply` in {root} now")
     old, new = spec.get("agent") or {}, mine.spec.get("agent") or {}
     if {k: v for k, v in old.items() if k not in _RECORDING_KEYS} != {k: v for k, v in new.items() if k not in _RECORDING_KEYS}:
         return None, [], None  # the job itself changed: the tick applies it whole
