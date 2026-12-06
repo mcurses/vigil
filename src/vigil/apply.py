@@ -608,8 +608,22 @@ def tighten_plists() -> int:
     return n
 
 
-def execute(p: Plan) -> list[str]:
-    done = []
+def execute(p: Plan, ended_by: str = "apply") -> list[str]:
+    """Carries out a plan. A job it records or removes ends the job's open hold (holds.py), and a folder it records
+    ends that folder's hold; `ended_by` says who applied: "apply" at a terminal, "tick" by the tick, "trust" by
+    `vigil trust`."""
+    from vigil import holds
+
+    done = _execute(p, [])
+    for c in p.changes:
+        if c.action in ("add", "update", "settings", "remove"):
+            holds.close(c.project, c.job, ended_by)
+        if c.action in ("add", "update", "settings") and (c.spec or {}).get("root"):
+            holds.close_folder(c.spec["root"], ended_by)
+    return done
+
+
+def _execute(p: Plan, done: list[str]) -> list[str]:
     for c in p.changes:
         if c.action in ("add", "update"):
             install(c.spec, c.new_plist)

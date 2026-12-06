@@ -61,10 +61,10 @@ got=$(vigil --version 2>&1 | head -n 1) || true
 
 gone=$("$tool/bin/python" -I -c '
 import os
-from vigil import state, launchd
+from vigil import state, backend
 for s in state.installed_specs():
-    p = launchd.launcher_path(s["project"], s["job"])
-    r = launchd.imported_root(p.read_text()) if p.exists() else None
+    p = backend.launcher_path(s["project"], s["job"])
+    r = backend.imported_root(p.read_text()) if p.exists() else None
     if r and not os.path.isdir(os.path.join(r, "vigil")):
         print("  " + s["project"] + "/" + s["job"], "imports from", r)')
 [ -z "$gone" ] || fail "installed, but these launchers import vigil from a folder that no longer holds it, so their jobs

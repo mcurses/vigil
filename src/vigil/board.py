@@ -222,7 +222,7 @@ def widgets(data: dict, runs: list[dict], now: dt.datetime, week_limit: int | No
         {"label": "running", "value": running, "tone": "info" if running else "muted"},
     ]}
 
-    fixes = fixes_widget(jobs, data.get("sync"), ctx, order=20)
+    fixes = fixes_widget(jobs, data.get("sync"), ctx, order=20, holds=data.get("holds"), now=now)
 
     rows = []
     for j in jobs:
@@ -588,14 +588,22 @@ def _counts(key: tuple[str, str], this_week: list) -> str:
     return ", ".join(f"{n[k]} {statusmod.shown_result(k)}" for k in order if k in n) + "".join(f", {v} {k}" for k, v in n.items() if k not in order)
 
 
-def fixes_widget(jobs: list[dict], sync: dict | None, ctx: dict | None, order: int) -> tuple[str, dict, dict]:
+def fixes_widget(jobs: list[dict], sync: dict | None, ctx: dict | None, order: int, holds: dict | None = None,
+                 now: dt.datetime | None = None) -> tuple[str, dict, dict]:
     """The "Needs a look" List of both boards: an item per job or folder that needs a look, with whose fix it is,
     the command where it needs a terminal, and the buttons the feed carries out (press.py). Its layout goes with the
     push, as a board connected before the list had buttons has a Status list in its place; refs (the item keys) stay with vigil."""
     from vigil.press import fix_items
 
+    from vigil import holds as holdsmod
+
     items, refs = fix_items(jobs, sync, ctx)
-    return ("List", {"items": items or [{"title": "nothing needs a look", "state": "ok"}]},
+    items = items or [{"title": "nothing needs a look", "state": "ok"}]
+    line = holdsmod.words(holds, now)  # the history of holds as one item; none when nothing waited
+    if line:
+        items = items + [{"title": "Waited for you", "state": "warn" if (holds or {}).get("open") else "info",
+                          "detail": line.removeprefix("waited for you: ")}]
+    return ("List", {"items": items},
             {"title": "Needs a look", "section": "now", "size": "full", "order": order, "refs": refs,
              "why": "what needs a look, whose fix it is, and the button or command that fixes it"})
 

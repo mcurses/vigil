@@ -555,7 +555,7 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 | `unreadable` | its `spec.json` can't be read by this version, or is not this job's (its label is not `vigil.<project>.<job>`; `-v` says why); nothing runs it, and apply never unloads or removes what it names; the other jobs are unaffected |
 
 `vigil status --json` is the one source for anything that shows jobs elsewhere: a board feeder, a sidebar. Its shape
-is `{"schema": 1, "host", "generated_at", "launchctl": "ok" | "unavailable", "jobs": [...], "sync": {"on", "report"}}`,
+is `{"schema": 1, "host", "generated_at", "launchctl": "ok" | "unavailable", "jobs": [...], "sync": {"on", "report"}, "holds": {...}}`,
 every job row with every field (see `_FIELDS` in `src/vigil/status.py`; `interpreter` names the program macOS sees
 running the job, the one to grant folder or disk access to), and the states above are the whole vocabulary. `sync`
 is the tick: whether it is on, and its last pass (`report`, one entry per consented folder with a job file).
@@ -593,6 +593,7 @@ is; a `trusted_roots` list that spans lines is left to your editor.
   - `lock`;
   - `logs/`: one file per run, the newest 50 kept;
   - `runs.jsonl`: one record per run (see Cost); the two feed jobs record only the runs that did not end ok;
+  - `holds.jsonl`: the history of holds, see below;
   - `launchd.log`: the wrapper's own output.
 - `~/.local/state/vigil/this-mac/board-feed/board.json`: the board definition as applied to vinea.
 - `~/.local/state/vigil/this-mac/<board-feed|fleet-feed>/presses.json`: the last press event read, the revision and item keys of the feed's last "Needs a look" list, and what each item's last press did (an hour).
@@ -600,6 +601,20 @@ is; a `trusted_roots` list that spans lines is left to your editor.
 Directories are created 0700 and logs and records 0600, because they hold job output. A running job is identified
 by its pid and its start time, so a pid that another process got later is never signalled or shown as running.
 `VIGIL_STATE_DIR`, `VIGIL_LAUNCH_AGENTS_DIR` and `VIGIL_LAUNCHCTL` override these locations, for tests.
+
+### The history of holds
+
+A hold is a stretch in which a job stood still waiting for a person: its program, brief or the folder's Claude files
+changed since apply, consent for its folder is missing, or a change waits for a terminal `vigil apply`. vigil keeps
+the record in `holds.jsonl` in the job's state folder, append-only: one line when the hold opens (`start`, `cause` one
+of `program`, `brief`, `folder_files`, `consent`, `held_change`, and the refusal as `detail`) and one when it closes
+(`end`, `ended_by` one of `apply`, `tick`, `trust`, `cleared`, and `runs`, the refused runs of the episode, the
+deduplicated repeats included). It closes when a `vigil apply`, the tick or `vigil trust` records the job, or at the
+first run that is no longer refused for a hold. The tick's own folder holds (a folder in `held` or `conflict` in the
+tick's report) are kept the same way in the tick's folder, with a `folder` key on both lines. `vigil status` prints one
+line when a hold is open or one closed in the last 7 days ("waited for you: 2 holds open (longest 5d, consent); 7 days:
+4 holds, 31h, 212 refused runs"), and "Needs a look" on both boards carries the same words as one item; on a quiet
+week neither shows anything. `vigil status --json` has it as `holds`. The record changes nothing about what a run does.
 
 ## Tests
 

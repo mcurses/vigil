@@ -404,6 +404,12 @@ def cmd_status(args) -> int:
         print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
                               else "every consented folder's job file is applied as committed (vigil sync lists them)"))
     _scheduler_lines(data)
+    if not args.project and not args.owner:
+        from vigil import holds
+
+        line = holds.words(data.get("holds"))
+        if line:
+            print(line)
     _protect_line()
     if args.verbose:
         for line in statusmod.quiet_lines(data["jobs"]):  # an older vigil's records: the jobs run as they are

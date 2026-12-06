@@ -10,7 +10,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from vigil import config, backend, state
+from vigil import config, backend, holds, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, acting, changed_program_files, this_host
 from vigil.runner import CAUSES, WATCH_FAILING_AFTER, _int_or_zero, _same_process, healthy_life_s, known_cause, \
     known_needs, unconsented
@@ -266,7 +266,8 @@ def collect(project: str | None = None, owner: str | None = None) -> dict:
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
             "launchctl": "ok" if loaded is not None else "unavailable",
             "scheduler": {"name": backend.name(), "notes": backend.notes()}, "jobs": jobs,
-            "sync": {"on": sync.connected() is not None, "report": sync.last_report()}}
+            "sync": {"on": sync.connected() is not None, "report": sync.last_report()},
+            "holds": holds.summary()}
 
 
 def mark_recorded_shown(project: str, job: str) -> None:
