@@ -181,11 +181,12 @@ def _run_job(spec: dict, trigger: str) -> int:
     if moved:
         return _refuse(spec, trigger, moved, needs="apply", hold="held_change")
     if spec.get("root") and not spec.get("builtin"):
-        from vigil.sync import pulled_hold
+        from vigil.sync import folder_hold
 
-        # the tick's own judge (one reflog read): a pulled helper the script sources is code no sha covers
+        # the tick's own judge (one reflog read): `vigil undo <folder>` holds every job of it, and a pulled helper the
+        # script sources is code no sha covers
         try:
-            pulled = pulled_hold(spec["root"])
+            pulled = folder_hold(spec["root"])
         except config.ConfigError as e:  # unreadable: pulls cannot be judged, so the fire is refused like a pull
             pulled = f"the config cannot be read, so whether a pull waits cannot be judged: {str(e)[:200]}"
         if pulled:

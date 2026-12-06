@@ -1226,8 +1226,8 @@ def cmd_logs(args) -> int:
 
 
 def cmd_undo(args) -> int:
-    """`vigil undo <job>`: the person stops and holds a job; `vigil undo <folder>` every job the tick's last change
-    there loaded, and the folder; a terminal `vigil apply` in its folder lifts it."""
+    """`vigil undo <job>`: the person stops and holds a job; `vigil undo <folder>` the folder and every job installed
+    from it; a terminal `vigil apply` in its folder lifts it."""
     if not config.person_at_terminal():
         print("vigil: vigil undo is the person's command: run it on a terminal "
               f"({config.NOT_A_TERMINAL})", file=sys.stderr)

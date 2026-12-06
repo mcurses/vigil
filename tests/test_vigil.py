@@ -4225,6 +4225,56 @@ class SyncTests(unittest.TestCase):
         self._status(terminal=True)
         self.assertEqual(line(), [])
 
+    def test_undo_of_a_folder_after_a_pulled_helper_stops_the_job_that_sources_it(self):
+        """A pull that changes only a helper a script sources changes no job record. `vigil undo <folder>` afterwards
+        stops and holds every job of the folder, not only the one an older change touched, names those jobs and no
+        commit, and a fire of the job that sources the helper is refused while the folder hold stands, also with the
+        job's own hold gone."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config, runner, sync
+        from vigil.cli import main
+
+        marker = self.tmp / "marker"
+        (self.proj / "tick.sh").write_text(". ./lib.sh\n")
+        (self.proj / "lib.sh").write_text("echo lib\n")
+        (self.proj / "other.sh").write_text("echo other\n")
+        two = self.JOB + self.JOB.split("\n", 1)[1].replace("[job.tick]", "[job.other]").replace("tick.sh", "other.sh")
+        self.commit(two)
+        sync.run_once()
+        (self.proj / "other.sh").write_text("echo other two\n")
+        self.git("commit", "-qam", "ann changes other.sh")
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
+        # bob's clone changes the sourced helper only; the tick applies the pull as a pull row, no job changes
+        up = self.tmp / "upstream"
+        subprocess.run(["git", "clone", "-q", str(self.proj), str(up)], check=True, capture_output=True)
+        for args in (["config", "user.email", "bob@example.invalid"], ["config", "user.name", "bob"]):
+            subprocess.run(["git", "-C", str(up), *args], check=True, capture_output=True)
+        (up / "lib.sh").write_text(f"echo ran > {marker}\n")
+        subprocess.run(["git", "-C", str(up), "commit", "-qam", "bob changes lib.sh"], check=True, capture_output=True)
+        self.git("pull", "-q", "--no-rebase", str(up), "HEAD")
+        sync.run_once()
+        out = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out):
+            self.assertEqual(main(["undo", str(self.proj)]), 0)
+        text = out.getvalue()
+        self.assertIn("demo/tick: held", text)
+        self.assertIn("demo/other: held", text)
+        self.assertNotIn("commit", text)
+        tick = state.read_spec("demo", "tick")
+        for job in ("tick", "other"):
+            self.assertIn("undone by the person", state.read_spec("demo", job)["held"]["reason"])
+            self.assertNotIn(state.read_spec("demo", job)["label"], launchd.loaded_labels())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertNotEqual(runner.run_job(tick, "schedule"), 0)
+            # the folder hold refuses the fire by itself, the same judge that judges a pull
+            unheld = {k: v for k, v in tick.items() if k != "held"}
+            self.assertNotEqual(runner.run_job(unheld, "schedule"), 0)
+        self.assertFalse(marker.exists())
+        self.assertIn("undone by the person", sync.folder_hold(self.proj) or "")
+
     def test_apply_off_a_terminal_says_the_tick_applies_a_trusted_committed_change(self):
         self.commit(self.JOB)
         code, err = self._apply_off_terminal()
@@ -5122,8 +5172,8 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertFalse(config.follows_pulls(self.proj))
         self.assertIn("nothing to widen", "\n".join(setupmod.trust_widen(tty=True, ask=lambda _p: "y")))
 
-    def test_undo_of_a_folder_stops_the_last_changes_jobs_and_holds_the_folder(self):
-        """`vigil undo <folder>`: every job the tick's last change there loaded is stopped and held, and the folder
+    def test_undo_of_a_folder_stops_every_job_of_it_and_holds_the_folder(self):
+        """`vigil undo <folder>`: every job installed from the folder is stopped and held, and the folder
         follows nothing, not the next commit either, until the person's `vigil apply` in it on a terminal."""
         import contextlib
         import io
@@ -5145,7 +5195,10 @@ class ScriptsConsentTests(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(config, "person_at_terminal", return_value=True), contextlib.redirect_stdout(out):
             self.assertEqual(main(["undo", str(self.proj)]), 0)
-        self.assertIn("held, undone by the person: the tick's last change here (commit ", out.getvalue())
+        self.assertIn("held, undone by the person: `vigil undo ", out.getvalue())
+        self.assertIn("demo/tick: held", out.getvalue())
+        self.assertIn("demo/feed: held", out.getvalue())
+        self.assertNotIn("commit", out.getvalue())  # it names the jobs it stopped, not a change
         for job, label in zip(("tick", "feed"), labels):
             self.assertIn("undone by the person", state.read_spec("demo", job)["held"]["reason"])
             self.assertNotIn(label, launchd.loaded_labels())

@@ -941,7 +941,7 @@ def _diff(old: bytes, new: bytes, path) -> str:
     )
 
 
-def undo(spec: dict) -> list[str]:
+def undo(spec: dict, reason: str | None = None) -> list[str]:
     """`vigil undo <job>`: the person stops and holds an installed job. The spec is marked held first ("undone by the
     person: <change>"), so no fire runs it and neither the tick nor an apply without a terminal loads it again; then the
     job is taken out of launchd and a run that is going is stopped. The repository and the job's files are not
@@ -954,7 +954,7 @@ def undo(spec: dict) -> list[str]:
     if spec.get("builtin"):
         raise RuntimeError(f"{project}/{job} is vigil's own job: `vigil sync off`, `vigil board disconnect` or "
                            "`vigil fleet disconnect` removes it")
-    reason = f"undone by the person: {last_change_words(spec)}"
+    reason = reason or f"undone by the person: {last_change_words(spec)}"
     stored = state.read_spec(project, job) or spec
     state.write_spec(dict(stored, held={"reason": reason, "at": state.iso(state.now())}))
     holds.refused(project, job, "held_change", reason, run=False)
@@ -970,24 +970,29 @@ def undo(spec: dict) -> list[str]:
 
 
 def undo_folder(root) -> list[str]:
-    """`vigil undo <folder>`: the person stops every job the tick loaded or changed in the folder with the last change it
-    applied there (`undo` on each), and holds the folder: the tick follows nothing there, and no apply without a
-    terminal loads its jobs, until the person's `vigil apply` in it on a terminal. Nothing in the repository changes."""
+    """`vigil undo <folder>`: the person holds the folder and stops every installed job whose root it is (`undo` on
+    each). The folder hold comes first: from then the tick follows nothing there, no apply without a terminal loads
+    its jobs and no job of it fires (`sync.folder_hold`), until the person's `vigil apply` in it on a terminal. Every
+    job, not those of one change: a pulled helper a script sources changes no job record, so which jobs a change
+    touched cannot be told. Nothing in the repository changes."""
     from vigil import sync
 
     root = Path(os.path.expanduser(str(root))).resolve()
-    commit, jobs = sync.last_applied_jobs(root)
-    reason = (f"undone by the person: the tick's last change here (commit {commit[:12]})" if commit
-              else "undone by the person")
+    reason = f"undone by the person: `vigil undo {config.short(root)}`"
     sync.hold_folder(root, reason)
-    out = [f"{config.short(root)}: held, {reason}; the tick follows nothing here until your `vigil apply` in it on a "
-           "terminal"]
-    for name in jobs:
-        spec = state.read_spec(*name.split("/", 1))
-        if spec and not undone_reason(spec):
-            out += undo(spec)[:-1]
-    if not jobs:
-        out.append("no job of the tick's to stop here")
+    out = [f"{config.short(root)}: held, {reason}; the tick follows nothing here and none of its jobs runs until your "
+           "`vigil apply` in it on a terminal"]
+    stopped = 0
+    for spec in state.installed_specs():
+        if spec.get("builtin") or not spec.get("root") or Path(os.path.expanduser(str(spec["root"]))).resolve() != root:
+            continue
+        stopped += 1
+        if undone_reason(spec):
+            out.append(f"{spec['project']}/{spec['job']}: already held, {undone_reason(spec)}")
+            continue
+        out += undo(spec, reason)[:-1]
+    if not stopped:
+        out.append("no job installed from here to stop")
     return out
 
 

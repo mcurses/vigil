@@ -118,16 +118,14 @@ def scoped(plan, root):
     """The plan as a folder's consent lets every apply without a terminal take it (the tick, `--yes`, `--all`, `vigil
     trust --yes`: `apply.plan` ends here when not by hand). In a `--scripts` folder, an add or change of an agent job,
     or of a script job that wakes a session, is held for a terminal `vigil apply`, as it would be in a folder without
-    consent. In a folder whose pulls wait (`pulled_hold`), or one `vigil undo <folder>` held (`folder_hold`), every
-    job of the folder is held, changed or not: the hold is the folder's. A trusted folder's plan is returned as is."""
+    consent. In a folder `folder_hold` holds (`vigil undo <folder>`, or a pull that waits), every job of the folder is
+    held, changed or not: the hold is the folder's. A trusted folder's plan is returned as is."""
     import dataclasses
 
     from vigil import apply as applymod
     from vigil.board import OLD_PROJECT
 
-    undone = folder_hold(root)
-    pulled = (f"{undone}: the folder follows nothing until your `vigil apply` in {root} on a terminal" if undone
-              else pulled_hold(root))
+    pulled = folder_hold(root)
     if not pulled and not config.follows_scripts(root):
         return plan
     out = []
@@ -150,8 +148,20 @@ def _folder_holds_path() -> Path:
 
 
 def folder_hold(root) -> str | None:
-    """The reason `vigil undo <folder>` held this folder with, or None: while it stands the tick follows nothing
-    there, and no apply without a terminal loads its jobs."""
+    """The one judge of a folder's hold, for the tick (through `scoped`), every apply without a terminal, a job's
+    scheduled fire (runner) and the head vigil records (`remember_heads`): the hold in words while `vigil undo
+    <folder>` holds the folder, else while a pull waits there (`pulled_hold`); None otherwise. While it stands the tick
+    follows nothing there, no apply without a terminal loads its jobs and no job of it fires, until the person's
+    `vigil apply` in it on a terminal."""
+    undone = _undone_folder(root)
+    if undone:
+        return (f"{undone}: the folder follows nothing and none of its jobs runs until your `vigil apply` in "
+                f"{Path(os.path.expanduser(str(root))).resolve()} on a terminal")
+    return pulled_hold(root)
+
+
+def _undone_folder(root) -> str | None:
+    """The reason `vigil undo <folder>` held this folder with, or None."""
     held = (state.read_json(_folder_holds_path()) or {}).get(str(Path(os.path.expanduser(str(root))).resolve()))
     return held.get("reason") if isinstance(held, dict) and isinstance(held.get("reason"), str) else None
 
@@ -170,28 +180,6 @@ def release_folders(roots) -> None:
         state.write_json(_folder_holds_path(), {k: v for k, v in data.items() if k not in keys})
 
 
-def last_applied_jobs(root) -> tuple[str | None, list[str]]:
-    """The tick's last applied change in this folder: (its commit, the jobs it added or changed, "project/job"), from
-    the applied record; (None, []) when the tick applied nothing there."""
-    folder = str(Path(os.path.expanduser(str(root))).resolve())
-    recs = []
-    try:
-        for line in applied_path().read_text().splitlines():
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if (isinstance(rec, dict) and rec.get("folder") == folder and rec.get("job")
-                    and rec.get("action") in ("add", "update", "settings")):
-                recs.append(rec)
-    except OSError:
-        pass
-    if not recs:
-        return None, []
-    commit = recs[-1].get("commit")
-    return commit, list(dict.fromkeys(r["job"] for r in recs if r.get("commit") == commit))
-
-
 def pulls_wait(root, standing: bool = False) -> bool:
     """Whether a change that reached the folder by pull, merge or rebase waits for a terminal `vigil apply`: in a
     `--scripts` folder without `--follow-pulls`. A trusted folder follows pulls as it always did (see the README).
@@ -200,8 +188,8 @@ def pulls_wait(root, standing: bool = False) -> bool:
 
 
 def pulled_hold(root) -> str | None:
-    """The one judge of a pull, for the tick (through `scoped`), every apply without a terminal, a job's scheduled fire
-    (runner) and the head vigil records (`remember_heads`): in a folder whose pulls wait (by its standing consent), the
+    """The pull half of `folder_hold` (which the tick, every apply without a terminal, a job's scheduled fire and
+    `remember_heads` ask), and what a terminal `vigil apply` shows the person: in a folder whose pulls wait (by its standing consent), the
     hold in words while what HEAD holds reached it by pull, merge or rebase since the commit vigil last recorded
     (`arrival`); None otherwise. The hold is the folder's: a pulled file may be a helper a job sources or imports,
     which vigil does not record, so which job it touches cannot be told."""
@@ -575,14 +563,14 @@ def heads_now(roots) -> dict:
 def remember_heads(roots, person: bool = False, judged: dict | None = None) -> None:
     """The commit each folder was at when vigil last recorded it (an apply, `vigil trust`, the tick's pass): the reflog
     is read from there on. Without a `person` at a terminal (the tick, --yes, --all off a terminal, `vigil trust
-    --yes`), a folder whose pulls wait keeps its recorded commit while a pull is held (`pulled_hold`): nothing but the
-    person's terminal apply records the head past a pull, whatever else that apply recorded. `judged` maps a folder to
+    --yes`), a folder `folder_hold` holds (a pull that waits, or `vigil undo <folder>`) keeps its recorded commit:
+    nothing but the person's terminal apply records the head past it, whatever else that apply recorded. `judged` maps a folder to
     the commit the person was shown before the question; that commit is recorded, not HEAD at execute time, so a pull
     that landed while the question waited still shows as a pull afterwards."""
     data = state.read_json(_heads_path()) or {}
     changed = False
     for root in dict.fromkeys(str(Path(r).resolve()) for r in roots if r):
-        if not person and pulled_hold(root):
+        if not person and folder_hold(root):
             continue
         sha = (judged or {}).get(root) or _head(Path(root))
         if sha and data.get(root) != sha:
