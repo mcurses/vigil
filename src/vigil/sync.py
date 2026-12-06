@@ -205,8 +205,7 @@ def pulled_hold(root) -> str | None:
     return (f"a change reached the folder by {', '.join(dict.fromkeys(kinds)) or 'pull'}{named} (git's reflog since "
             "the commit vigil last recorded), not by a commit made here; this folder's consent follows commits made here "
             "only, and a pulled file may be a helper any of its jobs sources or imports, which vigil does not record, so "
-            f"every job of the folder waits, its scheduled runs too: `vigil apply` in {root} on a terminal loads it, or "
-            f"`vigil trust --widen` moves it to full trust, which follows pulls")
+            f"every job of the folder waits, its scheduled runs too: `vigil apply` in {root} on a terminal loads it")
 
 
 def _waiting_pull(root: Path) -> tuple[list[str], list[tuple[str, str]]] | None:
