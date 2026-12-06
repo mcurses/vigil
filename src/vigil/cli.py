@@ -631,16 +631,16 @@ def cmd_trust(args) -> int:
 
 
 def cmd_protect(args) -> int:
-    """`vigil protect [--print | off]`: the managed-settings drop-in that denies sessions' edits to vigil's config."""
+    """`vigil protect [--claude-settings] [--print | off]`: the managed-settings drop-in that denies sessions' edits to vigil's config (and, with the flag, Claude's settings)."""
     from vigil import protect
 
     try:
         if args.print:
-            lines = protect.print_plan()
+            lines = protect.print_plan(args.claude_settings, both=not args.claude_settings)
         elif args.protect_cmd == "off":
             lines = protect.remove()
         else:
-            lines = protect.install()
+            lines = protect.install(claude_settings=args.claude_settings)
     except protect.ProtectError as e:
         print(f"vigil: {e}", file=sys.stderr)
         return 1
@@ -981,8 +981,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--print", action="store_true", help="print the question's words (for a tool that asks in its own window)")
     p.set_defaults(fn=cmd_trust)
     p = sub.add_parser("protect", help="by the person, with sudo: a managed-settings drop-in that denies sessions' edits to "
-                                       "vigil's config and Claude's settings; `off` removes it, --print shows it")
+                                       "vigil's config, and with --claude-settings Claude's settings too; `off` removes it, --print shows both")
     p.add_argument("protect_cmd", nargs="?", choices=["off"])
+    p.add_argument("--claude-settings", action="store_true", help="also deny edits to settings.json and settings.local.json of every Claude config folder vigil knows of (~/.claude and each profile an installed job names)")
     p.add_argument("--print", action="store_true", help="print the target and the JSON; change nothing")
     p.set_defaults(fn=cmd_protect)
     p = sub.add_parser("sync", help="the tick that applies committed job files in trusted_roots by itself: on, off, "

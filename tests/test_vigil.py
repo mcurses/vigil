@@ -8969,9 +8969,17 @@ class ProtectTests(unittest.TestCase):
         sudo.write_text(f"#!/bin/sh\necho \"$@\" >> {self.tmp}/sudo.log\nexec \"$@\"\n")
         sudo.chmod(0o755)
         self.env = {"VIGIL_MANAGED_DIR": str(self.managed), "VIGIL_SUDO": str(sudo)}
+        self.claude_home = self.tmp / "chome"
+        self.env["CLAUDE_PROFILE_HOME"] = str(self.claude_home)
+        self.env["VIGIL_STATE_DIR"] = str(self.tmp / "state")
         self._old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         self.target = self.managed / "managed-settings.d" / "vigil.json"
+
+    def install_spec(self, project, job, extra):
+        d = self.tmp / "state" / project / job
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "spec.json").write_text(json.dumps({"project": project, "job": job, "label": f"vigil.{project}.{job}", **extra}))
 
     def tearDown(self):
         for k, v in self._old.items():
@@ -8993,22 +9001,47 @@ class ProtectTests(unittest.TestCase):
             code = cli.main(list(argv))
         return code, out.getvalue(), err.getvalue()
 
-    def test_print_writes_nothing_and_the_json_names_the_paths(self):
+    def test_print_writes_nothing_and_shows_both_variants(self):
         from vigil import config, protect
 
         code, out, _ = self.run_cli("protect", "--print", tty=False)
         self.assertEqual(code, 0)
         self.assertFalse(self.managed.exists())
         self.assertIn(str(self.target), out)
-        data = json.loads(out[out.index("{"):])
-        deny = data["permissions"]["deny"]
+        self.assertIn("not covered", out)
+        self.assertIn(protect.render().rstrip("\n"), out)
+        self.assertIn(protect.render(True).rstrip("\n"), out)
+        self.assertIn(f"{self.claude_home}/.claude/settings.json", out)
+
+    def test_plain_covers_vigil_config_alone_and_the_flag_adds_claude_settings(self):
+        from vigil import config, protect
+
         home = config._account_home()
+        plain, full = protect.deny_rules(), protect.deny_rules(True)
         for tool in ("Edit", "Write"):
-            for p in (f"{home}/.config/vigil/**", f"{home}/.claude/settings.json", f"{home}/.claude/settings.local.json",
-                      f"{self.managed}/**"):
-                self.assertIn(f"{tool}(/{p})", deny)
-        self.assertTrue(any(r.startswith("Bash(") for r in deny))
-        self.assertEqual(deny, protect.deny_rules())
+            for p in (f"{home}/.config/vigil/**", f"{self.managed}/**"):
+                self.assertIn(f"{tool}(/{p})", plain)
+        self.assertFalse(any("settings.json" in r or "settings.local.json" in r for r in plain))
+        self.assertTrue(any(r.startswith("Bash(") and ".config/vigil" in r for r in plain))
+        for tool in ("Edit", "Write"):
+            for n in ("settings.json", "settings.local.json"):
+                self.assertIn(f"{tool}(/{self.claude_home}/.claude/{n})", full)
+        self.assertTrue(set(plain) < set(full))
+        self.assertTrue(any(r.startswith("Bash(") and "/.claude/settings.json" in r for r in full))
+
+    def test_the_folder_list_is_default_plus_each_installed_jobs_profile(self):
+        from vigil import protect
+
+        self.assertEqual(protect.claude_folders(), [self.claude_home / ".claude"])
+        self.install_spec("demo", "a", {"kind": "agent", "agent": {"account": "ann"}})
+        self.install_spec("demo", "b", {"kind": "script", "wakes": {"permission": "default", "account": "bob"}})
+        self.install_spec("shop", "c", {"kind": "agent", "agent": {"account": "ann"}})
+        self.install_spec("shop", "d", {"kind": "script"})
+        self.assertEqual(protect.claude_folders(), [self.claude_home / ".claude", self.claude_home / ".claude-ann",
+                                                    self.claude_home / ".claude-bob"])
+        deny = protect.deny_rules(True)
+        self.assertIn(f"Edit(/{self.claude_home}/.claude-bob/settings.local.json)", deny)
+        self.assertNotIn(f"Edit(/{self.claude_home}/.claude-cid/settings.json)", deny)
 
     def test_it_refuses_off_a_terminal_and_without_a_yes(self):
         code, _, err = self.run_cli("protect", tty=False)
@@ -9035,14 +9068,23 @@ class ProtectTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(self.target.exists())
 
-    def test_the_three_states_in_status(self):
+    def test_the_states_in_status(self):
         from vigil import protect
 
         self.assertEqual(protect.state(), "unprotected")
         self.assertIn("not protected (vigil protect)", protect.status_line())
         self.run_cli("protect")
         self.assertEqual(protect.state(), "protected")
-        self.assertTrue(protect.status_line().startswith("protected"))
+        self.assertEqual(protect.status_line(), "protected: vigil's config")
+        self.install_spec("demo", "a", {"kind": "agent", "agent": {"account": "ann"}})
+        code, out, _ = self.run_cli("protect", "--claude-settings")
+        self.assertEqual(code, 0, out)
+        self.assertIn("give itself a hook or a permission mode", out)
+        self.assertEqual(self.target.read_text(), protect.render(True))
+        self.assertEqual(protect.state(), "protected_claude")
+        self.assertEqual(protect.status_line(), "protected: vigil's config and Claude settings of 2 folders")
+        self.install_spec("demo", "b", {"kind": "agent", "agent": {"account": "bob"}})  # a folder the file does not cover
+        self.assertEqual(protect.state(), "changed")
         self.target.write_text("{}\n")
         self.assertEqual(protect.state(), "changed")
         self.assertIn("changed since vigil wrote it", protect.status_line())

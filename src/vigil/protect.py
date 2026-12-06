@@ -1,5 +1,5 @@
 """`vigil protect`: Claude Code's managed-settings drop-in with native deny rules that keep sessions from editing
-vigil's config and Claude's own settings with their edit tools. The file is root's (one sudo call), so a session cannot
+vigil's config (and, on request, Claude's own settings) with their edit tools. The file is root's (one sudo call), so a session cannot
 lift it. Bash patterns stop only the obvious direct writes."""
 from __future__ import annotations
 
@@ -46,23 +46,47 @@ def _sudo() -> list[str]:
     return shlex.split(stand_in) if stand_in and os.environ.get("VIGIL_MANAGED_DIR") else ["sudo"]
 
 
-def deny_rules() -> list[str]:
-    """The one list: edit-tool rules (absolute paths, `//` is Claude Code's root-anchored form) for vigil's config,
-    the person's Claude settings and the managed folder, then the Bash patterns for the obvious direct writes
-    (a redirect, tee, sed -i) to the same places, matched on the path's tail so `~/` and absolute forms both hit."""
+def claude_folders() -> list[Path]:
+    """Every Claude config folder vigil knows of: ~/.claude, plus the folder of each profile an installed job's
+    session runs under (an agent job's account, or the account of the session a script job wakes). A folder no job
+    names is not known to vigil, so it is not in this list."""
+    from vigil import claudefiles, jobfile, state
+
+    accounts = {"default"}
+    for spec in state.installed_specs():
+        accounts.add(jobfile.acting(spec)[1] or "default")
+    out: list[Path] = []
+    for account in sorted(accounts, key=lambda a: (a != "default", a)):
+        d = claudefiles.profile_dir(account)
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def deny_rules(claude_settings: bool = False) -> list[str]:
+    """The one list: edit-tool rules (absolute paths, `//` is Claude Code's root-anchored form) for vigil's config and
+    the managed folder, then the Bash patterns for the obvious direct writes (a redirect, tee, sed -i) to the same
+    places, matched on the path's tail so `~/` and absolute forms both hit. With claude_settings, the settings.json
+    and settings.local.json of every Claude config folder vigil knows of are in it too."""
     home = config._account_home()
     managed = managed_dir()
-    paths = [f"{home}/.config/vigil/**", f"{home}/.claude/settings.json", f"{home}/.claude/settings.local.json",
-             f"{managed}/**"]
+    paths = [f"{home}/.config/vigil/**"]
+    tails = ["/.config/vigil"]
+    if claude_settings:
+        for d in claude_folders():
+            for name in ("settings.json", "settings.local.json"):
+                paths.append(f"{d}/{name}")
+                tails.append(f"/{d.name}/{name}")
+    paths.append(f"{managed}/**")
+    tails.append(str(managed))
     rules = [f"{tool}(/{p})" for p in paths for tool in ("Edit", "Write")]
-    tails = ["/.config/vigil", "/.claude/settings.json", "/.claude/settings.local.json", str(managed)]
     for t in tails:
         rules += [f"Bash(*>*{t}*)", f"Bash(*tee *{t}*)", f"Bash(*sed -i*{t}*)"]
     return rules
 
 
-def render() -> str:
-    return json.dumps({"permissions": {"deny": deny_rules()}}, indent=2) + "\n"
+def render(claude_settings: bool = False) -> str:
+    return json.dumps({"permissions": {"deny": deny_rules(claude_settings)}}, indent=2) + "\n"
 
 
 def sha(text: str | bytes) -> str:
@@ -70,7 +94,8 @@ def sha(text: str | bytes) -> str:
 
 
 def state() -> str | None:
-    """protected / unprotected / changed, from the file against what render() yields now; None when no folder is known."""
+    """unprotected / protected (vigil's config) / protected_claude (and Claude settings) / changed, from the file
+    against both variants' render now; None when no folder is known."""
     if managed_dir() is None:
         return None
     t = target()
@@ -80,13 +105,18 @@ def state() -> str | None:
         return "unprotected"
     except OSError:
         return "changed"
-    return "protected" if data == render().encode() else "changed"
+    if data == render().encode():
+        return "protected"
+    return "protected_claude" if data == render(True).encode() else "changed"
 
 
 def status_line() -> str | None:
-    return {"protected": "protected: vigil's config and Claude's settings are denied to sessions' edit tools",
-            "unprotected": "not protected (vigil protect)",
-            "changed": "changed since vigil wrote it (vigil protect)", None: None}[state()]
+    st = state()
+    if st == "protected_claude":
+        n = len(claude_folders())
+        return f"protected: vigil's config and Claude settings of {n} folder{'s' if n != 1 else ''}"
+    return {"protected": "protected: vigil's config", "unprotected": "not protected (vigil protect)",
+            "changed": "changed since vigil wrote it (vigil protect)", None: None}[st]
 
 
 def _run_sudo(script: str, args: list[str]) -> None:
@@ -105,15 +135,42 @@ def _terminal_only() -> None:
                            + " (`vigil protect --print` shows what it would write)")
 
 
-def print_plan() -> list[str]:
-    return [f"target: {target()}", render().rstrip("\n")]
+CLAUDE_QUESTION = ("a session that edits these files can give itself a hook or a permission mode; with this, your own "
+                   "sessions can no longer add a permission or hook for you either: you edit those files yourself.")
 
 
-def install(ask=None) -> list[str]:
+def _folder_words(folders: list[Path]) -> str:
+    return "\n".join(f"  {d}/settings.json, {d}/settings.local.json" for d in folders)
+
+
+def print_plan(claude_settings: bool = False, both: bool = False) -> list[str]:
+    """The plan for one variant; with both, the two variants and the Claude folders the second one covers."""
+    if not both:
+        return [f"target: {target()}", render(claude_settings).rstrip("\n")]
+    folders = claude_folders()
+    return [f"target: {target()}", "",
+            "vigil protect: vigil's config alone (Edit/Write on ~/.config/vigil/** and the managed folder, Bash patterns for both)",
+            render().rstrip("\n"), "",
+            f"vigil protect --claude-settings: the same plus the Claude settings of {len(folders)} config "
+            f"folder{'s' if len(folders) != 1 else ''} vigil knows of (~/.claude and each profile an installed job names):",
+            _folder_words(folders),
+            render(True).rstrip("\n"), "",
+            "A Claude config folder vigil does not know of (one no installed job names) is not covered.",
+            f"The second variant's question: {CLAUDE_QUESTION}"]
+
+
+def install(ask=None, claude_settings: bool = False) -> list[str]:
     _terminal_only()
-    t, text = target(), render()
-    lines = [*print_plan(), "", f"This writes {t} as root (one sudo call). Claude Code then refuses the edits above in "
-            "every session; undo with `vigil protect off`."]
+    t, text = target(), render(claude_settings)
+    what = "vigil's config" + (" and the Claude settings of the folders below" if claude_settings else "")
+    lines = [*print_plan(claude_settings), ""]
+    if claude_settings:
+        folders = claude_folders()
+        lines += [f"Covers {len(folders)} Claude config folder{'s' if len(folders) != 1 else ''}:", _folder_words(folders),
+                  "A config folder vigil does not know of (one no installed job names) is not covered.", "",
+                  CLAUDE_QUESTION, ""]
+    lines.append(f"This writes {t} as root (one sudo call). Claude Code then refuses edits to {what} in every session; "
+                 "undo with `vigil protect off`.")
     print("\n".join(lines))
     if not _confirm("write it?", ask):
         return ["nothing written"]
