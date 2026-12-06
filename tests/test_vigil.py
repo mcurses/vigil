@@ -4206,6 +4206,71 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(text.count("by an author not seen"), 1)
         self.assertIn("demo/tick: starts a new program (new.sh)", text)
 
+    def _age_applied_rows(self, delta):
+        """Every applied.jsonl row written `delta` ago."""
+        import json
+
+        from vigil import state, sync
+
+        path = sync.applied_path()
+        rows = [dict(json.loads(line), at=state.iso(state.now() - delta)) for line in path.read_text().splitlines()]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    def test_status_shows_an_unusual_row_the_board_has_dropped_whatever_its_age(self):
+        """The seen mark is a place in applied.jsonl, not a time: a row 25 hours old, or 3 days old, that status
+        has not shown yet is shown; the board's line goes after a day. With no mark yet only the last 24 hours."""
+        import datetime as dt
+
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        before = len(sync.applied_path().read_text().splitlines())
+        self._pull_from_bob()
+        sync.run_once()
+        self._age_applied_rows(dt.timedelta(hours=25))
+        self.assertEqual(sync.unseen(), [])  # no mark yet: the last 24 hours only
+        sync.mark_seen(before)
+        text = self._status()
+        self.assertIn("2 worth a look:", text)
+        self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
+        self._age_applied_rows(dt.timedelta(days=3))
+        self.assertIsNone(sync.board_line())  # the board's line is for a day
+        self.assertIn("demo/tick: its program changed by a pull (tick.sh)", self._status(terminal=True))
+        self.assertNotIn("worth a look", self._status(terminal=True))  # shown on a terminal: now seen
+
+    def test_a_mark_past_the_end_of_a_shorter_file_counts_as_no_mark(self):
+        import datetime as dt
+
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        self._pull_from_bob()
+        sync.run_once()
+        sync.mark_seen(500)  # the file was trimmed since: the mark must not skip rows
+        self.assertEqual(len(sync.unseen()), 2)
+        self._age_applied_rows(dt.timedelta(hours=25))
+        self.assertEqual(sync.unseen(), [])
+
+    def test_a_row_written_in_the_same_second_as_the_last_printed_one_stays_unseen(self):
+        from vigil import state, sync
+
+        def row(words):
+            return {"at": state.iso(state.now().replace(microsecond=0)), "folder": str(self.proj), "job": "tick",
+                    "action": "change", "arrived": "commit", "unusual": [words]}
+
+        self.commit(self.JOB)
+        sync.run_once()
+        sync._append_applied([row("runs the first new program")])
+        first = self._status(terminal=True)
+        self.assertIn("runs the first new program", first)
+        sync._append_applied([row("runs the second new program")])
+        self.assertEqual([u["words"].split(": ", 1)[1] for u in sync.unseen()], ["tick: runs the second new program"])
+        second = self._status(terminal=True)
+        self.assertIn("runs the second new program", second)
+        self.assertNotIn("runs the first new program", second)
+
     def test_the_board_line_of_unusual_changes(self):
         """One line on the board while unusual changes are unseen: gone after `vigil status` on a terminal, and after
         a day; a quiet day puts nothing there."""
@@ -4314,7 +4379,7 @@ class SyncTests(unittest.TestCase):
             self.assertIn("look-back: 3 changes applied in 1 folder in the last 24 hours", again)
             self.assertNotIn("worth a look", again)
         mark = sync._seen_mark_path()
-        self.assertEqual(json.loads(mark.read_text())["at"], state.iso(evening))
+        self.assertEqual(json.loads(mark.read_text())["line"], len(path.read_text().splitlines()))
         # a status with no unusual row to print leaves the mark as it was
         mark.unlink()
         with mock.patch.object(state, "now", return_value=morning + dt.timedelta(days=2)):

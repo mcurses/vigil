@@ -1074,21 +1074,47 @@ def _seen_mark_path() -> Path:
     return state.job_dir(PROJECT, JOB) / "lookback-seen.json"
 
 
-def mark_seen(at) -> None:
-    """`vigil status` printed the unusual rows up to `at` (the newest it printed) to a person at a terminal: the board
-    drops its line, and the next status shows only what came after."""
-    state.write_json(_seen_mark_path(), {"at": at})
+def mark_seen(line: int) -> None:
+    """`vigil status` printed the unusual rows up to line number `line` of applied.jsonl (the last it printed) to a
+    person at a terminal: the board drops its line, and the next status shows only the rows after that line."""
+    state.write_json(_seen_mark_path(), {"line": line})
 
 
 def unseen(now=None) -> list[dict]:
-    """The one window of the look-back, for `vigil status` and the board alike: the unusual rows of the last day
-    (`applied_summary`) newer than the seen mark (`mark_seen`), oldest first."""
+    """The unusual rows of applied.jsonl after the seen mark (`mark_seen`, a line count), whatever their age, oldest
+    first; each carries its `line` number. With no mark (or one past the end of a file that got shorter): the unusual
+    rows of the last 24 hours."""
+    import datetime as dt
+
     now = now or state.now()
     try:
-        seen = state.parse_iso((state.read_json(_seen_mark_path()) or {}).get("at"))
-    except (TypeError, ValueError):
-        seen = None
-    return [u for u in applied_summary(days=1, now=now)["unusual"] if seen is None or state.parse_iso(u["at"]) > seen]
+        lines = applied_path().read_text().splitlines()
+    except OSError:
+        return []
+    mark = (state.read_json(_seen_mark_path()) or {}).get("line")
+    if not isinstance(mark, int) or isinstance(mark, bool) or mark < 0 or mark > len(lines):
+        mark = None
+    out = []
+    for n, text in enumerate(lines, 1):
+        if mark is not None and n <= mark:
+            continue
+        try:
+            rec = json.loads(text)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or not rec.get("unusual"):
+            continue
+        if mark is None:
+            try:
+                at = state.parse_iso(rec.get("at"))
+            except (TypeError, ValueError):
+                at = None
+            if at is None or at < now - dt.timedelta(days=1) or at > now:
+                continue
+        u = {k: rec.get(k) for k in ("at", "folder", "job", "action", "arrived", "commit")}
+        u["words"], u["line"] = unusual_words(rec), n
+        out.append(u)
+    return out
 
 
 def lookback_lines(now=None, fresh: list[dict] | None = None) -> list[str]:
@@ -1107,9 +1133,19 @@ def lookback_lines(now=None, fresh: list[dict] | None = None) -> list[str]:
 
 
 def board_line(now=None) -> str | None:
-    """The board's one line while unusual rows are unseen (`unseen`, the window `vigil status` prints); None on a quiet
-    day or once a status on a terminal printed them."""
-    fresh = unseen(now)
+    """The board's one line while unusual rows of the last day are unseen (`unseen`, what `vigil status` prints); None
+    on a quiet day, once a status on a terminal printed them, or after a day."""
+    import datetime as dt
+
+    now = now or state.now()
+    fresh = []
+    for u in unseen(now):  # the board keeps a row for a day; status keeps showing it
+        try:
+            at = state.parse_iso(u["at"])
+        except (TypeError, ValueError):
+            at = None
+        if at is not None and now - dt.timedelta(days=1) <= at <= now:
+            fresh.append(u)
     if not fresh:
         return None
     named = "; ".join(u["words"] for u in fresh[:2]) + (f"; and {len(fresh) - 2} more" if len(fresh) > 2 else "")
