@@ -1,4 +1,4 @@
-# A copy of the suite's terminal design language (tokens version 2): do not change it here.
+# A copy of the suite's terminal design language (tokens version 3): do not change it here.
 """A terminal look in three layers: tokens (tokens.json beside this file), components (this file), patterns (the caller).
 
 Standard library only. Every screen reads completely without colour.
@@ -20,8 +20,15 @@ S = T["symbol"]
 def clean(text):
     """Text for one line, wherever it came from: control, direction and invisible characters are dropped and every
     run of white space becomes one space. Every component passes what it is given through this."""
-    kept = (" " if ch.isspace() else ch for ch in str(text) if ch.isspace() or unicodedata.category(ch)[0] != "C")
+    kept = (" " if ch.isspace() or ch in _BLANK else ch for ch in str(text)
+            if ch.isspace() or (unicodedata.category(ch)[0] != "C" and not 0xFE00 <= ord(ch) <= 0xFE0F
+                                and not 0xE0100 <= ord(ch) <= 0xE01EF))
     return re.sub(" +", " ", "".join(kept)).strip()
+
+
+# letters that draw nothing but are neither white space nor control characters: they count as a space, so they
+# cannot pad a text into a line of its own
+_BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")
 
 
 class Look:
@@ -84,7 +91,11 @@ class Look:
         for kind, r in zip(kinds, rows):
             cells = [self.c(r[0], "bold") + " " * (widths[0] - len(r[0]))]
             cells += [self.c(x, "dim") + " " * (widths[i + 1] - len(x)) for i, x in enumerate(r[1:-1])]
-            self.line(("%s %s%s%s" % (self.mark(kind), gap.join(cells), gap, r[-1])).rstrip())
+            at = 2 + sum(widths[:-1]) + len(gap) * (len(widths) - 1)
+            parts = self._wrap(r[-1], self.width - at, hang=0)
+            self.line(("%s %s%s%s" % (self.mark(kind), gap.join(cells), gap, parts[0][1])).rstrip())
+            for _, part in parts[1:]:
+                self.line(" " * at + part)
 
     def detail(self, text):
         self.line(self.indent + self.c(text, "dim"))
