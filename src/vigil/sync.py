@@ -210,8 +210,10 @@ def pulled_hold(root) -> str | None:
     if held is None:
         return None
     kinds, ranges = held
-    files = _pulled_files(root, ranges)
+    files, _unread = _pulled_files(root, ranges)
     named = (f" ({', '.join(files[:5])}{', and more' if len(files) > 5 else ''})") if files else ""
+    if _unread:
+        named += f" ({_unread} step{'s' if _unread != 1 else ''} git could not read)"
     return (f"a change reached the folder by {', '.join(dict.fromkeys(kinds)) or 'pull'}{named} (git's reflog since "
             "the commit vigil last recorded), not by a commit made here; this folder's consent follows commits made here "
             "only, and a pulled file may be a helper any of its jobs sources or imports, which vigil does not record, so "
@@ -219,29 +221,23 @@ def pulled_hold(root) -> str | None:
             f"`vigil trust {_short(str(root))} --scripts --follow-pulls` follows pulls too")
 
 
-# what makes a pulled file code-like in a `--scripts` folder whose pulls wait (`_code_like`): a list of names, not a
-# proof; a markdown file an agent job reads is input, and passes
-CODE_SUFFIXES = (".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", ".lua", ".php", ".ps1", ".toml",
-                 ".json", ".yaml", ".yml")
-CODE_NAMES = (".envrc", "Makefile")
-
-
 def _waiting_pull(root: Path) -> tuple[list[str], list[tuple[str, str]]] | None:
     """(the reflog kinds, the steps) of a pull that waits, or None: in a folder whose pulls wait (by its standing
     consent), what reached HEAD by pull, merge or rebase since the commit vigil last recorded, when one of the files it
-    changed is a gated path (`gated_paths`) or code-like (`_code_like`), or when that cannot be told. A pull of
+    changed is a gated path (`gated_paths`) or code-like (`_pull_brings_code`), or when that cannot be told. A pull of
     nothing but other files passes, and the tick counts it in the applied record."""
     if not pulls_wait(root, standing=True):
         return None
     how, kinds, ranges = _arrival(root)
     if how != "pull":
         return None
-    return (kinds, ranges) if _code_like(root, ranges) is not False else None
+    return (kinds, ranges) if _pull_brings_code(root, ranges) is not False else None
 
 
-def _code_like(root: Path, ranges: list[tuple[str, str]]) -> bool | None:
-    """Whether a file the steps changed is a gated path or code-like: executable, a symlink, a shebang, or a name in
-    CODE_SUFFIXES / CODE_NAMES. None (it waits) when git or the job file cannot tell."""
+def _pull_brings_code(root: Path, ranges: list[tuple[str, str]]) -> bool | None:
+    """Whether a file the steps changed is a gated path or code-like as git holds it: executable, a symlink, a
+    shebang, or a name `_code_name` knows; a deleted file by its name only. None (it waits) when git or the job file
+    cannot tell. The list is a list of names, not a proof; a markdown file an agent job reads is input, and passes."""
     if not ranges:
         return None
     try:
@@ -261,8 +257,7 @@ def _code_like(root: Path, ranges: list[tuple[str, str]]) -> bool | None:
             fields = meta.split()
             if len(fields) < 5 or not path:
                 return None
-            name = path.rsplit("/", 1)[-1]
-            if (os.path.realpath(top / path) in gated or name in CODE_NAMES or name.endswith(CODE_SUFFIXES)
+            if (os.path.realpath(top / path) in gated or _code_name(Path(path))
                     or fields[1] in ("100755", "120000", "160000")):
                 return True
             if fields[1] != "000000":  # not deleted: a shebang makes any name a script
@@ -285,38 +280,104 @@ def pulled_detail(root) -> dict | None:
     if held is None:
         return None
     kinds, ranges = held
-    files = _file_entries(root, ranges)
+    files, unreadable = _file_entries(root, ranges)
     try:
         top = _git(root, "rev-parse", "--show-toplevel").stdout.strip()
     except (OSError, subprocess.TimeoutExpired):
         top = ""
+    files = _leading_first(root, top, files)
     words = [k for k in dict.fromkeys(kinds) if k not in ("commit", "commit (amend)", "commit (initial)", "revert")]
     reasons = [k for k in words if " " in k and not k.startswith("commit")]  # "no commit recorded …", "git failed: …"
     return {"how": ", ".join(k for k in words if k not in reasons) or "pull", "files": files, "top": top,
+            "unreadable": unreadable,
             "unknown": None if files else ("; ".join(reasons) or "git cannot tell which files")}
 
 
-def _file_entries(root: Path, ranges: list[tuple[str, str]]) -> list[dict]:
-    """One entry per file the steps changed, first seen first: {"path", "status" (A, M or D), "added", "deleted" (None
-    for a binary file), "commits" (how many of the steps' commits touched it), "subject", "author", "at" (the latest
-    such commit's subject, author and time; None when no commit names it, as after a reset)}. Counts add up over the
-    steps. Subject, author and path are git's text, not vigil's: whoever shows them cleans them."""
+CODE_SUFFIXES = {".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".ts", ".rb", ".pl", ".lua", ".php", ".ps1", ".toml",
+                 ".json", ".yaml", ".yml"}
+CODE_NAMES = {".envrc", "Makefile"}
+
+
+def _code_name(path: Path) -> bool:
+    """A name that marks code: a code extension, `.envrc` or `Makefile`."""
+    return path.suffix.lower() in CODE_SUFFIXES or path.name in CODE_NAMES
+
+
+def _code_like(path: Path, deleted: bool = False) -> bool:
+    """A file that may run when a job runs: an executable bit, a shebang, a code extension, `.envrc` or `Makefile`.
+    A deleted path is judged by its name only: what stands at it now is not what the change removed."""
+    if _code_name(path):
+        return True
+    if deleted:
+        return False
+    try:
+        if not path.is_file():
+            return False
+        if os.access(path, os.X_OK):
+            return True
+        with open(path, "rb") as f:
+            return f.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def _leading_first(root: Path, top: str, files: list[dict]) -> list[dict]:
+    """Mark the files a job may run ("lead": a gated path of the folder, `gated_paths`, compared by file identity so a
+    job file's letter case does not matter, or any code-like file, `_code_like`, which covers a helper a script sources
+    or imports) and put them before the others, each group in the order it came. The screen counts only the others
+    behind "and N more files"."""
+    base = Path(top) if top else root
+    gated: set[tuple[int, int]] = set()
+    try:
+        for p in gated_paths(root, load(root / FILE)):
+            try:
+                st = os.stat(p)
+                gated.add((st.st_dev, st.st_ino))
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+    def is_lead(f: dict) -> bool:
+        path = base / f["path"]
+        try:
+            st = os.stat(path)
+            if (st.st_dev, st.st_ino) in gated:
+                return True
+        except OSError:
+            pass
+        return _code_like(path, deleted=f.get("status") == "D")
+
+    for f in files:
+        f["lead"] = bool(is_lead(f))
+    return [f for f in files if f["lead"]] + [f for f in files if not f["lead"]]
+
+
+def _file_entries(root: Path, ranges: list[tuple[str, str]]) -> tuple[list[dict], int]:
+    """One entry per file the steps changed, first seen first, and how many steps git could not diff (a timeout or a
+    non-zero exit): {"path", "status" (A, M or D), "added", "deleted" (None for a binary file), "commits" (how many of
+    the steps' commits touched it), "subject", "at" (the subject and time of the first such commit seen; None when no
+    commit names it, as after a reset)}. Counts add up over the steps. Subject and path are git's text, not vigil's:
+    whoever shows them cleans them. The author is not kept: who wrote a commit says nothing about how it arrived."""
     out: dict[str, dict] = {}
+    unreadable = 0
     for old, new in ranges:
         try:
             status = _git(root, "diff", "-z", "--no-renames", "--name-status", old, new, "--")
             nums = _git(root, "diff", "-z", "--no-renames", "--numstat", old, new, "--")
-            log = _git(root, "log", "-z", "--no-merges", "--no-renames", "--format=%x1e%at%x1f%an%x1f%s",
+            log = _git(root, "log", "-z", "--no-merges", "--no-renames", "--format=%x1e%at%x1f%s",
                        "--name-only", f"{old}..{new}", "--")
         except (OSError, subprocess.TimeoutExpired):
+            unreadable += 1
             continue
         if status.returncode or nums.returncode:
+            unreadable += 1
             continue
         parts = status.stdout.split("\0")
         for kind, path in zip(parts[0::2], parts[1::2]):
             if path:
                 e = out.setdefault(path, {"path": path, "status": kind[:1], "added": 0, "deleted": 0, "commits": 0,
-                                          "subject": None, "author": None, "at": None})
+                                          "subject": None, "at": None})
                 if e["status"] != kind[:1]:
                     e["status"] = "M"
         for row in nums.stdout.split("\0"):
@@ -330,16 +391,15 @@ def _file_entries(root: Path, ranges: list[tuple[str, str]]) -> list[dict]:
                     out[path]["deleted"] += int(d)
         for rec in (log.stdout.split("\x1e") if log.returncode == 0 else [])[1:]:
             head, *names = rec.split("\0")
-            at, _, rest = head.partition("\x1f")
-            author, _, subject = rest.partition("\x1f")
+            at, _, subject = head.partition("\x1f")
             for name in names:
                 e = out.get(name.lstrip("\n"))
                 if e is None:
                     continue
                 e["commits"] += 1
-                if e["at"] is None or (at.isdigit() and int(at) > e["at"]):
-                    e.update(subject=subject, author=author, at=int(at) if at.isdigit() else None)
-    return list(out.values())
+                if e["subject"] is None:
+                    e.update(subject=subject, at=int(at) if at.isdigit() else None)
+    return list(out.values()), unreadable
 
 
 def own_code_entries(root, old: dict | None, new: dict | None) -> list[dict]:
@@ -359,7 +419,7 @@ def own_code_entries(root, old: dict | None, new: dict | None) -> list[dict]:
         p = Path(f)
         rel = os.path.relpath(f, root) if root and (f + os.sep).startswith(str(root) + os.sep) else config.short(f)
         e = {"path": rel, "status": "M" if f in old else "A", "added": None, "deleted": None, "commits": 0,
-             "subject": None, "author": None, "at": None, "dirty": None, "base": f in old}
+             "subject": None, "at": None, "dirty": None, "base": f in old}
         if not p.exists():
             e["status"] = "D"
         out.append(e)
@@ -387,11 +447,11 @@ def own_code_entries(root, old: dict | None, new: dict | None) -> list[dict]:
             d = rest.partition("\t")[0]
             if nums.returncode == 0 and a and d:
                 e["added"], e["deleted"] = (None, None) if "-" in (a, d) else (int(a), int(d))
-            log = _git(root, "log", "--format=%at%x1f%an%x1f%s", f"{base}..HEAD", "--", path)
-            commits = [ln.split("\x1f", 2) for ln in log.stdout.splitlines() if ln.count("\x1f") >= 2]
+            log = _git(root, "log", "--format=%at%x1f%s", f"{base}..HEAD", "--", path)
+            commits = [ln.split("\x1f", 1) for ln in log.stdout.splitlines() if ln.count("\x1f") >= 1]
             if commits:
-                at, author, subject = commits[0]
-                e.update(commits=len(commits), subject=subject, author=author, at=int(at) if at.isdigit() else None)
+                at, subject = commits[0]
+                e.update(commits=len(commits), subject=subject, at=int(at) if at.isdigit() else None)
         except (OSError, subprocess.TimeoutExpired):
             continue
     return out
@@ -399,10 +459,10 @@ def own_code_entries(root, old: dict | None, new: dict | None) -> list[dict]:
 
 # a file line: at most FILE_LINE characters after its mark, so with the mark and a margin of two it fits an 80-column
 # terminal (`vigil sync` indents by four: two less); a subject is cut at SUBJECT_MAX (and shorter only where the line
-# would not fit 80 columns), an author at AUTHOR_MAX, a path at PATH_MAX from the left; at most FILES_SHOWN files,
-# then a count with the command that shows them all
+# would not fit 80 columns), a path at PATH_MAX from the left; at most FILES_SHOWN files besides the leading ones (a job's
+# own files, `_leading_first`), then a count with the command that shows them all
 FILE_LINE = 76
-SUBJECT_MAX, AUTHOR_MAX, PATH_MAX = 36, 16, 32
+SUBJECT_MAX, PATH_MAX = 36, 32
 FILES_SHOWN = 8
 PULLED_HEADING = "Pulled into this folder, not written here"
 CHANGED_HEADING = "Changed since your last apply"
@@ -423,10 +483,23 @@ def when_words(at, now=None) -> str:
     return t.date().isoformat()
 
 
+def shown_count(files: list[dict], shown: int | None = FILES_SHOWN) -> int:
+    """How many of the files (leading ones first, `_leading_first`) a screen shows: every leading file, then `shown` of
+    the others; all when `shown` is None."""
+    return len(files) if shown is None else sum(1 for f in files if f.get("lead")) + shown
+
+
+def count_words(n: int, unreadable: int = 0) -> str:
+    """"9 files", or "9 files, 1 step unreadable" when git could not diff a step of the pull."""
+    return f"{n} file{'s' if n != 1 else ''}" + (f", {unreadable} step{'s' if unreadable != 1 else ''} unreadable"
+                                                 if unreadable else "")
+
+
 def file_rows(files: list[dict], own: bool = False, now=None, room: int = FILE_LINE) -> list[tuple[str, str, str, str]]:
     """(mark kind, path, "+A −D", what the commits say) per file, each line at most `room` characters after its mark
-    when the columns are aligned. Path, subject and author are cleaned as outside text (control, bidi and
-    zero-width characters dropped) and cut with "…", never wrapped. `own`: a job's own program since the last apply."""
+    when the columns are aligned. Path and subject are cleaned as outside text (control, bidi and zero-width characters
+    dropped; a `"` in a subject becomes `'`, so it cannot imitate the line's own quotes) and cut with "…", never
+    wrapped. A file of several commits says only how many. `own`: a job's own program since the last apply."""
     from vigil.consent import plain_text
     from vigil.termlook import clean
 
@@ -441,35 +514,33 @@ def file_rows(files: list[dict], own: bool = False, now=None, room: int = FILE_L
         counts = "gone" if e.get("status") == "D" and own else (
             f"+{a} −{d}" if a is not None and d is not None else "binary" if e.get("commits") or not own else "")
         n = e.get("commits") or 0
-        subject = plain_text(e["subject"], SUBJECT_MAX) if e.get("subject") is not None else None
-        author = plain_text(e["author"], AUTHOR_MAX) if e.get("author") is not None else None
+        subject = plain_text(e["subject"], SUBJECT_MAX).replace('"', "'") if e.get("subject") is not None else None
         when = when_words(e.get("at"), now)
         if own and not n:
             tail = ("not run by this job before" if not e.get("base") else
                     "gone since your last apply" if e.get("status") == "D" else
                     "changed since your last apply" + (", not committed" if e.get("dirty") else ""))
-            rows.append([kind, path, counts, ("", None, None, tail)])
+            rows.append([kind, path, counts, ("", None, tail)])
             continue
-        lead = (f"in {n} commits, latest " if n > 1 else "")
-        tail = (f", {when}" if when else "") + (", plus changes not committed" if own and e.get("dirty") else "")
-        if subject is None:
-            rows.append([kind, path, counts, ("", None, None, "no commit names it" if not own else tail.lstrip(", "))])
+        dirty = ", plus changes not committed" if own and e.get("dirty") else ""
+        if n > 1:
+            rows.append([kind, path, counts, (f"in {n} commits", None, dirty)])
+        elif subject is None:
+            tail = (f", {when}" if when else "") + dirty
+            rows.append([kind, path, counts, ("", None, "no commit names it" if not own else tail.lstrip(", "))])
         else:
-            rows.append([kind, path, counts, (lead, subject, author, tail)])
+            rows.append([kind, path, counts, ("", subject, (f", {when}" if when else "") + dirty)])
 
-    def info(lead, subject, author, tail) -> str:
-        if subject is None:
-            return tail
-        return f'{lead}"{subject}"' + (f" by {author}" if author else "") + tail
+    def info(lead, subject, tail) -> str:
+        return lead + (f'"{subject}"' if subject is not None else "") + tail
 
     def shrink(text: str, n: int) -> str:
         return text if len(text) <= n else (text[:n - 1] + "…" if n > 1 else "…")
 
     w1 = max((len(r[2]) for r in rows), default=0)
     w0 = max((len(r[1]) for r in rows), default=0)
-    # the path column gives way when even a subject of 8 and an author of 6 would not fit
-    least = max((len(info(r[3][0], shrink(r[3][1], 8) if r[3][1] else None, shrink(r[3][2], 6) if r[3][2] else None,
-                          r[3][3])) for r in rows), default=0)
+    # the path column gives way when even a subject of 8 would not fit
+    least = max((len(info(r[3][0], shrink(r[3][1], 8) if r[3][1] else None, r[3][2])) for r in rows), default=0)
     room = room - w1 - 4
     if w0 + least > room:
         w0 = max(12, room - least)
@@ -477,29 +548,26 @@ def file_rows(files: list[dict], own: bool = False, now=None, room: int = FILE_L
             r[1] = cut_left(r[1], w0)
     budget = room - max((len(r[1]) for r in rows), default=0)
     out = []
-    for kind, path, counts, (lead, subject, author, tail) in rows:
-        text = info(lead, subject, author, tail)
+    for kind, path, counts, (lead, subject, tail) in rows:
+        text = info(lead, subject, tail)
         if len(text) > budget and subject is not None:
             subject = shrink(subject, max(8, len(subject) - (len(text) - budget)))
-            text = info(lead, subject, author, tail)
-        if len(text) > budget and author:
-            author = shrink(author, max(6, len(author) - (len(text) - budget)))
-            text = info(lead, subject, author, tail)
+            text = info(lead, subject, tail)
         out.append((kind, path, counts, shrink(text, budget)))
     return out
 
 
 def file_lines(heading: str, files: list[dict], more: str, indent: str = "  ", own: bool = False,
-               shown: int | None = FILES_SHOWN, now=None) -> list[str]:
-    """The heading and one plain line per file (`file_rows`), for `vigil status` and the tick's notes: at most `shown`
-    files, then "and N more files: <more>"."""
+               shown: int | None = FILES_SHOWN, now=None, unreadable: int = 0) -> list[str]:
+    """The heading and one plain line per file (`file_rows`), for `vigil status` and the tick's notes: every leading
+    file and at most `shown` others, then "and N more files: <more>". `unreadable`: steps git could not diff."""
     from vigil.termlook import S
 
     rows = file_rows(files, own=own, now=now, room=FILE_LINE + 2 - len(indent))
-    keep = rows if shown is None else rows[:shown]
+    keep = rows[:shown_count(files, shown)]
     w0 = max((len(r[1]) for r in keep), default=0)
     w1 = max((len(r[2]) for r in keep), default=0)
-    out = [indent + heading]
+    out = [indent + heading + (f" ({count_words(len(rows), unreadable)})" if unreadable else "")]
     for kind, path, counts, text in keep:
         out.append(f"{indent}{S[kind]} {path.ljust(w0)}  {counts.ljust(w1)}  {text}".rstrip())
     if len(rows) > len(keep):
@@ -507,19 +575,23 @@ def file_lines(heading: str, files: list[dict], more: str, indent: str = "  ", o
     return out
 
 
-def _pulled_files(root: Path, ranges: list[tuple[str, str]]) -> list[str]:
+def _pulled_files(root: Path, ranges: list[tuple[str, str]]) -> tuple[list[str], int]:
     """The files the reflog entries that did not come from a commit made here changed (`git diff --name-only` over
     each entry's step), by their path in the repository, first seen first; a commit made here in between is not
-    named. [] when git cannot tell."""
+    named. And how many steps git could not diff (a timeout or a non-zero exit)."""
     files: list[str] = []
+    unreadable = 0
     for old, new in ranges:
         try:
             res = _git(root, "diff", "--name-only", old, new, "--")
         except (OSError, subprocess.TimeoutExpired):
+            unreadable += 1
             continue
         if res.returncode == 0:
             files += [f for f in res.stdout.splitlines() if f.strip() and f not in files]
-    return files
+        else:
+            unreadable += 1
+    return files, unreadable
 
 
 # git's reflog subjects (`%gs`, up to the colon) that mean the commit was made in this checkout; every other subject
@@ -920,7 +992,7 @@ def _pulled_paths(root: Path, ranges: list[tuple[str, str]]) -> set[str]:
         top = os.path.realpath(_git(root, "rev-parse", "--show-toplevel").stdout.strip() or root)
     except (OSError, subprocess.TimeoutExpired):
         return set()
-    return {os.path.join(top, f) for f in _pulled_files(root, ranges)}
+    return {os.path.join(top, f) for f in _pulled_files(root, ranges)[0]}
 
 
 SEEN_DAYS = 30
@@ -1005,7 +1077,7 @@ def _pull_record(root: Path, how: str, kinds: list[str], ranges: list[tuple[str,
     data[str(root)] = mine
     state.write_json(_seen_path(), data)
     return {"at": state.iso(now), "folder": str(root), "job": None, "action": "pull",
-            "files": _pulled_files(root, ranges)[:50], "authors": authors[:20], "remote": url, "commit": _head(root),
+            "files": _pulled_files(root, ranges)[0][:50], "authors": authors[:20], "remote": url, "commit": _head(root),
             "arrived": how, "reflog": kinds, "consent": consent_of(root), "unusual": unusual}
 
 
@@ -1442,7 +1514,7 @@ def pulled_lines(folder: dict, indent: str = "  ", named: bool = False) -> list[
         from vigil.consent import plain_text
 
         return [f"{indent}{heading}", f"{indent}· which files cannot be told: {plain_text(pulled.get('unknown') or '?', 120)}"]
-    return file_lines(heading, pulled["files"], more, indent)
+    return file_lines(heading, pulled["files"], more, indent, unreadable=pulled.get("unreadable") or 0)
 
 
 def attention(report: dict | None) -> list[dict]:
