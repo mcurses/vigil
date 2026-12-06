@@ -1,12 +1,12 @@
-# A copy of the suite's terminal design language (tokens version 1), plus the caution/note wrap, pending in the reference: do not change it here.
+# A copy of the suite's terminal design language (tokens version 2): do not change it here.
 """A terminal look in three layers: tokens (tokens.json beside this file), components (this file), patterns (the caller).
 
 Standard library only. Every screen reads completely without colour.
 """
 import json
 import os
-import shutil
 import re
+import shutil
 import sys
 import textwrap
 import unicodedata
@@ -110,20 +110,23 @@ class Look:
         bar = self.c(S["bar"], "warn") if self.colour else S["needs_you"]
         for i, text in enumerate(shown):
             for pad, part in self._wrap(text, self.width - 3):
-                self.line("%s  %s%s" % (bar, pad, self.c(part, "bold") if i == 0 else clean(part)))
+                self.line("%s  %s%s" % (bar, pad, self.c(part, "bold") if i == 0 else part))
         tail = more if rest <= 0 else ("%d more" % rest + (": " + more if more else ""))
         if tail:
             self.line("%s  %s" % (bar, self.c(tail, "dim")))
         self.line()
 
+
     @staticmethod
     def _wrap(text, width, hang=2):
         """[(indent, part)]: the text cleaned and wrapped to `width`, never cut; each line after the first is indented
-        by `hang` (a hanging indent, under the bar in a caution block)."""
-        lines = textwrap.wrap(clean(text), max(width, 20), subsequent_indent=" " * hang, break_long_words=False,
+        by `hang` (a hanging indent, under the bar in a caution block). A `code span` stays on one line."""
+        keep = "\ue000"
+        held = re.sub(r"`[^`]*`", lambda m: m.group(0).replace(" ", keep), clean(text))
+        lines = textwrap.wrap(held, max(width, 20), subsequent_indent=" " * hang, break_long_words=False,
                               break_on_hyphens=False)
+        lines = [x.replace(keep, " ") for x in lines]
         return [(x[:len(x) - len(x.lstrip(" "))], x.lstrip(" ")) for x in lines] or [("", "")]
-
     def ask(self, text):
         """The question is the last thing on the screen and says what a yes does. Never printed off a terminal."""
         self.line("%s %s" % (self.c(text, "bold"), self.c(T["word"]["question_suffix"], "dim")))

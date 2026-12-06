@@ -10832,8 +10832,8 @@ class ConsentScreenTests(unittest.TestCase):
               + round  agent   daily 02:00   reviews the night's changes
 
               !  round acts as you without any prompt, on your default account
-              !  round may run mkdir and read files and the web as you without asking (28 rules: `vigil
-              !    trust ~/code/demo -v`)
+              !  round may run mkdir and read files and the web as you without asking (28 rules:
+              !    `vigil trust ~/code/demo -v`)
 
               From now on, a commit to this folder by anyone who can commit there
               changes what runs as you, including what round may do, without asking.
