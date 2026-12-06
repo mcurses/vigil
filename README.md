@@ -190,7 +190,7 @@ treats them as an agent job's: an unattended mode needs the folder's consent (`v
 unattended, turning `bypassPermissions`, or changing its profile while unattended waits for your `vigil apply` on a
 terminal. `max_usage` with `wakes` holds a run while the profile's usage is over the limit, read before each run.
 `run` and `precheck` may name `{wakes.permission}` and `{wakes.account}` as arguments; vigil fills them in at each
-run and also sets `VIGIL_WAKE_PERMISSION` and `VIGIL_WAKE_ACCOUNT`. A placeholder without a `wakes` table, or any
+run; that is the only way the values reach it. A placeholder without a `wakes` table, or any
 other `{wakes.*}`, is refused at load.
 
 The woken program learns its mode and profile from these values, and when it also has its own setting, checking

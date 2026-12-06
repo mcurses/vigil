@@ -427,8 +427,6 @@ def _new_log(jdir: Path, start, trigger: str) -> Path:
 def _run_env(spec: dict, trigger: str) -> dict:
     env = dict(os.environ)
     env["VIGIL_PROJECT"], env["VIGIL_JOB"], env["VIGIL_TRIGGER"] = spec["project"], spec["job"], trigger
-    if spec.get("kind") == "script" and isinstance(spec.get("wakes"), dict):
-        env["VIGIL_WAKE_PERMISSION"], env["VIGIL_WAKE_ACCOUNT"] = acting(spec)
     return env
 
 

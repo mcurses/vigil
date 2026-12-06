@@ -8997,7 +8997,7 @@ class WatchTests(unittest.TestCase):
         watcher = self.script("watch.sh", f'echo x >> "{self.calls}"\n'
                                           + (f"printf '%b' {shlex_q(stderr)} >&2\n" if stderr else "")
                                           + f"exit {precheck_code}\n")
-        run = self.script("run.sh", f'echo "$@" "$VIGIL_WAKE_PERMISSION" >> "{self.out}"\n')
+        run = self.script("run.sh", f'echo "$@" >> "{self.out}"\n')
         spec = {
             "project": "demo", "job": "w", "label": "vigil.demo.w", "kind": "script",
             "schedule": {"when": "precheck", "min_pause_s": min_pause, "max_per_day": max_per_day},
@@ -9189,14 +9189,14 @@ class WatchTests(unittest.TestCase):
         self.assertTrue(records[0]["held"])
         self.assertEqual(records[0]["result"], "skipped")
 
-    def test_placeholders_are_filled_and_the_wake_is_exported(self):
+    def test_placeholders_are_filled_and_nothing_else_carries_the_wake(self):
         spec = self.spec(wakes={"permission": "plan", "account": "alpha"},
                          run_args=("{wakes.permission}", "--as={wakes.account}"))
         spec["schedule"] = {"every_s": 60}
         state.write_spec(spec)
         self.assertEqual(runner.run_job(spec, "manual"), 0)
-        self.assertEqual(self.out.read_text(), "plan --as=alpha plan\n")
-        self.assertEqual(runner._run_env(spec, "manual")["VIGIL_WAKE_ACCOUNT"], "alpha")
+        self.assertEqual(self.out.read_text(), "plan --as=alpha\n")
+        self.assertFalse([k for k in runner._run_env(spec, "manual") if k.startswith("VIGIL_WAKE")])
 
     def test_wakes_are_held_like_an_agents_mode_and_profile(self):
         base = {"kind": "script", "run": ["/bin/true"], "precheck": None,
