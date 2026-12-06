@@ -16,6 +16,10 @@ while p=$(git rev-parse -q --verify "$read^") && only_version "$p" "$read"; do r
 only_version "$read" "$sha" || { echo "read: $read..$sha changes more than the version and the release notes"; exit 1; }
 [ "$read" = "$sha" ] || echo "read: $sha differs from $read only in the version and the release notes; asking for the read of $read"
 sh -c "$gate \"\$@\"" release-read vigil "$read"; code=$?
+if [ "$code" = 2 ] && [ "$read" != "$sha" ]; then  # a gate that reads only the checkout's head reads the head
+    echo "read: the gate reads only the checkout's head; asking for the read of $sha itself"
+    sh -c "$gate \"\$@\"" release-read vigil "$sha"; code=$?
+fi
 case $code in
     0) echo "read: cleared"; exit 0 ;;
     5) echo "read: the owner blocked it" ;;
