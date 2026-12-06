@@ -4487,7 +4487,7 @@ class SyncTests(unittest.TestCase):
             self.assertIn("23:50", piped)
             self.assertIsNotNone(sync.board_line())  # piped on: nobody read it here
             text = self._status(terminal=True)
-            self.assertIn("1 folder in the last 24 hours; 2 worth a look:", text)
+            self.assertIn("1 folder in the last 24 hours; 3 worth a look:", text)
             self.assertIn("23:50  ", text)
             self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
             self.assertIsNone(sync.board_line())
@@ -5291,7 +5291,8 @@ class ScriptsConsentTests(unittest.TestCase):
         s = sync.applied_summary(days=1)
         self.assertEqual((s["count"], s["by_arrival"], s["by_action"]),
                          (2, {"commit": 2}, {"settings": 1, "add": 1}))
-        self.assertEqual(s["unusual"], [])  # a new script job starting a committed script is nothing unusual
+        # a new job's program is one the job's old record did not hold: named, whatever commit it came in
+        self.assertEqual([u["words"].split(": ", 1)[1] for u in s["unusual"]], ["demo/feed: starts a new program (feed.sh)"])
         self.assertEqual(sync.applied_summary(days=1, now=state.now() + dt.timedelta(days=3))["count"], 0)
 
     def test_undo_holds_the_job_until_a_terminal_apply(self):
