@@ -1014,6 +1014,11 @@ def _append_applied(records: list[dict]) -> None:
         return
     path = applied_path()
     state.ensure_dir(path.parent)
+    if not _seen_mark_path().exists():  # no mark yet: what is there now is history; every row from here on is shown
+        try:
+            mark_seen(len(path.read_text().splitlines()))
+        except OSError:
+            mark_seen(0)
     with state.private_open(path, "a") as f:  # it names folders and commits
         for r in records:
             f.write(json.dumps(r, sort_keys=True) + "\n")
@@ -1083,23 +1088,43 @@ def mark_seen(line: int) -> None:
     state.write_json(_seen_mark_path(), {"line": line})
 
 
+def _seen_line(lines: list[str]) -> int | None:
+    """The seen mark as a line count, or None when there is none (or it is past the end of a shorter file). A mark
+    an older vigil wrote, `{"at": time}`, is converted once: the number of leading rows not newer than that time."""
+    data = state.read_json(_seen_mark_path()) or {}
+    mark = data.get("line")
+    if mark is None and data.get("at"):
+        try:
+            seen = state.parse_iso(data["at"])
+        except (TypeError, ValueError):
+            return None
+        mark = 0
+        for text in lines:
+            try:
+                at = state.parse_iso(json.loads(text).get("at"))
+            except (TypeError, ValueError, AttributeError):
+                break
+            if at is None or at > seen:
+                break
+            mark += 1
+        mark_seen(mark)
+    if not isinstance(mark, int) or isinstance(mark, bool) or mark < 0 or mark > len(lines):
+        return None
+    return mark
+
+
 def unseen(now=None) -> list[dict]:
     """The unusual rows of applied.jsonl after the seen mark (`mark_seen`, a line count), whatever their age, oldest
-    first; each carries its `line` number. With no mark (or one past the end of a file that got shorter): the unusual
-    rows of the last 24 hours."""
-    import datetime as dt
-
-    now = now or state.now()
+    first; each carries its `line` number. `_append_applied` writes the mark before the first row, so with no mark
+    (or one past the end of a file that got shorter) every unusual row there is counts."""
     try:
         lines = applied_path().read_text().splitlines()
     except OSError:
         return []
-    mark = (state.read_json(_seen_mark_path()) or {}).get("line")
-    if not isinstance(mark, int) or isinstance(mark, bool) or mark < 0 or mark > len(lines):
-        mark = None
+    mark = _seen_line(lines) or 0
     out = []
     for n, text in enumerate(lines, 1):
-        if mark is not None and n <= mark:
+        if n <= mark:
             continue
         try:
             rec = json.loads(text)
@@ -1107,13 +1132,6 @@ def unseen(now=None) -> list[dict]:
             continue
         if not isinstance(rec, dict) or not rec.get("unusual"):
             continue
-        if mark is None:
-            try:
-                at = state.parse_iso(rec.get("at"))
-            except (TypeError, ValueError):
-                at = None
-            if at is None or at < now - dt.timedelta(days=1) or at > now:
-                continue
         u = {k: rec.get(k) for k in ("at", "folder", "job", "action", "arrived", "commit")}
         u["words"], u["line"] = unusual_words(rec), n
         out.append(u)
@@ -1125,7 +1143,7 @@ def lookback_lines(now=None, fresh: list[dict] | None = None) -> list[str]:
     unusual row not yet seen (`unseen`, or `fresh` as the caller read it) in words; [] when the tick applied nothing."""
     now = now or state.now()
     s = applied_summary(days=1, now=now)
-    fresh = unseen(now) if fresh is None else fresh
+    fresh = unseen() if fresh is None else fresh
     if not s["count"] and not fresh:
         return []
     out = [f"look-back: {s['count']} change{'s' if s['count'] != 1 else ''} applied in {s['folders']} "
@@ -1142,7 +1160,7 @@ def board_line(now=None) -> str | None:
 
     now = now or state.now()
     fresh = []
-    for u in unseen(now):  # the board keeps a row for a day; status keeps showing it
+    for u in unseen():  # the board keeps a row for a day; status keeps showing it
         try:
             at = state.parse_iso(u["at"])
         except (TypeError, ValueError):

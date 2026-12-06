@@ -4217,41 +4217,47 @@ class SyncTests(unittest.TestCase):
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
     def test_status_shows_an_unusual_row_the_board_has_dropped_whatever_its_age(self):
-        """The seen mark is a place in applied.jsonl, not a time: a row 25 hours old, or 3 days old, that status
-        has not shown yet is shown; the board's line goes after a day. With no mark yet only the last 24 hours."""
+        """The seen mark is a place in applied.jsonl, not a time. With no mark yet, the first row written puts the
+        mark at the line count before it, so a row nobody looked at is shown whatever its age: 25 hours on, 3 days
+        on. The board's line is for a day only."""
         import datetime as dt
+        from unittest import mock
 
-        from vigil import sync
+        from vigil import state, sync
 
         self.commit(self.JOB)
+        self.assertFalse(sync._seen_mark_path().exists())
         sync.run_once()
-        before = len(sync.applied_path().read_text().splitlines())
+        self.assertTrue(sync._seen_mark_path().exists())  # written before the first row
         self._pull_from_bob()
         sync.run_once()
-        self._age_applied_rows(dt.timedelta(hours=25))
-        self.assertEqual(sync.unseen(), [])  # no mark yet: the last 24 hours only
-        sync.mark_seen(before)
-        text = self._status()
-        self.assertIn("2 worth a look:", text)
-        self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
-        self._age_applied_rows(dt.timedelta(days=3))
-        self.assertIsNone(sync.board_line())  # the board's line is for a day
-        self.assertIn("demo/tick: its program changed by a pull (tick.sh)", self._status(terminal=True))
-        self.assertNotIn("worth a look", self._status(terminal=True))  # shown on a terminal: now seen
+        later = state.now() + dt.timedelta(hours=25)
+        with mock.patch.object(state, "now", return_value=later):
+            self.assertIsNone(sync.board_line())  # the board's line is for a day
+            text = self._status()
+            self.assertIn("2 worth a look:", text)
+            self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
+        with mock.patch.object(state, "now", return_value=state.now() + dt.timedelta(days=3)):
+            self.assertIsNone(sync.board_line())
+            self.assertIn("demo/tick: its program changed by a pull (tick.sh)", self._status(terminal=True))
+            self.assertNotIn("worth a look", self._status(terminal=True))  # shown on a terminal: now seen
 
-    def test_a_mark_past_the_end_of_a_shorter_file_counts_as_no_mark(self):
-        import datetime as dt
+    def test_an_old_format_mark_is_converted_to_a_line_count_once(self):
+        """A mark an older vigil wrote, `{"at": time}`: the rows after that time are shown, the rows before it
+        are not, and the mark is a line count afterwards."""
+        import json
 
-        from vigil import sync
+        from vigil import state, sync
 
-        self.commit(self.JOB)
-        sync.run_once()
-        self._pull_from_bob()
-        sync.run_once()
-        sync.mark_seen(500)  # the file was trimmed since: the mark must not skip rows
-        self.assertEqual(len(sync.unseen()), 2)
-        self._age_applied_rows(dt.timedelta(hours=25))
-        self.assertEqual(sync.unseen(), [])
+        def row(n, at):
+            return {"at": at, "folder": str(self.proj), "job": "tick", "action": "change", "arrived": "commit",
+                    "unusual": [f"runs program {n}"]}
+
+        sync._append_applied([row(1, "2026-12-01T10:00:00+01:00"), row(2, "2026-12-02T10:00:00+01:00"),
+                              row(3, "2026-12-03T10:00:00+01:00")])
+        sync._seen_mark_path().write_text(json.dumps({"at": "2026-12-02T10:00:00+01:00"}))
+        self.assertEqual([u["words"].rsplit(" ", 1)[1] for u in sync.unseen()], ["3"])
+        self.assertEqual(json.loads(sync._seen_mark_path().read_text()), {"line": 2})
 
     def test_a_row_written_in_the_same_second_as_the_last_printed_one_stays_unseen(self):
         from vigil import state, sync
@@ -4424,10 +4430,10 @@ class SyncTests(unittest.TestCase):
         mark = sync._seen_mark_path()
         self.assertEqual(json.loads(mark.read_text())["line"], len(path.read_text().splitlines()))
         # a status with no unusual row to print leaves the mark as it was
-        mark.unlink()
+        before = mark.read_text()
         with mock.patch.object(state, "now", return_value=morning + dt.timedelta(days=2)):
             self._status(terminal=True)
-        self.assertFalse(mark.exists())
+        self.assertEqual(mark.read_text(), before)
 
     def test_apply_off_a_terminal_says_the_tick_applies_a_trusted_committed_change(self):
         self.commit(self.JOB)
