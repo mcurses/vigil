@@ -535,8 +535,10 @@ should read `vigil cost --json` instead.
 ## Local config
 
 `~/.config/vigil/config.toml` (or `$VIGIL_CONFIG`, except for `trusted_roots`: consent is read from, and `vigil trust` writes to, the file under your account's home folder as the system records it, whatever `$VIGIL_CONFIG`, `$XDG_CONFIG_HOME` or `$HOME` say; only a test sandbox takes it from `$VIGIL_CONFIG`: `VIGIL_STATE_DIR` outside `~/.local/state`, `VIGIL_LAUNCH_AGENTS_DIR` outside `~/Library`, and `VIGIL_LAUNCHCTL` not `/bin/launchctl`. A path test cannot prove a stand-in does not forward to the real one, so the check that counts is the run's: consent is read at every fire from the config under the account's home, because a launch agent carries no sandbox variable) holds what belongs to this machine rather than to a repo. vigil keeps
-it the owner's alone (0600, also a file written by hand, as vigil reads it): it names every consented folder. All of
-it is optional:
+it the owner's alone (0600, also a file written by hand, as vigil reads it): it names every consented folder. What
+that protects, honestly: `vigil trust` asks a person at a terminal, but the file itself is yours, so any program running
+as you, a Claude session with edit rights included, can add a folder to `trusted_roots` without the question. Consent
+stops an agent that goes through vigil's commands, not one that edits the file. All of it is optional:
 
 ```toml
 usage_command       = ["<your usage reader>", "--json"]                   # refreshes <profile dir>/usage/last-usage.json
