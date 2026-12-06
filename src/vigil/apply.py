@@ -269,19 +269,10 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
             p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
                                     f"not in this file, but installed from {spec.get('root')}; not removing it (--force would)"))
             continue
-        undone = None if by_hand else _undone_hold(spec, spec["project"], spec["job"], spec["label"], str(project.root),
-                                                   left=True)
+        undone = None if by_hand else _undone_hold(spec, spec["project"], spec["job"], spec["label"], str(project.root))
         p.changes.append(undone or Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file"))
     if by_hand:
         return p
-    # a job added beside an undone one that runs what the undone one ran is the undone job under another name
-    undone_runs = {json.dumps(sp.get("run")): sp["job"] for sp in own if undone_reason(sp) and sp.get("run")}
-    for i, c in enumerate(p.changes):
-        twin = undone_runs.get(json.dumps((c.spec or {}).get("run"))) if c.action == "add" else None
-        if twin:
-            why = f"runs what the undone {c.project}/{twin} ran"
-            p.changes[i] = Change("conflict", c.project, c.job, c.label,
-                                  f"{why}: `vigil apply` in {project.root} on a terminal loads it", held=why)
     from vigil import sync
 
     return sync.scoped(p, project.root)  # what the folder's consent holds for a terminal apply: shared by every path without one
@@ -500,19 +491,17 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
     return None
 
 
-def _undone_hold(old_spec: dict | None, project: str, job: str, label: str, root: str, left: bool = False) -> Change | None:
+def _undone_hold(old_spec: dict | None, project: str, job: str, label: str, root: str) -> Change | None:
     """The held conflict of a job `vigil undo` stopped, for every plan without a terminal: the person stopped this
-    state, and only their terminal apply brings the job back, in the file (`_plan_job`) or gone from it (`left`). A job
-    that left the file may come back under another name in the same commit, which the tick cannot tell: that hold is
-    the folder's."""
+    state, and only their terminal apply brings the job back, in the file (`_plan_job`) or gone from it. The hold is
+    the folder's: the tick cannot tell which jobs a change touches, and an undone job's code can move to any job (a
+    new job, one more argument, a sibling switched to the script, a job renamed)."""
     undone = undone_reason(old_spec)
     if not undone:
         return None
-    if left:
-        return Change("conflict", project, job, label,
-                      f"{undone}; the job left the file, and a job added in the same change may be it under another "
-                      f"name: `vigil apply` in {root} on a terminal lifts it", held=undone, scope="folder")
-    return Change("conflict", project, job, label, f"{undone}: `vigil apply` in {root} on a terminal lifts it", held=undone)
+    return Change("conflict", project, job, label,
+                  f"{undone}: an undone job's code can run from any job of the folder, so every job waits until your "
+                  f"`vigil apply` on a terminal in {root}", held=undone, scope="folder")
 
 
 def undone_reason(spec: dict | None) -> str | None:

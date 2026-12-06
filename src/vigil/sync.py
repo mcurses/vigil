@@ -358,8 +358,8 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     if whole:
         # the folder waits whole when the tick cannot tell which jobs a change touches: a conflict that is no one's
         # yes (a hand edit, a job of another folder: something beside the folder's commits touched vigil's record), a
-        # pull (a pulled helper belongs to no job vigil knows), an undone job that left the file (a job added with it
-        # may be the same one renamed); nothing of the folder is recorded
+        # pull (a pulled helper belongs to no job vigil knows), an undone job (its code can run from any job of the
+        # folder); nothing of the folder is recorded
         said = list(dict.fromkeys(c.detail if c.scope == "folder" and c.held and c.held == c.detail
                                   else f"{c.project}/{c.job}: {c.detail}" for c in conflicts))
         entry.update(state="held" if all(c.local or c.held for c in conflicts) else "conflict",
