@@ -9450,6 +9450,52 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(state.read_spec("shop", "bot")["agent"]["permission"], "acceptEdits")
         self.assertIsNone(state.read_spec("shop", "tick"))
 
+    def test_a_trusted_folder_follows_an_unattended_agents_changed_brief(self):
+        """A changed brief of an agent job that runs unattended does not wait in a trusted folder: the fire before the
+        tick runs with it, the tick applies it, and the look-back names it either way."""
+        from vigil import agent, setup as setupmod, state, sync
+
+        d = self.repo("shop", self.ATTENDED.replace("acceptEdits", "auto"))
+        setupmod.trust(d, tty=True, ask=lambda _: "y")
+        up = self.upstream(d)
+        (up / "brief.md").write_text("a new brief\n")
+        self.commit(up, "brief")
+        self.pull(d, up)
+        v = agent.drift_verdict(state.read_spec("shop", "bot"))
+        self.assertFalse(v["refused"], v)  # the fire goes on
+        self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
+        self.assertIsNone(agent.drift_verdict(state.read_spec("shop", "bot")))
+        self.assertIn("its brief brief.md changed, and it runs unattended (auto)", _unusual_words())
+        # the fire records a committed brief before the tick: the look-back names it too
+        (d / "brief.md").write_text("another brief\n")
+        self.commit(d, "brief again")
+        v = agent.drift_verdict(state.read_spec("shop", "bot"))
+        self.assertFalse(v["refused"], v)
+        self.assertIn("recorded from commit", agent.store_committed_recording(*v["record"]))
+        self.assertEqual(_unusual_words().count("its brief brief.md changed"), 2)
+        self.assertIn("shop/bot: its brief brief.md changed", "\n".join(sync.lookback_lines()))
+
+    def test_a_scripts_folder_holds_an_agents_changed_brief(self):
+        """In a `--scripts` folder a brief is a path the consent does not cover: an unattended agent is refused there
+        outright, and an attended agent's changed brief waits for a terminal `vigil apply`, its run refused until then."""
+        from vigil import agent, apply as applymod, setup as setupmod, state, sync
+        from vigil.jobfile import JobFileError, load
+
+        d = self.repo("demo", self.ATTENDED)
+        setupmod.trust(d, tty=True, scripts=True, ask=lambda _: "y")
+        applymod.execute(applymod.plan(load(d / "vigil" / "jobs.toml")), person=True)  # the person's terminal apply
+        (d / "vigil" / "jobs.toml").write_text(self.ATTENDED.format(name="demo").replace("acceptEdits", "auto"))
+        with self.assertRaises(JobFileError):
+            load(d / "vigil" / "jobs.toml")
+        (d / "vigil" / "jobs.toml").write_text(self.ATTENDED.format(name="demo"))
+        (d / "brief.md").write_text("a new brief\n")
+        self.commit(d, "brief")
+        f = sync.run_once()["folders"][0]
+        self.assertEqual(f["state"], "held", f)
+        self.assertIn("an agent job in a folder whose consent covers script jobs only", f["detail"])
+        self.assertTrue(agent.drift_verdict(state.read_spec("demo", "bot"))["refused"])
+        self.assertNotIn("its brief", _unusual_words())
+
     def test_an_added_folder_is_gated_like_the_folder_the_session_works_in(self):
         """The security critic, 2026-11-15, finding 1: a session that works elsewhere gets the job's folder with
         --add-dir and loads its skills; that folder's Claude files are recorded, previewed, commit-gated, held by the

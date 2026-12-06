@@ -758,7 +758,7 @@ def _applied_record(root: Path, c, how: str, kinds: list[str], since: str | None
 
     old = state.read_spec(c.project, c.job)
     new = c.spec if c.action != "remove" else None
-    unusual = applymod.followed_kinds(new, old)
+    unusual = applymod.followed_kinds(new, old) + applymod.brief_kinds(new, old)
     progs = sorted((new or {}).get("programs") or {})
     fresh = [p for p in progs if p not in ((old or {}).get("programs") or {}) and not _was_there(root, since, p)]
     if fresh:
@@ -775,6 +775,18 @@ def _in(root: Path, path: str) -> str:
     """A path by its place in the folder, or shortened when outside it."""
     rel = os.path.relpath(path, root)
     return rel if not rel.startswith("..") else _short(path)
+
+
+def fired_record(old: dict, new: dict) -> dict:
+    """The applied.jsonl line of a committed change a scheduled fire recorded before the tick did
+    (`agent.store_committed_recording`), as the tick would have written it, so the look-back counts and names it (a
+    changed brief of an unattended agent). Read before the spec is written; appended by the caller."""
+    import types
+
+    root = Path(old["root"])
+    how, kinds, _ranges = _arrival(root)
+    c = types.SimpleNamespace(project=old["project"], job=old["job"], action="settings", spec=new)
+    return _applied_record(root, c, how, kinds)
 
 
 def _was_there(root: Path, since: str | None, path: str) -> bool:

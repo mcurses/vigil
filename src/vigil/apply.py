@@ -535,6 +535,17 @@ def followed_kinds(spec: dict | None, old_spec: dict | None) -> list[str]:
     return out
 
 
+def brief_kinds(spec: dict | None, old_spec: dict | None) -> list[str]:
+    """A changed brief of an agent job that runs unattended, in words for the look-back: a trusted folder follows it
+    (as it follows a changed program), and it is worth a look afterwards. [] for anything else."""
+    a, old = (spec or {}).get("agent") or {}, (old_spec or {}).get("agent") or {}
+    if (spec or {}).get("kind") != "agent" or a.get("permission") not in config.UNATTENDED_MODES:
+        return []
+    if not old.get("brief_sha") or not a.get("brief_sha") or a.get("brief_sha") == old.get("brief_sha"):
+        return []
+    return [f"its brief {a.get('brief')} changed, and it runs unattended ({a.get('permission')})"]
+
+
 def _undone_hold(old_spec: dict | None, project: str, job: str, label: str, root: str) -> Change | None:
     """The held conflict of a job `vigil undo` stopped, for every plan without a terminal: the person stopped this
     state, and only their terminal apply brings the job back, in the file (`_plan_job`) or gone from it. The hold is

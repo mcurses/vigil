@@ -415,7 +415,11 @@ def store_committed_recording(spec: dict, agent: dict, names: list[str]) -> str 
             head = _git(repo, "rev-parse", "--short=12", "HEAD").stdout.strip() or "?"
         except (OSError, subprocess.TimeoutExpired):
             pass
+    from vigil.sync import _append_applied, fired_record
+
+    record = fired_record(stored, dict(stored, agent=agent))
     state.write_spec(dict(stored, agent=agent))
+    _append_applied([record])  # the look-back counts what the fire recorded, and names a changed unattended brief
     return f"recorded from commit {head}: {', '.join(names) or 'the folder files'}"
 
 
