@@ -31,6 +31,7 @@ import sys
 
 from vigil import config, launchd, state
 from vigil.status import folder_arg as _q
+from vigil.schedule import long_lived
 
 LIST_KEY = "fixes"     # the List widget on both boards; the Status lists before it were "attention" and "jobs"
 OLD_KEYS = {"board": "attention", "fleet": "jobs"}
@@ -183,7 +184,9 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
             whose = _whose(j, me)
             if j["state"] == "held":
                 whose += "; held for usage, it runs when the profile's usage allows. No run from the board"
-            keepalive = bool((j.get("schedule") or {}).get("keepalive"))
+            elif j["state"] == "capped":
+                whose += "; it reached its runs for today and runs again after midnight. No run from the board"
+            keepalive = long_lived(j.get("schedule"))
             if j["state"] in ("failing", "late", "down") and not keepalive and spec and not spec.get("builtin"):
                 buttons.append({"id": "run", "label": LABELS["run"], "guests": False})
             owner = (j.get("owner") or "").strip()
@@ -422,7 +425,7 @@ def act(ref: dict, button: str, spec: dict | None, data: dict, seq: int, device:
     if button == "run":
         if wait:
             return f"not carried out: needs the terminal ({wait[0]})", None
-        if row["state"] in ("running", "held") or job_spec.get("builtin") or (job_spec.get("schedule") or {}).get("keepalive"):
+        if row["state"] in ("running", "held") or job_spec.get("builtin") or long_lived(job_spec.get("schedule")):
             return f"not carried out: the job is {row['state']}", None
         now = state.now()
         gap = min(((job_spec.get("schedule") or {}).get("every_s") or RUN_GAP_S), RUN_GAP_S)
@@ -477,7 +480,7 @@ def _what(row: dict) -> str:
     """The job's state in vigil's own words. The heartbeat is writable by the job, so only a known result word and an
     integer exit code are put in; anything else would read as vigil's text above the quoted block."""
     if row.get("state") == "down":
-        return "keepalive job is not running"
+        return "its watch loop is not running" if row.get("watch") else "keepalive job is not running"
     result, code = row.get("last_result"), row.get("last_exit")
     return (f"last run {result if result in RESULT_WORDS else '?'}"
             + (f" (exit {code})" if type(code) is int and code else ""))
@@ -621,7 +624,7 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
         spec = state.read_spec(project, job)
         owner = (j.get("owner") or "").strip()
         if (not on or not spec or not axos or not axos_address(owner)
-                or mine(j, None) or (j["state"] == "down" and not (j.get("schedule") or {}).get("keepalive"))):
+                or mine(j, None) or (j["state"] == "down" and not long_lived(j.get("schedule")))):
             continue
         every = (spec.get("schedule") or {}).get("every_s")
         if j.get("next_refused"):  # a drift refusal waits for the person: told at once

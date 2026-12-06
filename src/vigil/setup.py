@@ -51,6 +51,8 @@ def preview(file: Path) -> list[dict]:
             continue
         if j.get("keepalive"):
             when = "kept alive"
+        elif j.get("when") == "precheck":
+            when = "when its precheck says so"
         elif j.get("every"):
             when = f"every {j['every']}"
         elif j.get("at"):
@@ -61,12 +63,14 @@ def preview(file: Path) -> list[dict]:
             when = "unscheduled"
         # plain text like a name or a why: one line, cut, so a schedule cannot write the question's own lines
         when = _CONTROL.sub(" ", when)[:WHEN_MAX]
-        mode = j.get("permission") if j.get("kind") == "agent" else None
+        wakes = j.get("wakes") if j.get("kind") == "script" and isinstance(j.get("wakes"), dict) else None
+        mode = j.get("permission") if j.get("kind") == "agent" else (wakes or {}).get("permission")
         if mode is not None and not isinstance(mode, str):
             mode = str(mode)  # shown as written; the apply refuses it with the parser's sentence
         hold = []
         if mode in config.UNATTENDED_MODES:
-            hold.append("would act as you without a prompt")
+            hold.append("would wake a session that acts as you without a prompt" if wakes
+                        else "would act as you without a prompt")
         if j.get("protected"):
             hold.append(PROTECTED_WORDS)
         if j.get("kind") == "agent":

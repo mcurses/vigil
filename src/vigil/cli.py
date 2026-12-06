@@ -298,7 +298,9 @@ STATE_LEGEND = {
             "sync tick, which found a folder whose job file waits for your consent (vigil sync)",
     "waiting": "installed, hasn't run yet, not overdue",
     "done": "a one-off that has had its run",
-    "down": "a keepalive job that isn't running",
+    "down": "a keepalive job, or a watched trigger's loop, that isn't running",
+    "watching": "a watched trigger's loop is waiting for its precheck to say there is work",
+    "capped": "a watched trigger reached its max_per_day; it runs again after midnight",
     "unloaded": "installed, but launchd doesn't have it: vigil apply",
     "unknown": "launchctl gave no listing, so whether launchd has it can't be said (a login session? launchctl on PATH?)",
     "unreadable": "its spec.json can't be read (-v says why); the other jobs are unaffected",
@@ -325,7 +327,7 @@ def cmd_status(args) -> int:
             print(j["stopped"])
     rows = [("JOB", "KIND", "STATE", "SCHEDULE", "LAST RUN", "RESULT", "TOOK", "NEXT", "OWNER")]
     for j in data["jobs"]:
-        running = j["state"] == "running"
+        running = j["state"] == "running" or bool((j.get("watch") or {}).get("phase"))  # a live watch loop
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", statusmod.SHOWN.get(j["state"], j["state"]),
@@ -356,6 +358,10 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # an unattended job whose folder drifted since apply: what its next run does, how to approve
         if j.get("drift") and not j.get("stopped"):  # a stopped job's item was printed first
             print(f"drift: {j['project']}/{j['job']}: {j['drift']}")
+    for j in data["jobs"]:  # a watched trigger's loop, with its watcher's last error line (local only)
+        words = statusmod.watch_words(j)
+        if words:
+            print(f"watch: {j['project']}/{j['job']}: {words}")
     for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
         if j.get("cause") and j["state"] == "failing":
             print(f"cause: {j['project']}/{j['job']}: {j['cause']}")

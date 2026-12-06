@@ -25,6 +25,8 @@ _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "run_at_load", "restart_delay", "precheck", "protected",
+    # a watched trigger (when = "precheck"), and the session a script job wakes
+    "when", "min_pause", "max_per_day", "wakes",
     # agent jobs
     "brief", "profile", "model", "permission", "role", "max_usage", "linger",
 }
@@ -48,6 +50,9 @@ _RETIRED_FIELDS = {
                                   "in vigil's config"),
 }
 _PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
+# what a script job's `run` may name of the session it wakes; vigil puts the values in at each run
+WAKE_KEYS = ("permission", "account")
+_PLACEHOLDER = re.compile(r"\{wakes\.([^{}]*)\}")
 
 
 class JobFileError(ValueError):
@@ -71,6 +76,7 @@ class Job:
     restart_delay: int = 10
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
+    wakes: dict | None = None  # a script job that starts a session: its mode and profile, held like an agent's
     protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
@@ -119,6 +125,7 @@ class Job:
             "restart_delay_s": self.restart_delay,
             "agent": agent,
             "precheck": resolve_program(self.precheck),
+            **({"wakes": self.wakes} if self.wakes else {}),
             # the files the run and precheck start from inside the job's root, each with its sha at apply: the tick gates them by the commit, a protected run refuses
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root),
@@ -256,7 +263,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if unknown:
         raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
                            + ", ".join(sorted(_KNOWN_FIELDS)) + " (a cron-like schedule is `calendar`)")
-    for k in ("kind", "cwd", "permission"):
+    for k in ("kind", "cwd", "permission", "when"):
         _string(raw, k)
     for k in ("protected", "run_at_load", "keepalive"):
         _flag(raw, k)
@@ -309,6 +316,12 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
         raise JobFileError("a keepalive job runs until stopped; it takes no timeout")
+    if schedule.watch and kind != "script":
+        raise JobFileError("a watched trigger (when = \"precheck\") runs a script; a script that starts a session "
+                           "declares it with wakes")
+    if schedule.watch and "precheck" not in raw:
+        raise JobFileError("when = \"precheck\" needs a precheck: the watcher command that exits 0 when there is "
+                           "something to do")
     precheck = None
     if "precheck" in raw:
         if schedule.keepalive:
@@ -328,10 +341,15 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
             why = protected_shape(argv, cwd or str(root), root)
             if why:
                 raise JobFileError(f"{key}: a protected job runs one recorded file ({why})")
+    wakes = _parse_wakes(raw, root, cwd, run, precheck) if kind == "script" else None
+    if kind == "agent" and "wakes" in raw:
+        raise JobFileError("wakes is for a script job that starts a session; an agent job says profile and permission")
     if kind == "script":
-        stray = [k for k in _AGENT_FIELDS if k in raw]
+        stray = [k for k in _AGENT_FIELDS if k in raw and not (k == "max_usage" and wakes)]
         if stray:
-            raise JobFileError(f"only agent jobs take {', '.join(stray)}")
+            raise JobFileError(f"only agent jobs take {', '.join(stray)}"
+                               + (" (a script job that starts a session takes max_usage with wakes)"
+                                  if "max_usage" in stray else ""))
     return Job(
         project=project,
         name=name,
@@ -348,9 +366,87 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
         precheck=precheck,
+        wakes=wakes,
         protected=protected,
         warnings=warnings,
     )
+
+
+def _parse_wakes(raw: dict, root: Path, cwd: str | None, run: list[str] | None, precheck: list[str] | None) -> dict | None:
+    """A script job's `wakes = { permission, account }`: the mode and profile of the session the program it runs
+    starts. vigil holds and consents them as it does an agent job's (`apply._held`, `config.consented`), fills
+    `{wakes.permission}` and `{wakes.account}` in run and precheck at each run, and refuses a placeholder it could not
+    fill. None without the table."""
+    used = [m for argv in (run, precheck) for a in argv or [] for m in _PLACEHOLDER.findall(a)]
+    unknown = sorted({m for m in used if m not in WAKE_KEYS})
+    if unknown:
+        raise JobFileError(f"unknown placeholder {', '.join('{wakes.' + m + '}' for m in unknown)}: run and precheck "
+                           f"may name {', '.join('{wakes.' + k + '}' for k in WAKE_KEYS)}")
+    if any(argv and _PLACEHOLDER.search(argv[0]) for argv in (run, precheck)):
+        raise JobFileError("a {wakes.*} placeholder fills an argument, not the program: apply records the program "
+                           "it runs")
+    if "wakes" not in raw:
+        if used:
+            raise JobFileError("run names {wakes.*} but the job has no wakes table to fill it from: "
+                               'add wakes = { permission = "<mode>", account = "<profile>" }')
+        return None
+    w = raw["wakes"]
+    if not isinstance(w, dict):
+        raise JobFileError('wakes is a table: wakes = { permission = "<mode>", account = "<profile>" }')
+    stray = sorted(set(w) - set(WAKE_KEYS))
+    if stray:
+        raise JobFileError(f"wakes takes {' and '.join(WAKE_KEYS)}, not {', '.join(map(str, stray))}")
+    mode, account = w.get("permission"), w.get("account", "default")
+    if mode not in _PERMISSION_MODES:
+        raise JobFileError(f"wakes.permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
+    if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", account) or account in (".", ".."):
+        raise JobFileError(f"wakes.account must be a profile name ('default' or the name in ~/.claude-<name>), "
+                           f"got {account!r}")
+    if mode in config.UNATTENDED_MODES:
+        _consent_or_refuse(f'wakes.permission = "{mode}"', root, cwd)
+    out = {"permission": mode, "account": account}
+    if "max_usage" in raw:
+        out["max_usage"] = _max_usage(raw["max_usage"])
+    return out
+
+
+def fill_wakes(argv: list[str] | None, spec: dict) -> list[str] | None:
+    """The argv with `{wakes.permission}` and `{wakes.account}` put in from the spec's wakes; as it is without them."""
+    w = spec.get("wakes") if isinstance(spec.get("wakes"), dict) else None
+    if not argv or not w:
+        return argv
+    return [_PLACEHOLDER.sub(lambda m: str(w.get(m.group(1), m.group(0))), a) for a in argv]
+
+
+def acting(spec: dict | None) -> tuple[str | None, str | None]:
+    """(permission mode, profile) a job's session acts in: an agent job's own, or the session a script job wakes;
+    (None, None) for a script that wakes none. The one reading the holds, consent and the usage gate share."""
+    spec = spec or {}
+    a = spec.get("agent") if spec.get("kind") == "agent" else spec.get("wakes")
+    if not isinstance(a, dict):
+        return None, None
+    return a.get("permission"), a.get("account") or "default"
+
+
+def _max_usage(mu) -> float:
+    if isinstance(mu, bool) or not isinstance(mu, (int, float)) or not 0 < mu <= 100:
+        raise JobFileError("max_usage is a percentage between 1 and 100")
+    return mu
+
+
+def _consent_or_refuse(what: str, root: Path, cwd: str | None) -> None:
+    """An unattended mode (auto, bypassPermissions, dontAsk) acts as the user without a person: a job file is a repo
+    commit, so the person at this machine consents once, by folder; the session acts in cwd, so consent must name
+    that folder too, not only the repo that asks."""
+    unconsented = [str(f) for f in dict.fromkeys((root, Path(cwd) if cwd else root)) if not config.consented(f)]
+    if unconsented:
+        raise JobFileError(
+            f"{what} is refused: a job file is a repo commit, and it must not act as you without a person. "
+            + (f"To allow it, run on a terminal: vigil trust {shlex.quote(str(root))} (it names the jobs and asks once)"
+               if unconsented == [str(root)] else
+               f"To allow it, list {', '.join(repr(f) for f in unconsented)} in trusted_roots in "
+               f"{config.consent_path()} (the repo and, when it differs, the folder the session works in)")
+        )
 
 
 _RESERVED_ENV = {"HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "CLAUDE_CONFIG_DIR", "NODE_OPTIONS",
@@ -1139,19 +1235,7 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         if raw["permission"] not in _PERMISSION_MODES:
             raise JobFileError(f"permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
         if raw["permission"] in config.UNATTENDED_MODES:
-            # auto (a classifier decides) and bypassPermissions (nobody does) act as the user without a person: a job
-            # file is a repo commit, so the person at this machine consents once, by folder; the session acts in cwd,
-            # so consent must name that folder too, not only the repo that asks
-            unconsented = [str(f) for f in dict.fromkeys((root, Path(cwd) if cwd else root)) if not config.consented(f)]
-            if unconsented:
-                raise JobFileError(
-                    f'permission = "{raw["permission"]}" is refused: a job file is a repo commit, and it must not act '
-                    f"as you without a person. "
-                    + (f"To allow it, run on a terminal: vigil trust {shlex.quote(str(root))} (it names the jobs and asks once)"
-                       if unconsented == [str(root)] else
-                       f"To allow it, list {', '.join(repr(f) for f in unconsented)} in trusted_roots in "
-                       f"{config.consent_path()} (the repo and, when it differs, the folder the session works in)")
-                )
+            _consent_or_refuse(f'permission = "{raw["permission"]}"', root, cwd)
         agent["permission"] = raw["permission"]
     else:
         raise JobFileError("agent jobs say permission explicitly: one of "
@@ -1160,8 +1244,5 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         lv = raw["linger"]
         agent["linger_s"] = 0 if lv in (0, "0", "0s") else parse_duration(lv)
     if "max_usage" in raw:
-        mu = raw["max_usage"]
-        if isinstance(mu, bool) or not isinstance(mu, (int, float)) or not 0 < mu <= 100:
-            raise JobFileError("max_usage is a percentage between 1 and 100")
-        agent["max_usage"] = mu
+        agent["max_usage"] = _max_usage(raw["max_usage"])
     return agent

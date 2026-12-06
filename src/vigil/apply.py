@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from vigil import __version__, config, launchd, state
 from vigil.jobfile import Project, host_matches, this_host
+from vigil.schedule import long_lived
 
 
 @dataclass
@@ -448,21 +449,22 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
 
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return "reads protected data (Full Disk Access)"
-    agent = spec.get("agent") or {}
-    old_agent = (old_spec or {}).get("agent") or {}
+    # an agent job's session, or the one a script job wakes (wakes): the same three holds, worded for which it is
+    agent, old_agent = _acting_table(spec), _acting_table(old_spec)
     mode = agent.get("permission")
     old_mode = old_agent.get("permission")
+    acts, spends = (("wake a session that acts", "spends") if spec.get("kind") == "script" else ("act", "spend"))
     if mode in config.UNATTENDED_MODES and old_mode not in config.UNATTENDED_MODES:
         # consent is the folder, and the folder's yes may have been given when no job there acted without a prompt
-        return f"would act as you without a prompt ({mode})"
+        return f"would {acts} as you without a prompt ({mode})"
     if mode == "bypassPermissions" and old_spec is not None and old_mode != mode:
         # auto and dontAsk keep a classifier or rules between the brief and the act; bypassPermissions has none, and a
         # folder consented for the lesser mode never named it
-        return "would act as you with no check at all (bypassPermissions)"
+        return f"would {acts} as you with no check at all (bypassPermissions)"
     old_account, account = old_agent.get("account"), agent.get("account")
     if mode in config.UNATTENDED_MODES and old_spec is not None and old_account and account != old_account:
         # the profile is the account a session acts and spends as; the folder's yes never named another one
-        return f"would act and spend as another account (profile {old_account} \u2192 {account})"
+        return f"would {acts} and {spends} as another account (profile {old_account} \u2192 {account})"
     cannot = _unrecordable(spec, old_spec)
     if cannot:
         return f"vigil cannot record what this runs ({cannot})"
@@ -474,6 +476,13 @@ def _held(spec: dict, old_spec: dict | None) -> str | None:
     if reasons:
         return "its folder's Claude files carry commands (" + "; ".join(reasons) + ")"
     return None
+
+
+def _acting_table(spec: dict | None) -> dict:
+    """The table that names a job's session mode and profile: an agent job's `agent`, a script job's `wakes`."""
+    spec = spec or {}
+    t = spec.get("agent") if spec.get("kind") == "agent" else spec.get("wakes")
+    return t if isinstance(t, dict) else {}
 
 
 def _local_held(spec: dict, old_spec: dict | None) -> str | None:
@@ -498,7 +507,8 @@ def _within(path: str, root: str) -> bool:
 
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
 # firing at load, is asked about like a new command
-_WHAT_RUNS = {"run", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load", "timeout_s"}
+_WHAT_RUNS = {"run", "cwd", "precheck", "agent", "wakes", "why", "owner", "protected", "schedule", "run_at_load",
+              "timeout_s"}
 
 
 def changes_what_runs(old_spec: dict, spec: dict) -> bool:
@@ -624,7 +634,7 @@ def execute(p: Plan) -> list[str]:
             # KeepAlive starts the launcher again. A launchd kill could end the wrapper alone and leave the old
             # script running, which the new `run` would no longer recognise as the job's. The spec given is the one
             # installed before this change, since the check of whose process it is compares with its `run`.
-            if (c.runs_new_code and not c.prompt_keys and c.spec["schedule"].get("keepalive")
+            if (c.runs_new_code and not c.prompt_keys and long_lived(c.spec["schedule"])
                     and c.label in (launchd.loaded_labels() or {})):
                 from vigil.runner import _stop_wrapper
 
@@ -727,12 +737,14 @@ def upgrade_only(old: dict, c: Change) -> list[tuple[str, str, str | None]] | No
 def spec_summary(spec: dict) -> str:
     """What apply is about to install, so the one human gate between a commit and launchd shows what will run."""
     parts = [describe(spec, "schedule"), f"owner {spec['owner']}"]
-    if spec.get("run_at_load") or spec["schedule"].get("keepalive"):
+    if spec.get("run_at_load") or long_lived(spec["schedule"]):
         parts.append("RUNS AT LOAD")  # the first fire comes with the apply, not at the next scheduled time
     if spec.get("protected"):
         parts.append("PROTECTED DATA (runs on vigil's granted interpreter)")
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
+        if spec.get("wakes"):
+            parts.append("wakes " + describe(spec, "wakes"))
     else:
         parts.append("agent " + describe(spec, "agent"))
         parts.append(f"why {spec.get('why', '')!r}")  # it goes into the session's prompt verbatim
@@ -781,6 +793,13 @@ def describe(spec: dict, key: str) -> str:
             if a.get(k):
                 out.append(f"{k} {a[k]}")
         return ", ".join(out)
+    if key == "wakes":
+        if not v:
+            return "-"
+        perm = v.get("permission")
+        tag = (f" ({_MODE_TAGS.get(perm, 'ACTS WITHOUT A PROMPT')})" if perm in config.UNATTENDED_MODES else "")
+        return (f"a session in profile {v.get('account', 'default')}, permission {perm}{tag}"
+                + (f", usage limit {v['max_usage']:g}%" if v.get("max_usage") is not None else ""))
     if key == "protected":
         return "PROTECTED DATA (runs on vigil's granted interpreter)" if v else "no protected data"
     if v is None:

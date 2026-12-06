@@ -6,6 +6,7 @@ and keeps the heartbeat file current: running while it runs, then the result.
 
 from __future__ import annotations
 
+import datetime as dt
 import fcntl
 import os
 import signal
@@ -15,7 +16,8 @@ import time
 from pathlib import Path
 
 from vigil import claudefiles, config, cost, interp, state
-from vigil.jobfile import RESERVED_PROJECT
+from vigil.jobfile import RESERVED_PROJECT, acting, fill_wakes
+from vigil.schedule import long_lived
 from vigil.state import private_open
 
 KEEP_LOGS = 50
@@ -127,6 +129,7 @@ CAUSES = {
     "api": "the session could not reach the API",
     "gone": "the background session disappeared from `claude agents`",
     "never": "the session never started",
+    "watcher": "its watcher command kept failing",
 }
 # the start of the error vigil itself raised or returned (agent.start, agent.wait) -> its cause
 _CAUSE_OF = (("the Mac went to sleep", "sleep"), ("claude --bg did not return", "bg"), ("blocked on a prompt", "blocked"),
@@ -145,15 +148,24 @@ def cause_of(error: str | None) -> str | None:
 
 
 def unconsented(spec: dict) -> list[str]:
-    """The folders (root, cwd) of an agent job in an unattended mode that this Mac has not consented to; [] otherwise.
-    Its runs are refused until the person's `vigil trust`: a wait for his yes, not a failure of the job."""
-    a = spec.get("agent") if isinstance(spec.get("agent"), dict) else {}
-    if spec.get("kind") != "agent" or a.get("permission") not in config.UNATTENDED_MODES:
+    """The folders (root, cwd) of a job acting in an unattended mode (an agent job's, or the session a script job
+    wakes) that this Mac has not consented to; [] otherwise. Its runs are refused until the person's `vigil trust`:
+    a wait for his yes, not a failure of the job."""
+    if acting(spec)[0] not in config.UNATTENDED_MODES:
         return []
     return [f for f in dict.fromkeys((spec.get("root"), spec.get("cwd"))) if f and not config.consented(f)]
 
 
 def run_job(spec: dict, trigger: str) -> int:
+    code = _run_job(spec, trigger)
+    if code == 2 and trigger != "manual" and (spec.get("schedule") or {}).get("when") == "precheck":
+        # a refused watch loop: launchd keeps it alive and would start it again within ten seconds; it waits a
+        # minute first (the refusal is recorded once, `_refuse`)
+        _pause(WATCH_REFUSED_WAIT_S)
+    return code
+
+
+def _run_job(spec: dict, trigger: str) -> int:
     project, job = spec["project"], spec["job"]
     unreadable = spec_unreadable(spec)
     if unreadable:
@@ -186,7 +198,7 @@ def run_job(spec: dict, trigger: str) -> int:
     except config.ConfigError:  # unreadable: the agent run reads it again and records a failed run, not a crash
         folders = []
     if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
-        return _refuse(spec, trigger, f"no consent for {spec['agent']['permission']}: {', '.join(folders)} not in "
+        return _refuse(spec, trigger, f"no consent for {acting(spec)[0]}: {', '.join(folders)} not in "
                        f"trusted_roots of {config.consent_path()}; list it there, then `vigil apply` in {spec['root']}",
                        needs="trust")
     if spec["kind"] not in ("script", "agent"):
@@ -203,6 +215,9 @@ def run_job(spec: dict, trigger: str) -> int:
             return 0
     jdir = state.job_dir(project, job)
     state.ensure_dir(jdir)
+    # the session a script wakes: its mode and profile as apply recorded them, put into run and precheck now
+    spec = {**spec, **{k: fill_wakes(spec[k], spec) for k in ("run", "precheck") if spec.get(k)}}
+    watch = spec["schedule"].get("when") == "precheck"
 
     with private_open(jdir / "lock", "a+") as lock_f:
         try:  # a run that finds the previous one still going is skipped, always
@@ -210,8 +225,13 @@ def run_job(spec: dict, trigger: str) -> int:
         except BlockingIOError:
             hb = state.read_heartbeat(project, job)
             state.update_heartbeat(project, job, skips=_int_or_zero(hb.get("skips")) + 1)
+            if watch and trigger == "manual":
+                print(f"vigil: {project}/{job} is watching: its loop runs it when its precheck says so; "
+                      "not run by hand alongside", file=sys.stderr)
             return 0
         _reap_orphan(spec)
+        if watch and trigger != "manual":
+            return _watch_locked(spec, trigger, jdir)
         code = None
         if spec.get("precheck") and trigger != "manual":
             code = _precheck(spec, trigger, jdir)
@@ -346,14 +366,19 @@ PRECHECK_TIMEOUT_S = 120
 NEVER_RAN = "1970-01-01T00:00:00+00:00"
 
 
-def _precheck(spec: dict, trigger: str, jdir: Path) -> int | None:
-    """Run the job's precheck. None: go ahead with the run. A number: the run was skipped (recorded), exit code."""
+def _precheck_env(spec: dict, trigger: str) -> dict:
     hb = state.read_heartbeat(spec["project"], spec["job"])
     env = _run_env(spec, trigger)
     # never ran: the epoch, so a "changed since" check (git log --since=...) sees everything and lets the first run
     # through; an empty value would make `git log --since=""` list nothing and skip the job forever
     env["VIGIL_LAST_RAN"] = hb.get("last_ran") or NEVER_RAN
     env["VIGIL_FIRST_RUN"] = "" if hb.get("last_ran") else "1"
+    return env
+
+
+def _precheck(spec: dict, trigger: str, jdir: Path) -> int | None:
+    """Run the job's precheck. None: go ahead with the run. A number: the run was skipped (recorded), exit code."""
+    env = _precheck_env(spec, trigger)
     try:
         # its own process group, so a timeout kills what the shell started too, not the shell alone (a hung `curl &` would outlive every tick)
         proc = subprocess.Popen(spec["precheck"], cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL,
@@ -402,7 +427,230 @@ def _new_log(jdir: Path, start, trigger: str) -> Path:
 def _run_env(spec: dict, trigger: str) -> dict:
     env = dict(os.environ)
     env["VIGIL_PROJECT"], env["VIGIL_JOB"], env["VIGIL_TRIGGER"] = spec["project"], spec["job"], trigger
+    if spec.get("kind") == "script" and isinstance(spec.get("wakes"), dict):
+        env["VIGIL_WAKE_PERMISSION"], env["VIGIL_WAKE_ACCOUNT"] = acting(spec)
     return env
+
+
+# a watched trigger (when = "precheck"): the backoff after a failed watcher, doubling from 10 s to 10 min; the failures
+# in a row after which the job shows as failing; how long a usage hold waits before it reads the usage again; how
+# long the loop sleeps at most at a time (time.sleep does not count the Mac's sleep, so a wait for midnight re-reads
+# the clock); and how long a refused loop waits before it ends, so launchd does not restart it every ten seconds
+WATCH_BACKOFF_S = 10
+WATCH_BACKOFF_MAX_S = 600
+WATCH_FAILING_AFTER = 5
+WATCH_HELD_RETRY_S = 300
+WATCH_TICK_S = 60
+WATCH_REFUSED_WAIT_S = 60
+WATCH_ERROR_MAX = 160
+
+
+def _pause(seconds: float) -> None:
+    """The watch loop's one sleep: a stop signal raises _Stop out of it."""
+    time.sleep(max(0.0, seconds))
+
+
+def watch_backoff_s(failures: int) -> float:
+    return min(WATCH_BACKOFF_S * 2 ** max(0, failures - 1), WATCH_BACKOFF_MAX_S)
+
+
+def _printable_line(text: str) -> str | None:
+    """The last non-empty line of a watcher's stderr, clipped and with any control character as '?': it is shown in
+    the local status and never leaves the Mac."""
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if not lines:
+        return None
+    line = "".join(c if c.isprintable() else "?" for c in lines[-1])
+    return line if len(line) <= WATCH_ERROR_MAX else line[:WATCH_ERROR_MAX - 1] + "…"
+
+
+def _next_midnight(now: dt.datetime) -> dt.datetime:
+    day = now.date() + dt.timedelta(days=1)
+    return dt.datetime.combine(day, dt.time(0, 0), tzinfo=now.tzinfo).astimezone()
+
+
+def _watch_refusal(spec: dict) -> tuple[str, str | None] | None:
+    """What a running loop checks before each round, as run_job does before it starts: the programs apply recorded,
+    vigil's interpreter, and consent for an unattended wake. (error, needs), or None to go on."""
+    from vigil.jobfile import changed_programs
+
+    changed = changed_programs(spec)
+    if changed:
+        return changed, None
+    bad = interp.tree_changed(sys.executable)
+    if bad:
+        return bad, "python"
+    try:
+        folders = unconsented(spec)
+    except config.ConfigError:
+        folders = []
+    if folders:
+        return (f"no consent for {acting(spec)[0]}: {', '.join(folders)} not in trusted_roots of "
+                f"{config.consent_path()}; list it there, then `vigil apply` in {spec['root']}"), "trust"
+    return None
+
+
+def _watch_once(spec: dict, trigger: str, jdir: Path) -> tuple[int, str | None]:
+    """Run the watcher (the precheck) once, without a time limit: it may wait for hours. (exit code, its last stderr
+    line). Its output goes to watch.out and watch.err in the job's folder, rewritten each round."""
+    env = _precheck_env(spec, trigger)
+    with private_open(jdir / "watch.out", "w") as out, private_open(jdir / "watch.err", "w") as err:
+        try:
+            proc = subprocess.Popen(spec["precheck"], cwd=spec["cwd"], env=env, stdin=subprocess.DEVNULL,
+                                    stdout=out, stderr=err, start_new_session=True)
+        except OSError as e:
+            return 127, _printable_line(f"could not start: {e}")
+        state.update_heartbeat(spec["project"], spec["job"], pid=proc.pid, pid_start=_proc_start(proc.pid))
+        try:
+            code = proc.wait()
+        except _Stop:
+            _terminate(proc)
+            raise
+    try:
+        with open(jdir / "watch.err", "rb") as f:
+            f.seek(0, os.SEEK_END)
+            f.seek(max(0, f.tell() - 8192))
+            tail = f.read().decode(errors="replace")
+    except OSError:
+        tail = ""
+    return code, _printable_line(tail)
+
+
+def _watch_locked(spec: dict, trigger: str, jdir: Path) -> int:
+    """A watched trigger's wrapper, alive for as long as launchd keeps it (KeepAlive): run the watcher; on exit 0 run
+    `run`, then start the watcher again. A watcher that exits non-zero is started again after a pause that doubles
+    from 10 s to 10 min, and after five failures in a row the job shows as failing. min_pause keeps the next round
+    from starting sooner after a run began, max_per_day caps the runs of a local day (the loop waits for midnight),
+    and the usage gate of wakes.max_usage holds a run until the profile's usage is under it.
+
+    The heartbeat says `running` throughout, with `watch` naming the phase: watching, pause, backoff, capped, held,
+    run. A watcher's stderr line is kept in `watch_error` for the local status only; the run record and last_error
+    carry vigil's own words."""
+    project, job = spec["project"], spec["job"]
+    sched = spec["schedule"]
+    from vigil.schedule import WATCH_MAX_PER_DAY, WATCH_MIN_PAUSE_S
+
+    min_pause = float(sched.get("min_pause_s") or WATCH_MIN_PAUSE_S)
+    cap = int(sched.get("max_per_day") or WATCH_MAX_PER_DAY)
+    me = {"wrapper_pid": os.getpid(), "wrapper_start": _proc_start(os.getpid())}
+    since = state.iso(state.now())
+
+    def mark(**kw) -> None:
+        state.update_heartbeat(project, job, state="running", current_start=since, **me, **kw)
+
+    def on_signal(signum, _frame):
+        raise _Stop(signum)
+
+    old = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
+    failures, failing_recorded = 0, False
+    try:
+        mark(pid=None, pid_start=None, watch="watching", watch_failures=0, watch_error=None)
+        while True:
+            refusal = _watch_refusal(spec)
+            if refusal:  # the loop ends; run_job waits a minute before launchd starts it again
+                last = state.read_heartbeat(project, job).get("last_result")
+                state.update_heartbeat(project, job, state=last or "failed", pid=None, pid_start=None,
+                                       wrapper_pid=None, wrapper_start=None, current_start=None, watch=None)
+                return _refuse(spec, trigger, refusal[0], needs=refusal[1])
+            hb = state.read_heartbeat(project, job)
+            now = state.now()
+            today = now.date().isoformat()
+            starts = _int_or_zero(hb.get("watch_starts")) if hb.get("watch_day") == today else 0
+            if starts >= cap:
+                mark(pid=None, pid_start=None, watch="capped", watch_day=today, watch_starts=starts)
+                _pause(min(WATCH_TICK_S, (_next_midnight(now) - now).total_seconds() + 1))
+                continue
+            try:  # the loop's own record of its last start: a watcher failure or a stop is no run
+                last = state.parse_iso(hb.get("watch_last_start"))
+            except (TypeError, ValueError):
+                last = None
+            wait = (last + dt.timedelta(seconds=min_pause) - now).total_seconds() if last else 0
+            if wait > 0:
+                mark(pid=None, pid_start=None, watch="pause", watch_day=today, watch_starts=starts)
+                _pause(min(WATCH_TICK_S, wait))
+                continue
+            mark(watch="watching", watch_day=today, watch_starts=starts)
+            code, line = _watch_once(spec, trigger, jdir)
+            if code != 0:
+                failures += 1
+                mark(pid=None, pid_start=None, watch="backoff", watch_failures=failures,
+                     watch_error=line or f"exited {code}")
+                if failures >= WATCH_FAILING_AFTER and not failing_recorded:
+                    _watch_failed(spec, trigger, jdir, code, failures, line)
+                    failing_recorded = True
+                    mark(watch="backoff")
+                _pause(watch_backoff_s(failures))
+                continue
+            failures, failing_recorded = 0, False
+            mark(pid=None, pid_start=None, watch_failures=0, watch_error=None)
+            if not _watch_gate(spec, trigger, jdir, mark):
+                continue
+            mark(watch="run", watch_day=today, watch_starts=starts + 1, watch_last_start=state.iso(state.now()))
+            _run_locked(spec, trigger, jdir)  # it puts back these handlers when it ends
+            if state.read_heartbeat(project, job).get("last_result") == "stopped":
+                state.update_heartbeat(project, job, watch=None)
+                return EXIT_STOPPED
+            mark(watch="watching")
+    except _Stop as s:
+        start = state.now()
+        log_path = _new_log(jdir, start, trigger)
+        with private_open(log_path, "w") as log:
+            log.write(f"# vigil {project}/{job} trigger={trigger} start={state.iso(start)}\n"
+                      f"# vigil: the watch loop was stopped by signal {s.args[0]}\n")
+        _finish(project, job, start, log_path, "stopped", EXIT_STOPPED, trigger, extra={"kind": "script"})
+        state.update_heartbeat(project, job, watch=None)
+        return EXIT_STOPPED
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+def _watch_failed(spec: dict, trigger: str, jdir: Path, code: int, failures: int, line: str | None) -> None:
+    """The fifth watcher failure in a row: one failed run record in vigil's words (cause "watcher"); the watcher's
+    own line goes to the run log and to watch_error, never to last_error, which boards and notes read."""
+    start = state.now()
+    log_path = _new_log(jdir, start, trigger)
+    with private_open(log_path, "w") as log:
+        log.write(f"# vigil {spec['project']}/{spec['job']} trigger={trigger} start={state.iso(start)}\n"
+                  f"# precheck {spec['precheck']} exited {code}, {failures} failures in a row\n"
+                  + (f"{line}\n" if line else ""))
+    _prune_logs(log_path.parent)
+    _finish(spec["project"], spec["job"], start, log_path, "failed", code, trigger,
+            error=f"the watcher command failed {failures} times in a row (exit {code})",
+            extra={"kind": "script", "cause": "watcher", "precheck_exit": code})
+
+
+def _watch_gate(spec: dict, trigger: str, jdir: Path, mark) -> bool:
+    """wakes.max_usage: True when the run may start now. While the profile's usage is over the limit the loop holds
+    the run (the watcher already said there is work) and reads the usage again every five minutes; the first hold of a
+    spell is recorded as a held run, as an agent job's is."""
+    from vigil import agent
+
+    wakes = spec.get("wakes") if isinstance(spec.get("wakes"), dict) else {}
+    limit = wakes.get("max_usage")
+    if limit is None:
+        return True
+    _mode, account = acting(spec)
+    recorded = False
+    while True:
+        try:
+            env = agent.profile_env(account, _session_env())
+            go, why = agent.usage_gate(account, float(limit), env, model=claudefiles.profile_model(account)[0])
+        except agent.AgentError as e:
+            go, why = True, f"usage unknown for profile {account} ({e}); ran anyway"
+        if go:
+            return True
+        if not recorded:
+            start = state.now()
+            log_path = _new_log(jdir, start, trigger)
+            with private_open(log_path, "w") as log:
+                log.write(f"# vigil {spec['project']}/{spec['job']} trigger={trigger} start={state.iso(start)}\n"
+                          f"# usage: {why}\n")
+            _finish(spec["project"], spec["job"], start, log_path, "skipped", 0, trigger, error=why,
+                    extra={"kind": "script", "held": True})
+            recorded = True
+        mark(pid=None, pid_start=None, watch="held")
+        _pause(WATCH_HELD_RETRY_S)
 
 
 def _session_env() -> dict:
@@ -732,7 +980,7 @@ def stop_job(spec: dict) -> str:
     """Stop a running job: signal the wrapper, which stops the process group and records 'stopped'. A keepalive
     job is also taken out of launchd first, which would otherwise start it again within its restart delay; `vigil
     apply` loads it again."""
-    if spec["schedule"].get("keepalive"):
+    if long_lived(spec["schedule"]):
         from vigil import launchd
 
         gone = launchd.unload(spec["label"])
@@ -817,9 +1065,10 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
     The wrapper (`child_of` None): its command line is this job's launcher, `vigil _run <project> <job>`, or `vigil run`
     naming the job. The script (`child_of` the recorded wrapper pid): it leads its own process group (the wrapper starts
     it in a new session), its parent is that wrapper or, the wrapper having died, launchd (pid 1), and its command line
-    is the job's `run` as apply recorded it (a script started through its #! line shows its interpreter first)."""
+    is the job's `run` as apply recorded it, or a watched trigger's precheck (a script started through its #! line
+    shows its interpreter first)."""
     from vigil import launchd
-    from vigil.jobfile import _family, resolve_program
+    from vigil.jobfile import resolve_program
 
     if not _same_process(pid, start):
         return False
@@ -849,17 +1098,25 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
         return False
     if not _leads_group(pid) or not ppid.isdigit() or int(ppid) not in (1, child_of):
         return False
-    run = resolve_program(spec.get("run") or [])
-    if not run:
+    # a watched trigger's recorded pid may be its watcher (the precheck) as well: the same checks reap or stop it
+    keys = ("run", "precheck") if spec["schedule"].get("when") == "precheck" else ("run",)
+    return any(_runs_command(words, resolve_program(fill_wakes(spec.get(k), spec) or [])) for k in keys)
+
+
+def _runs_command(words: list[str], cmd: list[str]) -> bool:
+    """Is a process's command line (its words) this recorded command, started directly or through its #! line?"""
+    from vigil.jobfile import _family
+
+    if not cmd:
         return False
-    names = {os.path.basename(run[0]), os.path.basename(os.path.realpath(run[0]))}
+    names = {os.path.basename(cmd[0]), os.path.basename(os.path.realpath(cmd[0]))}
     family = {_family(n) for n in names} - {None, "other"}
 
     def program(w: str) -> bool:
-        return (w in (run[0], os.path.realpath(run[0])) or os.path.basename(w) in names
+        return (w in (cmd[0], os.path.realpath(cmd[0])) or os.path.basename(w) in names
                 or (_family(os.path.basename(w)) in family))
 
-    tail = " ".join(run[1:])
+    tail = " ".join(cmd[1:])
     return any(program(w) and " ".join(words[i + 1:]) == tail for i, w in enumerate(words))
 
 

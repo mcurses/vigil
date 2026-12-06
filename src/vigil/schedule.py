@@ -15,6 +15,12 @@ class ScheduleError(ValueError):
     pass
 
 
+# a watched trigger's bounds when the job file names none: one run per five minutes at most, and 48 a day (one per
+# half hour on average), so a watcher that says "go" at every call cannot run its job hundreds of times a day
+WATCH_MIN_PAUSE_S = 300
+WATCH_MAX_PER_DAY = 48
+
+
 def parse_duration(value: str | int | float) -> int:
     """'90s', '5m', '1h30m', '2d' or a number of seconds -> seconds."""
     if isinstance(value, bool):
@@ -108,16 +114,40 @@ class Schedule:
     calendar: list[dict] = field(default_factory=list)
     keepalive: bool = False
     once_at: dt.datetime | None = None
+    # when = "precheck": one long-lived wrapper runs the precheck, waits for it to exit 0, runs the job, and starts it
+    # again; min_pause and max_per_day bound how often that can be
+    watch: bool = False
+    min_pause: int | None = None
+    max_per_day: int | None = None
+
+    @property
+    def long_lived(self) -> bool:
+        """launchd keeps the wrapper alive (KeepAlive): a keepalive job, or a watched trigger's loop."""
+        return self.keepalive or self.watch
 
     @classmethod
     def from_job(cls, job: dict) -> "Schedule":
-        given = [k for k in ("every", "at", "calendar", "keepalive") if k in job and job[k] not in (None, False)]
+        given = [k for k in ("every", "at", "calendar", "keepalive", "when") if k in job and job[k] not in (None, False)]
         if len(given) != 1:
             raise ScheduleError(
-                "a job needs exactly one schedule: every, at, calendar or keepalive"
+                "a job needs exactly one schedule: every, at, calendar, keepalive or when = \"precheck\""
                 + (f" (found {', '.join(given)})" if given else "")
             )
         kind = given[0]
+        limits = [k for k in ("min_pause", "max_per_day") if k in job]
+        if limits and kind != "when":
+            raise ScheduleError(f"{' and '.join(limits)} bound a watched trigger only (when = \"precheck\"); "
+                                "the other schedules fire at their own times")
+        if kind == "when":
+            if job["when"] != "precheck":
+                raise ScheduleError(f"when takes one value, \"precheck\", got {job['when']!r}")
+            if job.get("once", False):
+                raise ScheduleError("a watched trigger (when = \"precheck\") runs again and again; it takes no once")
+            pause = parse_duration(job["min_pause"]) if "min_pause" in job else WATCH_MIN_PAUSE_S
+            cap = job.get("max_per_day", WATCH_MAX_PER_DAY)
+            if isinstance(cap, bool) or not isinstance(cap, int) or not 1 <= cap <= 1440:
+                raise ScheduleError(f"max_per_day is a whole number of runs from 1 to 1440, got {cap!r}")
+            return cls(watch=True, min_pause=pause, max_per_day=cap)
         once = job.get("once", False)
         if not isinstance(once, bool):
             raise ScheduleError("once must be true or false")
@@ -141,6 +171,8 @@ class Schedule:
         return cls(keepalive=True)
 
     def to_dict(self) -> dict:
+        if self.watch:
+            return {"when": "precheck", "min_pause_s": self.min_pause, "max_per_day": self.max_per_day}
         if self.every is not None:
             return {"every_s": self.every}
         if self.once_at is not None:
@@ -152,6 +184,9 @@ class Schedule:
     @classmethod
     def from_dict(cls, d: dict) -> "Schedule":
         once_at = dt.datetime.fromisoformat(d["once_at"]) if d.get("once_at") else None
+        if d.get("when") == "precheck":
+            return cls(watch=True, min_pause=d.get("min_pause_s") or WATCH_MIN_PAUSE_S,
+                       max_per_day=d.get("max_per_day") or WATCH_MAX_PER_DAY)
         return cls(every=d.get("every_s"), calendar=list(d.get("calendar") or []), keepalive=bool(d.get("keepalive")),
                    once_at=once_at)
 
@@ -160,6 +195,9 @@ class Schedule:
             return f"every {format_duration(self.every)}"
         if self.keepalive:
             return "keepalive"
+        if self.watch:
+            return (f"when its precheck says so, {format_duration(self.min_pause)} apart at least, "
+                    f"at most {self.max_per_day} a day")
         if self.once_at is not None:
             return f"once {format_once_at(self.once_at)}"
         return ", ".join(_describe_entry(e) for e in self.calendar)
@@ -172,7 +210,7 @@ class Schedule:
         return t + 300
 
     def next_run(self, now: dt.datetime, last_start: dt.datetime | None, loaded_at: dt.datetime | None) -> dt.datetime | None:
-        if self.keepalive:
+        if self.long_lived:
             return None
         if self.once_at is not None:
             return self.once_at if self.once_at > now else None
@@ -198,7 +236,7 @@ class Schedule:
         grace: int,
     ) -> dt.datetime | None:
         """The moment the job became late, or None when it is not late."""
-        if self.keepalive:
+        if self.long_lived:
             return None
         if self.every is not None:
             base = max(last_end, applied_at) if last_end else applied_at
@@ -280,3 +318,9 @@ def _next_fire(e: dict, now: dt.datetime) -> dt.datetime | None:
             if cand > now:
                 return cand
     return None
+
+
+def long_lived(sched: dict | None) -> bool:
+    """A recorded schedule (`Schedule.to_dict`) whose wrapper launchd keeps alive: keepalive, or a watched trigger."""
+    sched = sched or {}
+    return bool(sched.get("keepalive")) or sched.get("when") == "precheck"

@@ -161,7 +161,8 @@ def render(spec: dict) -> bytes:
     elif sched.get("calendar"):
         cal = sched["calendar"]
         plist["StartCalendarInterval"] = cal[0] if len(cal) == 1 else cal
-    if sched.get("keepalive"):
+    if sched.get("keepalive") or sched.get("when") == "precheck":
+        # a watched trigger's wrapper is a loop that lives as long as a keepalive job's script: launchd restarts it
         plist["KeepAlive"] = True
         plist["RunAtLoad"] = True
         plist["ThrottleInterval"] = int(spec.get("restart_delay_s") or 10)
