@@ -4206,6 +4206,37 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(text.count("by an author not seen"), 1)
         self.assertIn("demo/tick: starts a new program (new.sh)", text)
 
+    def _upstream_of_bob(self):
+        """A clone of the folder that commits as bob, the folder's origin for `_bob_pulls`."""
+        up = self.tmp / "upstream"
+        subprocess.run(["git", "clone", "-q", str(self.proj), str(up)], check=True, capture_output=True)
+        for args in (["config", "user.email", "bob@example.invalid"], ["config", "user.name", "bob"]):
+            subprocess.run(["git", "-C", str(up), *args], check=True, capture_output=True)
+        return up
+
+    def _bob_pulls(self, up, msg: str):
+        """Bob's staged changes in `up` committed, then pulled into the folder."""
+        subprocess.run(["git", "-C", str(up), "add", "-A"], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(up), "commit", "-qm", msg], check=True, capture_output=True)
+        self.git("pull", "-q", "--no-rebase", str(up), "HEAD")
+
+    def test_a_program_added_by_one_pull_and_started_by_the_next_is_named_a_new_program(self):
+        """A pull adds a file and a tick runs; a second pull points a job at it. The job's own old record did not hold
+        the program, so the second row names it, whatever commit the file first appeared in."""
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        up = self._upstream_of_bob()
+        (up / "new.sh").write_text("echo new\n")
+        self._bob_pulls(up, "bob adds a file")
+        sync.run_once()
+        (up / "vigil" / "jobs.toml").write_text(self.JOB.replace('"tick.sh"', '"new.sh"'))
+        self._bob_pulls(up, "bob points the job at it")
+        sync.run_once()
+        self.assertTrue(any("starts a new program (new.sh)" in u["words"] for u in sync.unseen()), sync.unseen())
+        self.assertIn("starts a new program (new.sh)", self._status())
+
     def _age_applied_rows(self, delta):
         """Every applied.jsonl row written `delta` ago."""
         import json

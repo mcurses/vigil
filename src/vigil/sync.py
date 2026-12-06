@@ -783,7 +783,7 @@ def _one_folder(root: Path, file: Path, entry: dict) -> None:
     how, kinds, ranges = _arrival(root)
     since = (state.read_json(_heads_path()) or {}).get(str(root))
     pulled = _pulled_paths(root, ranges) if how == "pull" else set()
-    records = [_applied_record(root, c, how, kinds, since, pulled) for c in changes]
+    records = [_applied_record(root, c, how, kinds, pulled) for c in changes]
     done = applymod.execute(plan, ended_by="tick")
     records = [r for r in records if r["action"] != "remove" or not state.read_spec(*r["job"].split("/", 1))]
     def recorded():
@@ -856,19 +856,19 @@ def _what_changed(old: dict | None, new: dict | None) -> dict:
     return out
 
 
-def _applied_record(root: Path, c, how: str, kinds: list[str], since: str | None = None,
+def _applied_record(root: Path, c, how: str, kinds: list[str],
                     pulled: set | None = None) -> dict:
     """One line of applied.jsonl for a change the tick is about to apply (the old record is read before it). `unusual`:
     what makes it worth a look afterwards, in words, [] when nothing does: what the tick held before a trusted folder
-    followed (`apply.followed_kinds`), a program the job starts that the commit vigil last recorded (`since`) did not
-    have, and a program of the job a pull changed (`pulled`: the pulled files by their full path)."""
+    followed (`apply.followed_kinds`), a program the job starts that its old installed record did not hold
+    (whatever commit it first appeared in), and a program of the job a pull changed (`pulled`: the pulled files by their full path)."""
     from vigil import apply as applymod
 
     old = state.read_spec(c.project, c.job)
     new = c.spec if c.action != "remove" else None
     unusual = applymod.followed_kinds(new, old) + applymod.brief_kinds(new, old)
     progs = sorted((new or {}).get("programs") or {})
-    fresh = [p for p in progs if p not in ((old or {}).get("programs") or {}) and not _was_there(root, since, p)]
+    fresh = [p for p in progs if p not in ((old or {}).get("programs") or {})]
     if fresh:
         unusual.append("starts a new program (" + ", ".join(_in(root, p) for p in fresh[:3]) + ")")
     by_pull = [p for p in progs if p in (pulled or ()) and p not in fresh]
@@ -895,23 +895,6 @@ def fired_record(old: dict, new: dict) -> dict:
     how, kinds, _ranges = _arrival(root)
     c = types.SimpleNamespace(project=old["project"], job=old["job"], action="settings", spec=new)
     return _applied_record(root, c, how, kinds)
-
-
-def _was_there(root: Path, since: str | None, path: str) -> bool:
-    """Whether the file was in the commit vigil last recorded for the folder; True when that cannot be told (no
-    commit recorded, no repository, a file outside it): only a file git shows to be new is named."""
-    if not since:
-        return True
-    try:
-        top = _git(root, "rev-parse", "--show-toplevel").stdout.strip()
-        if not top:
-            return True
-        rel = os.path.relpath(os.path.realpath(path), os.path.realpath(top))
-        if rel.startswith(".."):
-            return True
-        return _git(root, "cat-file", "-e", f"{since}:{rel}").returncode == 0
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return True
 
 
 def _pulled_paths(root: Path, ranges: list[tuple[str, str]]) -> set[str]:
