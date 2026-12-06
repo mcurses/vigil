@@ -1020,8 +1020,8 @@ def _append_applied(records: list[dict]) -> None:
             f.write(json.dumps(r, sort_keys=True) + "\n")
 
 
-def applied_summary(days: int = 1, now=None, since=None) -> dict:
-    """What the tick applied on this Mac over the last `days` (or from `since` on), as data for the look-back:
+def applied_summary(days: int = 1, now=None) -> dict:
+    """What the tick applied on this Mac over the last `days`, as data for the look-back:
     {"days", "count", "folders", "jobs", "by_arrival": {"commit": n, "pull": n, ...}, "by_action": {...}, "unusual":
     [...]}. `count` is every line: each job change and each pull that passed. `unusual` lists each line with unusual
     words, oldest first: {"at", "folder", "job", "action", "arrived", "commit", "words"}, `words` the line for a
@@ -1029,7 +1029,7 @@ def applied_summary(days: int = 1, now=None, since=None) -> dict:
     import datetime as dt
 
     now = now or state.now()
-    cutoff = since or now - dt.timedelta(days=days)
+    cutoff = now - dt.timedelta(days=days)
     out: dict = {"days": days, "count": 0, "folders": 0, "jobs": 0, "by_arrival": {}, "by_action": {}, "unusual": []}
     try:
         text = applied_path().read_text()
@@ -1075,35 +1075,42 @@ def _seen_mark_path() -> Path:
     return state.job_dir(PROJECT, JOB) / "lookback-seen.json"
 
 
-def mark_seen(now=None) -> None:
-    """`vigil status` on a terminal: the person has seen the look-back; the board drops its line."""
-    state.write_json(_seen_mark_path(), {"at": state.iso(now or state.now())})
+def mark_seen(at) -> None:
+    """`vigil status` printed the unusual rows up to `at` (the newest it printed) to a person at a terminal: the board
+    drops its line, and the next status shows only what came after."""
+    state.write_json(_seen_mark_path(), {"at": at})
 
 
-def lookback_lines(now=None) -> list[str]:
-    """`vigil status`'s look-back: how much the tick applied today (since local midnight) and in how many folders,
-    then each unusual one in words; [] on a day the tick applied nothing."""
+def unseen(now=None) -> list[dict]:
+    """The one window of the look-back, for `vigil status` and the board alike: the unusual rows of the last day
+    (`applied_summary`) newer than the seen mark (`mark_seen`), oldest first."""
     now = now or state.now()
-    s = applied_summary(now=now, since=now.replace(hour=0, minute=0, second=0, microsecond=0))
-    if not s["count"]:
-        return []
-    out = [f"look-back: {s['count']} change{'s' if s['count'] != 1 else ''} applied in {s['folders']} "
-           f"folder{'s' if s['folders'] != 1 else ''} today"
-           + (f"; {len(s['unusual'])} worth a look:" if s["unusual"] else "")]
-    out += [f"  {_hhmm(u['at'])}  {u['words']}" for u in s["unusual"]]
-    return out
-
-
-def board_line(now=None) -> str | None:
-    """The board's one line while unusual changes are unseen: those of the last day newer than the person's last
-    `vigil status` on a terminal (`mark_seen`); None on a quiet day or once seen."""
-    now = now or state.now()
-    s = applied_summary(days=1, now=now)
     try:
         seen = state.parse_iso((state.read_json(_seen_mark_path()) or {}).get("at"))
     except (TypeError, ValueError):
         seen = None
-    fresh = [u for u in s["unusual"] if seen is None or state.parse_iso(u["at"]) > seen]
+    return [u for u in applied_summary(days=1, now=now)["unusual"] if seen is None or state.parse_iso(u["at"]) > seen]
+
+
+def lookback_lines(now=None, fresh: list[dict] | None = None) -> list[str]:
+    """`vigil status`'s look-back: how much the tick applied in the last 24 hours and in how many folders, then each
+    unusual row not yet seen (`unseen`, or `fresh` as the caller read it) in words; [] when the tick applied nothing."""
+    now = now or state.now()
+    s = applied_summary(days=1, now=now)
+    fresh = unseen(now) if fresh is None else fresh
+    if not s["count"] and not fresh:
+        return []
+    out = [f"look-back: {s['count']} change{'s' if s['count'] != 1 else ''} applied in {s['folders']} "
+           f"folder{'s' if s['folders'] != 1 else ''} in the last 24 hours"
+           + (f"; {len(fresh)} worth a look:" if fresh else "")]
+    out += [f"  {_hhmm(u['at'])}  {u['words']}" for u in fresh]
+    return out
+
+
+def board_line(now=None) -> str | None:
+    """The board's one line while unusual rows are unseen (`unseen`, the window `vigil status` prints); None on a quiet
+    day or once a status on a terminal printed them."""
+    fresh = unseen(now)
     if not fresh:
         return None
     named = "; ".join(u["words"] for u in fresh[:2]) + (f"; and {len(fresh) - 2} more" if len(fresh) > 2 else "")

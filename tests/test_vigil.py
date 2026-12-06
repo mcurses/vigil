@@ -4163,7 +4163,8 @@ class SyncTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(up), "commit", "-qam", "pulled change"], check=True, capture_output=True)
         self.git("pull", "-q", "--no-rebase", str(up), "HEAD")
 
-    def _status(self, terminal: bool = False) -> str:
+    def _status(self, terminal: bool = False, piped: bool = False) -> str:
+        """`vigil status`; `terminal`: a person typed it (stdin), its output to that terminal unless `piped`."""
         import contextlib
         import io
         from unittest import mock
@@ -4171,13 +4172,17 @@ class SyncTests(unittest.TestCase):
         from vigil import config
         from vigil.cli import main
 
-        out = io.StringIO()
+        class Out(io.StringIO):
+            def isatty(self):
+                return terminal and not piped
+
+        out = Out()
         with contextlib.redirect_stdout(out), mock.patch.object(config, "person_at_terminal", return_value=terminal):
             main(["status"])
         return out.getvalue()
 
-    def test_status_counts_today_and_names_an_unusual_pull(self):
-        """The look-back: `vigil status` says how much the tick applied today and in how many folders, and names each
+    def test_status_counts_the_last_day_and_names_an_unusual_pull(self):
+        """The look-back: `vigil status` says how much the tick applied in the last day and in how many folders, and names each
         unusual change in words: a pull by an author not seen in the folder in 30 days, a program a pull changed, a
         program that was not there at the last apply."""
         from vigil import sync
@@ -4187,7 +4192,7 @@ class SyncTests(unittest.TestCase):
         self._pull_from_bob()
         self.assertEqual(sync.run_once()["folders"][0]["state"], "applied")
         text = self._status()
-        self.assertIn("look-back: 3 changes applied in 1 folder today; 2 worth a look:", text)
+        self.assertIn("look-back: 3 changes applied in 1 folder in the last 24 hours; 2 worth a look:", text)
         self.assertIn(": a pull by an author not seen here in 30 days (bob@example.invalid)", text)
         self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
         self.assertNotIn("secret", sync.applied_path().read_text())
@@ -4274,6 +4279,47 @@ class SyncTests(unittest.TestCase):
             self.assertNotEqual(runner.run_job(unheld, "schedule"), 0)
         self.assertFalse(marker.exists())
         self.assertIn("undone by the person", sync.folder_hold(self.proj) or "")
+
+    def test_status_shows_a_change_applied_before_midnight_and_then_the_board_drops_it(self):
+        """One window for status and the board: an unusual pull applied at 23:50 is printed by `vigil status` at 08:00,
+        and only then is the board's line gone. A status piped on (`vigil status | grep x`), or one that printed no
+        unusual row, writes no seen mark."""
+        import datetime as dt
+        import json
+        from unittest import mock
+
+        from vigil import state, sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        self._pull_from_bob()
+        sync.run_once()
+        morning = state.now().replace(hour=8, minute=0, second=0, microsecond=0)
+        evening = morning - dt.timedelta(hours=8, minutes=10)  # 23:50 the day before
+        path = sync.applied_path()
+        rows = [dict(json.loads(line), at=state.iso(evening)) for line in path.read_text().splitlines()]
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+        with mock.patch.object(state, "now", return_value=morning):
+            self.assertIn("demo/tick: its program changed by a pull (tick.sh)", sync.board_line() or "")
+            piped = self._status(terminal=True, piped=True)
+            self.assertIn("23:50", piped)
+            self.assertIsNotNone(sync.board_line())  # piped on: nobody read it here
+            text = self._status(terminal=True)
+            self.assertIn("1 folder in the last 24 hours; 2 worth a look:", text)
+            self.assertIn("23:50  ", text)
+            self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
+            self.assertIsNone(sync.board_line())
+            # the next status prints the count, not the rows the person saw
+            again = self._status(terminal=True)
+            self.assertIn("look-back: 3 changes applied in 1 folder in the last 24 hours", again)
+            self.assertNotIn("worth a look", again)
+        mark = sync._seen_mark_path()
+        self.assertEqual(json.loads(mark.read_text())["at"], state.iso(evening))
+        # a status with no unusual row to print leaves the mark as it was
+        mark.unlink()
+        with mock.patch.object(state, "now", return_value=morning + dt.timedelta(days=2)):
+            self._status(terminal=True)
+        self.assertFalse(mark.exists())
 
     def test_apply_off_a_terminal_says_the_tick_applies_a_trusted_committed_change(self):
         self.commit(self.JOB)

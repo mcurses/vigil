@@ -603,8 +603,10 @@ files, the commits' authors, the remote without credentials). Unusual is: a prog
 recorded commit did not have; a pull that changed a job's program; a pull by an author, or from a remote, not seen in
 that folder in 30 days (`seen.json` beside the record); and what a trusted folder follows that the tick once held (new
 commands in Claude files, an agent job's other profile or model, a new agent job). `vigil status` opens with the
-look-back, "14 changes applied in 3 folders today", and lists the unusual ones in words. The board shows one line
-naming them until a `vigil status` on a terminal, or for a day; a quiet day shows nothing. No push, no card.
+look-back, "14 changes applied in 3 folders in the last 24 hours", and lists the unusual ones of the last day not yet
+seen, in words. The board shows one line naming the same ones, until a `vigil status` printed them to you on a
+terminal (its output too: `vigil status | grep x` does not count), or for a day; a quiet day shows nothing. No push,
+no card.
 
 **Undo.** `vigil undo <job>`, on a terminal only, takes the job out of launchd, stops a run that is going, and marks
 the job held "undone by the person: <the change>" (the tick's last applied change of that job, from the record). It

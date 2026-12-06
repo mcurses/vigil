@@ -832,10 +832,12 @@ def cmd_status(args) -> int:
             for line in syncmod.pulled_lines(f, "  ", named=True):
                 print(line)
     if not args.project and not args.owner:
-        for line in syncmod.lookback_lines():  # what the tick applied today, the unusual ones in words
+        fresh = syncmod.unseen()  # the board's window: the unusual rows of the last day not yet seen
+        for line in syncmod.lookback_lines(fresh=fresh):  # what the tick applied in the last day, those rows in words
             print(line)
-        if config.person_at_terminal():
-            syncmod.mark_seen()  # the person saw them: the board drops its line
+        sys.stdout.flush()
+        if fresh and config.person_at_terminal() and sys.stdout.isatty():
+            syncmod.mark_seen(fresh[-1]["at"])  # a person saw them printed: the board drops its line
     _scheduler_lines(data)
     if not args.project and not args.owner:
         from vigil import holds
