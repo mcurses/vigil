@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from vigil import config, backend, holds, state
+from vigil.gitcmd import git
 from vigil.jobfile import (RESERVED_PROJECT, Job, JobFileError, claude_files, load, program_shas, sha_matches,
                            this_host, uncommitted_claude_files)
 from vigil.schedule import Schedule, format_duration
@@ -342,7 +343,7 @@ def own_code_entries(root, old: dict | None, new: dict | None) -> list[dict]:
             hist = _git(root, "log", "-n", "50", "--format=%H", "HEAD", "--", path)
             base = None
             for sha in (hist.stdout.split() if hist.returncode == 0 else []):
-                blob = subprocess.run(["git", "-C", str(root), "show", f"{sha}:{path}"], capture_output=True, timeout=30)
+                blob = git(root, "show", f"{sha}:{path}", capture_output=True, timeout=30)
                 if blob.returncode == 0 and sha_matches(old[f], _sha(blob.stdout)):
                     base = sha
                     break
@@ -642,8 +643,7 @@ def _made_here_revert(root: Path, before: str, after: str) -> bool:
 
 
 def _patch_id(root: Path, diff: str) -> str | None:
-    res = subprocess.run(["git", "-C", str(root), "patch-id", "--stable"], input=diff, capture_output=True, text=True,
-                         timeout=30)
+    res = git(root, "patch-id", "--stable", input=diff, capture_output=True, text=True, timeout=30)
     return (res.stdout.split() or [None])[0] if res.returncode == 0 else None
 
 
@@ -1238,7 +1238,7 @@ def run_once() -> dict:
 
 
 def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=30)
+    return git(root, *args, capture_output=True, text=True, timeout=30)
 
 
 def gated_paths(root: Path, project) -> list[Path]:
@@ -1336,7 +1336,7 @@ def _uncommitted(root: Path, paths: list[Path]) -> list[str]:
             # the bytes HEAD holds against the bytes on disk: the index is not asked, so a skip-worktree or
             # assume-unchanged flag cannot make an edited file read as committed; a
             # file under a clean filter or line-ending conversion reads as uncommitted, the safe side
-            blob = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"HEAD:{rel}"], capture_output=True, timeout=30)
+            blob = git(repo, "cat-file", "blob", f"HEAD:{rel}", capture_output=True, timeout=30)
             in_head = blob.returncode == 0
             same = in_head and blob.stdout == p.read_bytes()
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -1390,8 +1390,7 @@ def record_from_commit(spec: dict) -> tuple[bool, str]:
             continue
         try:
             data = f.read_bytes()  # one read: the bytes compared are the bytes hashed
-            blob = subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"HEAD:{f.relative_to(repo)}"],
-                                  capture_output=True, timeout=30)
+            blob = git(repo, "cat-file", "blob", f"HEAD:{f.relative_to(repo)}", capture_output=True, timeout=30)
             at = _git(repo, "rev-parse", "--short", "HEAD")
         except (OSError, subprocess.TimeoutExpired) as e:
             why.append(f"{f}: git failed: {_short_error(str(e))}")

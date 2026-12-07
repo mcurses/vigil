@@ -10,7 +10,7 @@ import shlex
 import subprocess
 from pathlib import Path
 
-from vigil import config, backend, holds, state
+from vigil import config, backend, gitcmd, holds, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, acting, changed_program_files, this_host
 from vigil.runner import CAUSES, _int_or_zero, _same_process, healthy_life_s, known_cause, \
     known_needs, unconsented
@@ -364,7 +364,7 @@ def _commit_words(root: str, f: str) -> str | None:
 
     def git(*args: str) -> str | None:
         try:
-            r = subprocess.run(["git", "-C", root, *args, "--", f], capture_output=True, text=True, timeout=5, env=env)
+            r = gitcmd.git(root, *args, "--", f, capture_output=True, text=True, timeout=5, env=env)
         except (OSError, subprocess.SubprocessError):
             return None
         return r.stdout.strip() if r.returncode == 0 else None

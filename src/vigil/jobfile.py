@@ -623,10 +623,10 @@ def _tracked(top: str, files: list[str]) -> list[str]:
     if not files:
         return []
     try:
-        res = subprocess.run(["git", "-C", top, "ls-files", "-z", "--full-name", "--", *files],
-                             capture_output=True, timeout=30)
-        repo = subprocess.run(["git", "-C", top, "rev-parse", "--show-toplevel"], capture_output=True, text=True,
-                              timeout=30)
+        from vigil.gitcmd import git
+
+        res = git(top, "ls-files", "-z", "--full-name", "--", *files, capture_output=True, timeout=30)
+        repo = git(top, "rev-parse", "--show-toplevel", capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.TimeoutExpired):
         return []
     if res.returncode != 0 or repo.returncode != 0:

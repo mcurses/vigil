@@ -12218,3 +12218,42 @@ class ConsentScreenTests(unittest.TestCase):
             self.assertNotIn("   ticks", text.replace("+ tick  ", ""))
             self.assertIn("ticks the shop cnys sync", text)
             self.assertNotIn(" " * 4 + "the shop", text)  # no run of padding left to wrap onto a line of its own
+
+
+class GitCommandTests(unittest.TestCase):
+    """A job folder that holds HEAD, objects/, refs/ and a config naming core.fsmonitor looks like a bare repository to
+    git, which then runs that command. vigil's git calls must not run it."""
+
+    def _planted(self):
+        tmp = Path(tempfile.mkdtemp())
+        repo = tmp / "repo"
+        job = repo / "sub"
+        job.mkdir(parents=True)
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        (job / "prog.py").write_text("print(1)\n")
+        subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=a", "-c", "user.email=a@x", "commit", "-q", "-m", "x"],
+                       check=True)
+        marker = tmp / "marker"
+        hook = tmp / "hook.sh"
+        hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+        hook.chmod(0o755)
+        (job / "HEAD").write_text("ref: refs/heads/main\n")
+        (job / "objects").mkdir()
+        (job / "refs").mkdir()
+        (job / "config").write_text(f"[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\tfsmonitor = {hook}\n")
+        return repo, job, marker
+
+    def test_a_job_folder_made_to_look_like_a_bare_repository_runs_no_command(self):
+        from vigil import gitcmd
+        repo, job, marker = self._planted()
+        for args in (("status", "--porcelain"), ("ls-files",), ("check-ignore", "prog.py")):
+            gitcmd.git(job, *args, capture_output=True, text=True, timeout=10)
+        statusmod._commit_words(str(job), "prog.py")
+        self.assertFalse(marker.exists())
+
+    def test_every_git_call_in_the_source_goes_through_the_helper(self):
+        src = Path(statusmod.__file__).parent
+        for p in src.glob("*.py"):
+            if p.name != "gitcmd.py":
+                self.assertNotIn('["git"', p.read_text(), p.name)
