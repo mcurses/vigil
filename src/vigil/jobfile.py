@@ -449,13 +449,14 @@ _TOOL_FALLBACKS = {"claude": ("/opt/homebrew/bin/claude", "/usr/local/bin/claude
 
 def resolve_tool(name: str) -> str | None:
     """Where the command vigil starts by name (claude, vinea, axos) is, as an absolute path, or None when it is not found:
-    the override in the environment, the PATH of the caller, the job PATH launchd gives, the usual install places.
+    the override in the environment, the job PATH launchd gives, the usual install places. Never the PATH of the caller: it may
+    reach into the repository (`.`, a direnv bin folder), and a file there would become the job's tool.
     The path is kept as found, not its real path: claude's installer updates by moving the link's target."""
     import shutil
 
     from vigil.backend import job_path
 
-    found = os.environ.get(TOOL_ENV.get(name, "")) or shutil.which(name) or shutil.which(name, path=job_path())
+    found = os.environ.get(TOOL_ENV.get(name, "")) or shutil.which(name, path=job_path())
     if not found:
         found = next((c for c in map(os.path.expanduser, _TOOL_FALLBACKS.get(name, ())) if os.access(c, os.X_OK)), None)
     return os.path.abspath(found) if found else None

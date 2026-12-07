@@ -870,6 +870,8 @@ def spec_summary(spec: dict) -> str:
         parts.append("runs " + describe(spec, "run"))
     else:
         parts.append("agent " + describe(spec, "agent"))
+        if (spec.get("tools") or {}).get("claude"):
+            parts.append(f"claude {spec['tools']['claude']}")  # which program runs the session
         parts.append(f"why {spec.get('why', '')!r}")  # it goes into the session's prompt verbatim
     if spec.get("cwd") and spec["cwd"] != spec.get("root"):
         parts.append(f"in {spec['cwd']}")

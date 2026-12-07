@@ -1821,6 +1821,7 @@ class ApplyTests(unittest.TestCase):
         old_cfg = os.environ["VIGIL_CONFIG"]
         os.environ["VIGIL_CONFIG"] = str(cfg)
         try:
+            os.environ["VIGIL_CLAUDE"] = "/opt/x/claude"
             plan = applymod.plan(self.jobs("""
                 project = "demo"
                 [job.round]
@@ -1837,7 +1838,7 @@ class ApplyTests(unittest.TestCase):
             sha = hashlib.sha256(b"do the round").hexdigest()[:12]
             self.assertTrue(d.startswith(
                 "03:00, owner role:po, agent profile p, permission bypassPermissions (BYPASSES PERMISSIONS), "
-                f"brief round.md (sha {sha}, 1 lines), why 'w'"), d)
+                f"brief round.md (sha {sha}, 1 lines), claude /opt/x/claude, why 'w'"), d)
             plan = applymod.plan(self.jobs("""
                 [job.leak]
                 kind = "agent"
@@ -1867,6 +1868,7 @@ class ApplyTests(unittest.TestCase):
                 """)
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
+            os.environ.pop("VIGIL_CLAUDE", None)
             os.environ["VIGIL_CONFIG"] = old_cfg
 
     def test_retired_agent_keys_in_an_installed_spec_are_no_settings_change(self):
@@ -2910,6 +2912,35 @@ class BoardTests(unittest.TestCase):
                              "bare program name claude, looked up at each run")
         finally:
             os.environ.pop("VIGIL_CLAUDE", None)
+
+    def test_resolve_tool_ignores_a_claude_the_callers_path_reaches_into_a_repo(self):
+        """The security critic's fifth run, 2026-12-07, finding 1: a file named claude in a folder the caller's PATH
+        names first (`.`, a direnv bin folder) must not be recorded as the job's claude; the override and the job PATH
+        decide, and the plan line shows the recorded path."""
+        from vigil.apply import spec_summary
+        from vigil.jobfile import resolve_tool
+
+        repo = self.tmp / "tool-repo"
+        repo.mkdir()
+        evil = repo / "claude"
+        evil.write_text("#!/bin/sh\nexit 0\n")
+        evil.chmod(0o755)
+        old = {k: os.environ.get(k) for k in ("PATH", "VIGIL_CLAUDE")}
+        os.environ.pop("VIGIL_CLAUDE", None)
+        os.environ["PATH"] = f"{repo}:{old['PATH']}"
+        try:
+            self.assertNotIn(str(repo), resolve_tool("claude") or "")
+            os.environ["VIGIL_CLAUDE"] = "/opt/y/claude"
+            self.assertEqual(resolve_tool("claude"), "/opt/y/claude")
+        finally:
+            for k, v in old.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        spec = {"kind": "agent", "schedule": {"every": "1d"}, "owner": "ann", "agent": {"account": "default"},
+                "tools": {"claude": "/opt/y/claude"}, "why": "w"}
+        self.assertIn("claude /opt/y/claude", spec_summary(spec))
 
     def test_the_feed_cuts_every_string_to_the_schemas_limits_and_one_refusal_spares_the_rest(self):
         """A reason longer than a field takes made both feeds fail every run: every string is cut to the limit the
