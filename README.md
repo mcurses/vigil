@@ -599,8 +599,7 @@ the tick follows, runs outside that session's sandbox: it runs as you, from laun
 values), the commit, how it arrived (`commit`, `pull`, or `no repository`) with the reflog kinds, and which consent let
 it through, and `unusual`: what is worth a look afterwards, in words. A pull that passes is a line of its own (the
 files, the commits' authors, the remote without credentials). Unusual is: a program a job starts that the last
-recorded commit did not have; a pull that changed a job's program; a pull that changed a file that is not a document
-(the pull screen's list of document suffixes; up to three files are named); and what a trusted folder follows that the tick once held (new
+recorded commit did not have; a pull that changed a job's program; every pull, with up to three of its files; and what a trusted folder follows that the tick once held (new
 commands in Claude files, an agent job's other profile or model, a new agent job). `vigil status` opens with the
 look-back, "14 changes applied in 3 folders in the last 24 hours", and lists the unusual ones of the last day not yet
 seen, in words. The board shows one line naming the same ones, until a `vigil status` printed them to you on a

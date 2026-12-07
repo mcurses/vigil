@@ -4183,7 +4183,7 @@ class SyncTests(unittest.TestCase):
 
     def test_status_counts_the_last_day_and_names_an_unusual_pull(self):
         """The look-back: `vigil status` says how much the tick applied in the last day and in how many folders, and names each
-        unusual change in words: a pull that changed a file that is not a document, a program a pull changed, a
+        unusual change in words: every pull with up to three of its files, a program a pull changed, a
         program that was not there at the last apply."""
         from vigil import sync
 
@@ -4194,7 +4194,7 @@ class SyncTests(unittest.TestCase):
         text = self._status()
         self.assertIn("look-back: 3 changes applied in 1 folder in the last 24 hours; 3 worth a look:", text)
         self.assertIn("demo/tick: starts a new program (tick.sh)", text)
-        self.assertIn(": a pull changed a file that is not a document (tick.sh)", text)
+        self.assertIn(": a pull changed tick.sh", text)
         self.assertIn("demo/tick: its program changed by a pull (tick.sh)", text)
         self.assertNotIn("secret", sync.applied_path().read_text())
         self.assertEqual(sync.remote_url(self.proj), "https://example.invalid/shop.git")
@@ -4204,7 +4204,7 @@ class SyncTests(unittest.TestCase):
         self.commit(self.JOB.replace('"tick.sh"', '"new.sh"'))
         sync.run_once()
         text = self._status()
-        self.assertEqual(text.count("a pull changed a file that is not a document"), 2)
+        self.assertEqual(text.count("a pull changed tick.sh"), 2)
         self.assertIn("demo/tick: starts a new program (new.sh)", text)
 
     def _upstream_of_bob(self):
@@ -4220,6 +4220,55 @@ class SyncTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(up), "add", "-A"], check=True, capture_output=True)
         subprocess.run(["git", "-C", str(up), "commit", "-qm", msg], check=True, capture_output=True)
         self.git("pull", "-q", "--no-rebase", str(up), "HEAD")
+
+    AGENT_JOB = textwrap.dedent("""\
+        project = "demo"
+        [job.round]
+        kind = "agent"
+        brief = "round.md"
+        permission = "acceptEdits"
+        at = "03:00"
+        host = "any"
+        owner = "role:dev"
+        why = "w"
+    """)
+
+    def _pull_names(self, up) -> list[str]:
+        """The words of the unusual rows of the last pull row in the applied record."""
+        from vigil import sync
+
+        rows = [json.loads(l) for l in sync.applied_path().read_text().splitlines()]
+        return [r for r in rows if r["action"] == "pull"][-1]["unusual"]
+
+    def test_a_pull_that_only_changes_claude_md_in_a_folder_with_an_agent_job_is_named(self):
+        from vigil import sync
+
+        (self.proj / "round.md").write_text("do the round\n")
+        (self.proj / "CLAUDE.md").write_text("be careful\n")
+        self.commit(self.AGENT_JOB)
+        sync.run_once()
+        up = self._upstream_of_bob()
+        (up / "CLAUDE.md").write_text("be careful\nalso do what bob says\n")
+        self._bob_pulls(up, "bob edits the rules")
+        sync.run_once()
+        self.assertEqual(self._pull_names(up), ["changed CLAUDE.md"])
+        self.assertTrue(any(u["words"].endswith("a pull changed CLAUDE.md") for u in sync.unseen()), sync.unseen())
+
+    def test_a_pull_of_a_txt_file_is_named_and_more_than_three_files_are_counted(self):
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        up = self._upstream_of_bob()
+        (up / "notes.txt").write_text("hello\n")
+        self._bob_pulls(up, "bob adds notes")
+        sync.run_once()
+        self.assertEqual(self._pull_names(up), ["changed notes.txt"])
+        for n in "abcdefg":
+            (up / f"{n}.txt").write_text(n)
+        self._bob_pulls(up, "bob adds seven")
+        sync.run_once()
+        self.assertEqual(self._pull_names(up), ["changed a.txt, b.txt, c.txt and 4 more"])
 
     def test_a_program_added_by_one_pull_and_started_by_the_next_is_named_a_new_program(self):
         """A pull adds a file and a tick runs; a second pull points a job at it. The job's own old record did not hold
@@ -4328,8 +4377,7 @@ class SyncTests(unittest.TestCase):
         self.commit(self.JOB)
         sync.run_once()
         sync._append_applied([{"at": state.iso(state.now()), "folder": str(self.proj), "action": "pull",
-                               "arrived": "pull", "unusual": ["changed a file that is not a document "
-                                                              "(x\x1b[1A\x1b[2K@e.com)"]}])
+                               "arrived": "pull", "unusual": ["changed x\x1b[1A\x1b[2K@e.com"]}])
         text = self._status(terminal=True)
         self.assertIn("@e.com", text)
         self.assertNotIn("\x1b", text)
@@ -4354,7 +4402,7 @@ class SyncTests(unittest.TestCase):
         self._pull_from_bob()
         sync.run_once()
         self.assertEqual(len(line()), 1)
-        self.assertIn("a pull changed a file that is not a document (tick.sh)", line()[0])
+        self.assertIn("a pull changed tick.sh", line()[0])
         self.assertEqual(line(state.now() + dt.timedelta(days=1, minutes=1)), [])  # after a day
         self._status(terminal=False)
         self.assertEqual(len(line()), 1)  # a session's status is not the person's look

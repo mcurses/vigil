@@ -934,8 +934,7 @@ def strip_credentials(url: str) -> str:
 
 def _pull_record(root: Path, how: str, kinds: list[str], ranges: list[tuple[str, str]]) -> dict:
     """The applied.jsonl line of a pull that passes (counted, and named when unusual): the files, the commits'
-    authors, the remote; `unusual` when the pull changed a file that is not a document (`DOCUMENT_SUFFIXES`, the same
-    list the pull screen uses), up to three named."""
+    authors, the remote; `unusual` when the pull changed any file (up to three named)."""
     authors: list[str] = []
     for old, new in ranges:
         try:
@@ -944,11 +943,9 @@ def _pull_record(root: Path, how: str, kinds: list[str], ranges: list[tuple[str,
             continue
         authors += [a for a in res.stdout.split() if a not in authors]
     files = _pulled_files(root, ranges)[0]
-    code = [f for f in files if Path(f).suffix.lower() not in DOCUMENT_SUFFIXES]
     unusual = []
-    if code:
-        unusual.append("changed a file that is not a document (" + ", ".join(code[:3])
-                       + (f" and {len(code) - 3} more" if len(code) > 3 else "") + ")")
+    if files:
+        unusual.append("changed " + ", ".join(files[:3]) + (f" and {len(files) - 3} more" if len(files) > 3 else ""))
     return {"at": state.iso(state.now()), "folder": str(root), "job": None, "action": "pull",
             "files": files[:50], "authors": authors[:20], "remote": remote_url(root), "commit": _head(root),
             "arrived": how, "reflog": kinds, "consent": consent_of(root), "unusual": unusual}
