@@ -4270,6 +4270,30 @@ class SyncTests(unittest.TestCase):
         sync.run_once()
         self.assertEqual(self._pull_names(up), ["changed a.txt, b.txt, c.txt and 4 more"])
 
+    def test_a_pull_whose_files_git_could_not_list_is_named_so(self):
+        from unittest import mock
+
+        from vigil import sync
+
+        self.commit(self.JOB)
+        sync.run_once()
+        up = self._upstream_of_bob()
+        (up / "notes.txt").write_text("hello\n")
+        self._bob_pulls(up, "bob adds notes")
+        for failure in (subprocess.TimeoutExpired("git", 30), None):
+            real = sync._git
+
+            def fake(root, *args, **kw):
+                if args[:1] == ("diff",):
+                    if failure:
+                        raise failure
+                    return subprocess.CompletedProcess(args, 128, "", "fatal")
+                return real(root, *args, **kw)
+
+            with mock.patch.object(sync, "_git", fake):
+                rec = sync._pull_record(self.proj, "pull", ["pull"], [("HEAD~1", "HEAD")])
+            self.assertEqual(rec["unusual"], ["whose files git could not list"], failure)
+
     def test_a_program_added_by_one_pull_and_started_by_the_next_is_named_a_new_program(self):
         """A pull adds a file and a tick runs; a second pull points a job at it. The job's own old record did not hold
         the program, so the second row names it, whatever commit the file first appeared in."""
