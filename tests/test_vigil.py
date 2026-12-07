@@ -7167,8 +7167,9 @@ class AgentRunTests(unittest.TestCase):
         state.update_heartbeat("demo", "daily", last_result="failed")
         self._with_trust()
         row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
-        self.assertEqual((row["state"], row["next_refused"], row["stopped"]), ("waiting", False, None))
+        self.assertEqual((row["state"], row["next_refused"], row["stopped"]), ("ok", False, None))
         self.assertTrue(row["result_text"].startswith("last run refused before your yes; next run "), row["result_text"])
+        self.assertTrue(row["result_text"].endswith(" will run"), row["result_text"])
         self.assertEqual(board_press_items([row]), [])
         # a run after the consent that fails for another reason is failing again
         state.update_heartbeat("demo", "daily", last_needs=None, last_error="the session exited 1")

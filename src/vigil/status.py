@@ -121,7 +121,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     elif no_consent and late:
         st = "late"  # launchd stopped firing it: the old refusal does not make that read as waiting for the next run
     elif no_consent:
-        st = "waiting"  # refused for lack of consent, and the folder has it now (the refused branch judged that): not failing
+        st = "ok"  # refused for lack of consent, and the folder has it now (the refused branch judged that): the next run starts, so not waiting and not failing
         before_yes = True
     elif crashed or hb.get("last_result") in ("failed", "timeout"):
         st = "failing"
@@ -153,7 +153,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
     next_run = None if late or not is_loaded else sched.next_run(now, last_start, applied_at)
     if before_yes:  # only a run after the consent can make the job failing again
-        result_text = "last run refused before your yes" + (f"; next run {_at(next_run, now)}" if next_run else "")
+        result_text = "last run refused before your yes" + (f"; next run {_at(next_run, now)} will run" if next_run else "; the next run will run")
 
     undone = _undone_words(spec)
     if undone:
