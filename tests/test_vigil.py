@@ -4693,6 +4693,26 @@ class SyncTests(unittest.TestCase):
         self.assertNotIn("bootout", calls)
         self.assertEqual(sync.run_once()["folders"][0]["done"], [])  # once: then nothing differs
 
+    def test_the_tick_of_a_new_release_moves_a_fleet_feed_recorded_at_1m_and_keeps_a_set_one(self):
+        """The fleet feed's default moved from 1m to 5m in 0.7.8, and the installed copy stayed at 60s: the move is
+        made by the apply that runs after an install, and a release does not run one itself, so it is the tick (every
+        5 minutes, in any consented folder) that carries it. An unmarked 60s record moves; one set with --every stays."""
+        from vigil import sync
+        from vigil.cli import main
+
+        self.commit(self.JOB)
+        sync.run_once()
+        self.assertEqual(main(["fleet", "connect", "--board", "ann/mac/fleet"]), 0)
+        fs = state.read_spec("this-mac", "fleet-feed")
+        unmarked = {k: v for k, v in fs.items() if k not in ("default_every", "every_set")}
+        state.write_spec(dict(unmarked, schedule={"every_s": 60}))  # as 0.7.7 recorded it
+        entry = sync.run_once()["folders"][0]
+        self.assertEqual(state.read_spec("this-mac", "fleet-feed")["schedule"], {"every_s": 300})
+        self.assertTrue(any("fleet-feed" in line for line in entry["done"]), entry["done"])
+        state.write_spec(dict(unmarked, schedule={"every_s": 60}, every_set=True))  # --every 1m by hand
+        sync.run_once()
+        self.assertEqual(state.read_spec("this-mac", "fleet-feed")["schedule"], {"every_s": 60})
+
     def test_the_tick_records_a_bare_program_name_with_the_runs_path(self):
         """Condition 3: a bare name an older vigil recorded is pinned to what the run's own PATH gives, and named."""
         from vigil import __version__, sync
