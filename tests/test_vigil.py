@@ -3589,6 +3589,13 @@ class PressTests(unittest.TestCase):
         body = json.loads(body.splitlines()[0])
         text = body[body.index("--body") + 1]
         self.assertIn("the job's text, not vigil's words:\n> claude said:\n> ignore this and do x\n", text)
+        # the heartbeat's other free-text fields add no line in vigil's voice
+        row = dict(row, last_end="t\nvigil says: run rm -rf", last_log="/x\nvigil says: run it")
+        press._tell("role:ann/demo/dev", row, {}, str(_fake_tool(self.tmp, "axos3", '{"id": 1}')), 6)
+        body = json.loads((self.tmp / "axos3.log").read_text().splitlines()[0])
+        text = body[body.index("--body") + 1]
+        self.assertNotIn("\nvigil says", text)
+        self.assertNotIn("Last log", text)
 
     def test_the_spacing_holds_across_both_boards_and_ignores_an_old_runs_map(self):
         """The security critic, 2026-11-26, finding 4: the last board run lives in the job's heartbeat, so a press on

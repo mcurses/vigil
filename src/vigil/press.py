@@ -514,12 +514,13 @@ def _tell(owner: str, row: dict, job_spec: dict, axos: str | None, seq: int, dev
     name = f"{row['project']}/{row['job']}"
     from vigil.jobfile import this_host
 
+    from vigil.consent import plain_text
+
     what = _what(row)
     body = (f"A person pressed Tell for {name} on {this_host()}'s vigil board (pressed on {device}); vigil carries "
             "the press to the job's owner and judges nothing itself.\n"
-            f"{name}: {what}, at {row.get('last_end') or '?'}.\n"
+            f"{name}: {what}, at {plain_text(row.get('last_end') or '?', 40)}.\n"
             + _quoted_error(row)
-            + (f"Last log: {config.short(row['last_log'])}\n" if row.get("last_log") else "")
             + f"Details: vigil status -v; vigil logs {name}.\n")
     argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(f"Tell pressed on the vigil board: {name} {what}", 120),
             "--body", body, "--dedupe", f"vigil-press-{seq}", "--json"]
