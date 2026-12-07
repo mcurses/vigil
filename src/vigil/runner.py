@@ -654,8 +654,9 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                     blocked = bool(error and error.startswith("blocked on a prompt"))
                     rules = agent.local_allows(spec["cwd"], claudefiles.denied_tools(tpath), blocked)
                     if rules:
-                        note = (f"it may have needed the folder's unapproved local settings, which allow "
-                                f"{', '.join(rules[:5])}; `vigil apply` in {spec['root']} approves them")
+                        # a rule may hold a credential or line breaks and the reason reaches the board and Tell: count them
+                        note = (f"it may have needed the folder's unapproved local settings, which allow {len(rules)} "
+                                f"rule{'s' if len(rules) != 1 else ''}; `vigil apply` in {spec['root']} shows and approves them")
                         error = f"{error}; {note}" if error else note
                         needs = "apply"
                         log.write(f"# vigil: {note}\n")
