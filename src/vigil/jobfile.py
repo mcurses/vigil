@@ -1026,9 +1026,8 @@ def unfollowed_commands(path: Path, local: bool = False) -> list[str]:
 
 def _read_settings(path: Path, local: bool = False) -> tuple[list[str], list[Path], list[str]]:
     """A Claude Code settings file read for what runs a command: (the reasons it carries one, the files its hooks run).
-    The project file carries one with a hook, any allow rule, `additionalDirectories` or
-    any key not known to be inert; the local file
-    with a hook, `statusLine` or any allow rule. Unreadable JSON or hooks of unknown shape
+    Both files carry one with a hook, any allow rule or any key not known to be inert (`_INERT_SETTINGS`); the project
+    file also with `additionalDirectories`. Unreadable JSON or hooks of unknown shape
     carry one too. The reasons hold counts and key names, never a rule's or a command's text (they reach notes and
     boards); the third value is the hook commands vigil cannot follow, as written, for the screens a person reads."""
     import json
@@ -1059,7 +1058,7 @@ def _read_settings(path: Path, local: bool = False) -> tuple[list[str], list[Pat
         runs = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str)]
         if runs:
             out.append(_allow_words(runs))
-        also = ["statusLine"] if local and "statusLine" in cfg else [] if local else sorted(k for k in cfg if k not in _INERT_SETTINGS)
+        also = sorted(k for k in cfg if k not in _INERT_SETTINGS)
         if perms.get("additionalDirectories") and not local:
             also.append("permissions.additionalDirectories")
     except (AttributeError, TypeError, KeyError):
