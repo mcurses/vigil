@@ -43,9 +43,6 @@ CAUSES = {
     "held_change": "a change that only the person's apply records",
 }
 ENDED_BY = ("apply", "tick", "trust", "cleared")
-# the refusals of `_refuse` and the watch loop carry `needs`; the one that names a cause by itself is trust. Every other
-# refusal says its key where it is raised (runner), and a refusal that names none is a held change.
-NEEDS_CAUSE = {"trust": "consent"}
 DETAIL_MAX = 300
 TICK = "tick"  # the key of a job's hold the tick's pass keeps (`jobs_pass`), beside the job's own runs' key ""
 

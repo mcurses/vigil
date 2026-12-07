@@ -5685,6 +5685,69 @@ class ScriptsConsentTests(unittest.TestCase):
         self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
         return head
 
+    def test_a_watch_loop_is_refused_while_a_pulled_helper_waits_and_does_not_start_the_job(self):
+        """A job with `when = "precheck"` is one long loop that asks the same pre-start refusals before each round
+        as a scheduled fire does. A pull that changes only a helper its script sources holds the folder, and the next
+        round is refused: the pulled helper does not run."""
+        import contextlib
+        import io
+        import signal
+        import time
+        from unittest import mock
+
+        from vigil import runner, sync
+
+        marker, ran, watched = self.tmp / "marker", self.tmp / "ran.txt", self.tmp / "watched.txt"
+        self.cfg.write_text("")
+        (self.proj / "lib.sh").write_text("echo lib\n")
+        (self.proj / "feed.sh").write_text(f". ./lib.sh\necho ran >> {ran}\n")
+        (self.proj / "watch.sh").write_text(f"echo x >> {watched}\n")
+        self.commit(textwrap.dedent("""\
+            project = "demo"
+            [job.feed]
+            kind = "script"
+            run = ["/bin/sh", "feed.sh"]
+            precheck = ["/bin/sh", "watch.sh"]
+            when = "precheck"
+            min_pause = "2s"
+            host = "any"
+            owner = "role:dev"
+            why = "w"
+        """))
+        from vigil import setup as setupmod
+
+        setupmod.trust(self.proj, yes=True, tty=False, scripts=True)
+        self.assertEqual(state.read_spec("demo", "feed")["schedule"]["when"], "precheck")
+
+        other = self.tmp / "bob"
+        pauses = []
+
+        def pause(seconds):
+            pauses.append(seconds)
+            if seconds == runner.WATCH_REFUSED_WAIT_S:  # the wait after a refused loop is no round
+                return
+            if len(pauses) > 1:  # a second round that was not refused has run its job: end the loop
+                raise runner._Stop(signal.SIGTERM)
+            # the pause after the first round: bob's change to the helper alone is pulled while the loop lives
+            subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
+            for args in (["config", "user.email", "b@example.invalid"], ["config", "user.name", "bob"]):
+                subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
+            (other / "lib.sh").write_text(f"echo pulled > {marker}\n")
+            subprocess.run(["git", "-C", str(other), "commit", "-qam", "lib"], check=True, capture_output=True)
+            self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
+            time.sleep(seconds)
+
+        with mock.patch.object(runner, "_pause", side_effect=pause), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+            code = runner.run_job(state.read_spec("demo", "feed"), "launchd")
+        self.assertIn("by pull", sync.folder_hold(self.proj) or "")
+        self.assertEqual(code, 2)  # the next round is refused, as a scheduled fire is
+        self.assertEqual(pauses[1], runner.WATCH_REFUSED_WAIT_S)
+        self.assertFalse(marker.exists())  # the pulled helper did not run
+        self.assertEqual(ran.read_text(), "ran\n")  # one round only
+        self.assertEqual(watched.read_text(), "x\n")  # the second round's watcher did not start
+        self.assertIn("by pull", state.read_heartbeat("demo", "feed").get("last_error") or "")
+
     def test_a_terminal_apply_shows_a_pulled_helper_and_asks_even_when_nothing_runs_new_code(self):
         import contextlib
         import io

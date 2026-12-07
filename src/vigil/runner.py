@@ -165,21 +165,27 @@ def run_job(spec: dict, trigger: str) -> int:
     return code
 
 
-def _run_job(spec: dict, trigger: str) -> int:
+def _prestart_refusal(spec: dict) -> tuple[dict | None, dict]:
+    """The one list of what a run is refused for before it starts, asked by a scheduled fire (`_run_job`) and by each
+    round of a watch loop (`_watch_locked`), so a loop refuses exactly what a fire refuses: a spec this vigil cannot
+    read, `vigil undo`, moved folders, the folder hold (an undo hold or a pull that waits), programs that changed
+    since apply, vigil's interpreter, and consent for an unattended wake.
+
+    (the keywords of `_refuse` as a dict, or None to go on; the spec with its programs resolved and recorded)."""
     project, job = spec["project"], spec["job"]
     unreadable = spec_unreadable(spec)
     if unreadable:
-        return _refuse(spec, trigger, unreadable, needs="apply", detail=_shape_detail(spec), hold="held_change")
+        return {"error": unreadable, "needs": "apply", "detail": _shape_detail(spec), "hold": "held_change"}, spec
     from vigil.apply import undone_reason
     from vigil.jobfile import changed_programs, moved_folders, resolve_program
 
     undone = undone_reason(spec)
     if undone:  # `vigil undo`: nothing runs it until the person's terminal apply
-        return _refuse(spec, trigger, f"{undone}; `vigil apply` in {spec.get('root')} on a terminal lifts it",
-                       needs="apply", hold="held_change")
+        return {"error": f"{undone}; `vigil apply` in {spec.get('root')} on a terminal lifts it",
+                "needs": "apply", "hold": "held_change"}, spec
     moved = moved_folders(spec)
     if moved:
-        return _refuse(spec, trigger, moved, needs="apply", hold="held_change")
+        return {"error": moved, "needs": "apply", "hold": "held_change"}, spec
     if spec.get("root") and not spec.get("builtin"):
         from vigil.sync import folder_hold
 
@@ -190,7 +196,7 @@ def _run_job(spec: dict, trigger: str) -> int:
         except config.ConfigError as e:  # unreadable: pulls cannot be judged, so the fire is refused like a pull
             pulled = f"the config cannot be read, so whether a pull waits cannot be judged: {str(e)[:200]}"
         if pulled:
-            return _refuse(spec, trigger, pulled, needs="apply", hold="held_change")
+            return {"error": pulled, "needs": "apply", "hold": "held_change"}, spec
     # a spec from before 0.7.13 may still hold a bare name: looked up on the job PATH here, as before, so no job that
     # ran stops; a spec written since holds the path apply resolved, and apply refuses a name it cannot find
     spec = {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
@@ -200,23 +206,31 @@ def _run_job(spec: dict, trigger: str) -> int:
 
         ok, line = record_from_commit(spec)
         if not ok:
-            return _refuse(spec, trigger, line, hold="held_change")
+            return {"error": line, "hold": "held_change"}, spec
         print(f"vigil: {line}", file=sys.stderr)
         spec = {**spec, "programs": (state.read_spec(project, job) or {}).get("programs")}
     changed = changed_programs(spec)
     if changed:  # only what apply saw runs, for every job
-        return _refuse(spec, trigger, changed, hold="program")
+        return {"error": changed, "hold": "program"}, spec
     bad = interp.tree_changed(sys.executable)
     if bad:
-        return _refuse(spec, trigger, bad, needs="python", hold="held_change")
+        return {"error": bad, "needs": "python", "hold": "held_change"}, spec
     try:
         folders = unconsented(spec)
     except config.ConfigError:  # unreadable: the agent run reads it again and records a failed run, not a crash
         folders = []
     if folders:  # consent was given at apply and withdrawn since, or never asked for (an older install)
-        return _refuse(spec, trigger, f"no consent for {acting(spec)[0]}: {', '.join(folders)} not in "
-                       f"trusted_roots of {config.consent_path()}; list it there, then `vigil apply` in {spec['root']}",
-                       needs="trust", hold="consent")
+        return {"error": f"no consent for {acting(spec)[0]}: {', '.join(folders)} not in "
+                         f"trusted_roots of {config.consent_path()}; list it there, then `vigil apply` in {spec['root']}",
+                "needs": "trust", "hold": "consent"}, spec
+    return None, spec
+
+
+def _run_job(spec: dict, trigger: str) -> int:
+    project, job = spec["project"], spec["job"]
+    refusal, spec = _prestart_refusal(spec)
+    if refusal:
+        return _refuse(spec, trigger, **refusal)
     if spec["kind"] not in ("script", "agent"):
         state.update_heartbeat(project, job, last_error=f"unknown job kind {spec['kind']!r}")
         return 2
@@ -497,27 +511,6 @@ def _next_midnight(now: dt.datetime) -> dt.datetime:
     return dt.datetime.combine(day, dt.time(0, 0), tzinfo=now.tzinfo).astimezone()
 
 
-def _watch_refusal(spec: dict) -> tuple[str, str | None] | None:
-    """What a running loop checks before each round, as run_job does before it starts: the programs apply recorded,
-    vigil's interpreter, and consent for an unattended wake. (error, needs), or None to go on."""
-    from vigil.jobfile import changed_programs
-
-    changed = changed_programs(spec)
-    if changed:
-        return changed, None
-    bad = interp.tree_changed(sys.executable)
-    if bad:
-        return bad, "python"
-    try:
-        folders = unconsented(spec)
-    except config.ConfigError:
-        folders = []
-    if folders:
-        return (f"no consent for {acting(spec)[0]}: {', '.join(folders)} not in trusted_roots of "
-                f"{config.consent_path()}; list it there, then `vigil apply` in {spec['root']}"), "trust"
-    return None
-
-
 def _watch_once(spec: dict, trigger: str, jdir: Path) -> tuple[int, str | None]:
     """Run the watcher (the precheck) once, without a time limit: it may wait for hours. (exit code, its last stderr
     line). Its output goes to watch.out and watch.err in the job's folder, rewritten each round."""
@@ -574,13 +567,12 @@ def _watch_locked(spec: dict, trigger: str, jdir: Path) -> int:
     try:
         mark(pid=None, pid_start=None, watch="watching", watch_failures=0, watch_error=None)
         while True:
-            refusal = _watch_refusal(spec)
+            refusal, _ = _prestart_refusal(spec)
             if refusal:  # the loop ends; run_job waits a minute before launchd starts it again
                 last = state.read_heartbeat(project, job).get("last_result")
                 state.update_heartbeat(project, job, state=last or "failed", pid=None, pid_start=None,
                                        wrapper_pid=None, wrapper_start=None, current_start=None, watch=None)
-                return _refuse(spec, trigger, refusal[0], needs=refusal[1],
-                               hold=holds.NEEDS_CAUSE.get(refusal[1] or "", "program" if refusal[1] is None else "held_change"))
+                return _refuse(spec, trigger, **refusal)
             hb = state.read_heartbeat(project, job)
             now = state.now()
             today = now.date().isoformat()
