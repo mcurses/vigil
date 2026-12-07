@@ -5768,6 +5768,23 @@ class ScriptsConsentTests(unittest.TestCase):
         self.assertEqual(watched.read_text(), "x\n")  # the second round's watcher did not start
         self.assertIn("by pull", state.read_heartbeat("demo", "feed").get("last_error") or "")
 
+    def test_a_state_file_that_holds_a_list_is_read_as_no_hold_and_a_fire_still_starts(self):
+        """folder-holds.json (and heads.json) in the state folder may hold JSON that is not an object: it reads as
+        empty, as the heartbeat does, and a job's start does not crash on it."""
+        import contextlib
+        import io
+
+        from vigil import runner, sync
+
+        self.scripts_trust()
+        for bad in ('["x"]', "5", '"x"', "null"):
+            sync._folder_holds_path().write_text(bad)
+            self.assertIsNone(state.read_json(sync._folder_holds_path()))
+            self.assertIsNone(sync.folder_hold(self.proj))
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(runner.run_job(state.read_spec("demo", "tick"), "schedule"), 0)
+            self.assertEqual(state.read_heartbeat("demo", "tick").get("last_result"), "ok")
+
     def test_a_terminal_apply_shows_a_pulled_helper_and_asks_even_when_nothing_runs_new_code(self):
         import contextlib
         import io

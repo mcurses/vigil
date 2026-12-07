@@ -103,12 +103,15 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def read_json(path: Path) -> dict | None:
+    """The JSON object in the file; None when it is missing, unreadable, or JSON that is not an object (a list or a
+    number in a state file would stop every reader that asks it for a key)."""
     try:
-        return json.loads(path.read_text())
+        data = json.loads(path.read_text())
     except FileNotFoundError:
         return None
     except json.JSONDecodeError:
         return None
+    return data if isinstance(data, dict) else None
 
 
 def _spec_is_its_own(spec: dict, project: str, job: str) -> bool:
@@ -150,10 +153,7 @@ def remove_spec(project: str, job: str) -> None:
 def read_heartbeat(project: str, job: str) -> dict:
     """The job's heartbeat; {} when missing, unreadable, or JSON that is not an object (a list or a number in the file
     would stop status and both feeds)."""
-    hb = read_json(job_dir(project, job) / "heartbeat.json")
-    if not isinstance(hb, dict):
-        return {}
-    return hb
+    return read_json(job_dir(project, job) / "heartbeat.json") or {}
 
 
 # heartbeat fields no code reads any more, dropped at the next write: channel and last_usage_delta (retired in
