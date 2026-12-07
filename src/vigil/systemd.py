@@ -10,7 +10,7 @@ that starts the job's launcher; a scheduled job also gets a timer of the same na
 - once        the calendar entry of its moment, Persistent=true, and the service enabled for login (RunAtLoad): the
               wrapper runs it only once its time has come, and vigil unloads it after its run.
 - keepalive   the service alone, enabled for login and started at load, Restart=always with RestartSec the job's
-  and watch   restart_delay (10 s by default) and no start limit (launchd's KeepAlive and ThrottleInterval).
+              restart_delay (10 s by default) and no start limit (launchd's KeepAlive and ThrottleInterval).
 - run_at_load the service enabled for login and started at load, beside its timer.
 
 "Loaded" is the timer active for a scheduled job, the service not inactive for any other. The wrapper's output goes to
@@ -89,7 +89,7 @@ def render(spec: dict) -> bytes:
     project, job = spec["project"], spec["job"]
     base = unit_base(spec["label"])
     log = state.job_dir(project, job) / "launchd.log"
-    long_lived = bool(sched.get("keepalive")) or sched.get("when") == "precheck"
+    long_lived = bool(sched.get("keepalive"))
     at_load = long_lived or bool(spec.get("run_at_load") or sched.get("once_at"))
     env = " ".join(_quoted(f"{k}={v}") for k, v in fire_env().items())
     service = [f"{_HEADER}{base}.service", "[Unit]", f"Description=vigil job {project}/{job}"]

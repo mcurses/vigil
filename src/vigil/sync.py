@@ -7,14 +7,14 @@ file, or a brief it names, that differs from HEAD is left alone until committed.
 is reported (vigil sync, vigil status, the board's "Needs a look"), and a person resolves it with vigil apply there.
 A fully trusted folder follows whatever reaches it (commits made here, pulls, merges); only a fixed list still waits
 for a terminal `vigil apply` (`apply._held` with `follows`): a job turning `protected = true` (the Full Disk Access
-interpreter), an agent job, or the session a script wakes, turning unattended (auto, dontAsk, bypassPermissions), and
+interpreter), an agent job turning unattended (auto, dontAsk, bypassPermissions), and
 what no commit of the folder carries (a run vigil cannot record, a file a hook runs outside the Claude files' tree, the
 local settings). A folder never trusted and vigil's own config never reach the tick. New or changed Claude files that
 run commands (hooks, MCP servers, a status line), an agent job's other profile or model, and a new agent job in an
 attended mode are applied and recorded as unusual for the look-back.
 
 A folder of `follow_scripts` (`vigil trust --scripts`) has the narrower consent: the tick follows its commits for script
-jobs as in a trusted folder; a change of an agent job (or of a script job that wakes a session) waits for a terminal
+jobs as in a trusted folder; a change of an agent job waits for a terminal
 `vigil apply`, and a change that reached the folder by pull, merge or rebase (git's reflog since the commit vigil last
 recorded for the folder) waits as well unless the folder is in `follow_pulls`. Every change the tick applies is one
 line in `applied.jsonl` in the tick's state folder.
@@ -104,20 +104,10 @@ def consent_of(root) -> str:
     return "scripts" if config.follows_scripts(root) else "trusted"
 
 
-def _wakes_or_acts(spec: dict | None) -> str | None:
-    """What makes a job more than a script for the `--scripts` consent, in words; None for a plain script job."""
-    spec = spec or {}
-    if spec.get("kind") == "agent":
-        return "an agent job"
-    if spec.get("wakes"):
-        return "a script job that wakes a session"
-    return None
-
-
 def scoped(plan, root):
     """The plan as a folder's consent lets every apply without a terminal take it (the tick, `--yes`, `--all`, `vigil
-    trust --yes`: `apply.plan` ends here when not by hand). In a `--scripts` folder, an add or change of an agent job,
-    or of a script job that wakes a session, is held for a terminal `vigil apply`, as it would be in a folder without
+    trust --yes`: `apply.plan` ends here when not by hand). In a `--scripts` folder, an add or change of an agent job
+    is held for a terminal `vigil apply`, as it would be in a folder without
     consent. In a folder `folder_hold` holds (`vigil undo <folder>`, or a pull that waits), every job of the folder is
     held, changed or not: the hold is the folder's. A trusted folder's plan is returned as is."""
     import dataclasses
@@ -133,8 +123,8 @@ def scoped(plan, root):
         if pulled and c.action not in ("skip", "done", "conflict") and c.project not in (RESERVED_PROJECT, OLD_PROJECT):
             out.append(dataclasses.replace(c, action="conflict", held=pulled, detail=pulled, scope="folder"))
             continue
-        what = (_wakes_or_acts(c.spec) if c.action in ("add", "update", "settings") and config.follows_scripts(root)
-                else None)
+        what = ("an agent job" if (c.spec or {}).get("kind") == "agent" and c.action in ("add", "update", "settings")
+                and config.follows_scripts(root) else None)
         if what:
             why = f"{what} in a folder whose consent covers script jobs only (`vigil trust --scripts`)"
             c = dataclasses.replace(c, action="conflict", held=why,
@@ -832,7 +822,7 @@ def _what_changed(old: dict | None, new: dict | None) -> dict:
     if progs:
         out["programs"] = progs
     if not old:
-        for k in ("run", "precheck", "schedule", "cwd", "wakes"):
+        for k in ("run", "precheck", "schedule", "cwd"):
             if new.get(k):
                 out[k] = new[k]
         if new.get("kind") == "agent":

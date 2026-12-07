@@ -25,8 +25,6 @@ _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "run_at_load", "restart_delay", "precheck", "protected",
-    # a watched trigger (when = "precheck"), and the session a script job wakes
-    "when", "min_pause", "max_per_day", "wakes",
     # agent jobs
     "brief", "profile", "model", "permission", "role", "max_usage", "linger",
 }
@@ -35,6 +33,8 @@ _AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage",
 # it can be brought back with a use
 # Kept on purpose: an old job file gets a refusal that says what to write instead, rather than a bare "unknown field" and a
 # search; the rows cost less than that search. Not dead code.
+_WATCH_RETIRED = ("no job used it, and the watch loop kept needing security fixes; use a keepalive script that exits "
+                  "when there is work")
 _RETIRED_FIELDS = {
     "account": ("0.6.0", "say profile; it is the same field"),
     "env": ("0.6.0", "a value there was a commit in the repo; a script reads its settings itself, and a session learns "
@@ -46,13 +46,14 @@ _RETIRED_FIELDS = {
     "shell": ("0.7.4", "write the command as a list, or run a script file"),
     "prompt": ("0.7.4", "a job's instructions live in a brief file in the repository, committed and gated like the job"),
     "bell": ("0.7.4", "no job used it"),
+    "when": ("0.7.52", _WATCH_RETIRED),
+    "min_pause": ("0.7.52", _WATCH_RETIRED),
+    "max_per_day": ("0.7.52", _WATCH_RETIRED),
+    "wakes": ("0.7.52", _WATCH_RETIRED),
     "tell_on_failure": ("0.7.40", "no job used it; turn the note off for every job with tell_owner_on_failure = false "
                                   "in vigil's config"),
 }
 _PERMISSION_MODES = {"acceptEdits", "plan", "auto", "manual", "bypassPermissions", "dontAsk"}
-# what a script job's `run` may name of the session it wakes; vigil puts the values in at each run
-WAKE_KEYS = ("permission", "account")
-_PLACEHOLDER = re.compile(r"\{wakes\.([^{}]*)\}")
 
 
 class JobFileError(ValueError):
@@ -76,7 +77,6 @@ class Job:
     restart_delay: int = 10
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
-    wakes: dict | None = None  # a script job that starts a session: its mode and profile, held like an agent's
     protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
@@ -126,7 +126,6 @@ class Job:
             "restart_delay_s": self.restart_delay,
             "agent": agent,
             "precheck": resolve_program(self.precheck),
-            **({"wakes": self.wakes} if self.wakes else {}),
             # the files the run and precheck start from inside the job's root, each with its sha at apply: the tick gates them by the commit, a protected run refuses
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root),
@@ -266,7 +265,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if unknown:
         raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
                            + ", ".join(sorted(_KNOWN_FIELDS)) + " (a cron-like schedule is `calendar`)")
-    for k in ("kind", "cwd", "permission", "when"):
+    for k in ("kind", "cwd", "permission"):
         _string(raw, k)
     for k in ("protected", "run_at_load", "keepalive"):
         _flag(raw, k)
@@ -319,12 +318,6 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
         raise JobFileError("a keepalive job runs until stopped; it takes no timeout")
-    if schedule.watch and kind != "script":
-        raise JobFileError("a watched trigger (when = \"precheck\") runs a script; a script that starts a session "
-                           "declares it with wakes")
-    if schedule.watch and "precheck" not in raw:
-        raise JobFileError("when = \"precheck\" needs a precheck: the watcher command that exits 0 when there is "
-                           "something to do")
     precheck = None
     if "precheck" in raw:
         if schedule.keepalive:
@@ -344,15 +337,10 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
             why = protected_shape(argv, cwd or str(root), root)
             if why:
                 raise JobFileError(f"{key}: a protected job runs one recorded file ({why})")
-    wakes = _parse_wakes(raw, root, cwd, run, precheck) if kind == "script" else None
-    if kind == "agent" and "wakes" in raw:
-        raise JobFileError("wakes is for a script job that starts a session; an agent job says profile and permission")
     if kind == "script":
-        stray = [k for k in _AGENT_FIELDS if k in raw and not (k == "max_usage" and wakes)]
+        stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
-            raise JobFileError(f"only agent jobs take {', '.join(stray)}"
-                               + (" (a script job that starts a session takes max_usage with wakes)"
-                                  if "max_usage" in stray else ""))
+            raise JobFileError(f"only agent jobs take {', '.join(stray)}")
     return Job(
         project=project,
         name=name,
@@ -369,63 +357,16 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
         precheck=precheck,
-        wakes=wakes,
         protected=protected,
         warnings=warnings,
     )
 
 
-def _parse_wakes(raw: dict, root: Path, cwd: str | None, run: list[str] | None, precheck: list[str] | None) -> dict | None:
-    """A script job's `wakes = { permission, account }`: the mode and profile of the session the program it runs
-    starts. vigil holds and consents them as it does an agent job's (`apply._held`, `config.consented`), fills
-    `{wakes.permission}` and `{wakes.account}` in run and precheck at each run, and refuses a placeholder it could not
-    fill. None without the table."""
-    used = [m for argv in (run, precheck) for a in argv or [] for m in _PLACEHOLDER.findall(a)]
-    unknown = sorted({m for m in used if m not in WAKE_KEYS})
-    if unknown:
-        raise JobFileError(f"unknown placeholder {', '.join('{wakes.' + m + '}' for m in unknown)}: run and precheck "
-                           f"may name {', '.join('{wakes.' + k + '}' for k in WAKE_KEYS)}")
-    if any(argv and _PLACEHOLDER.search(argv[0]) for argv in (run, precheck)):
-        raise JobFileError("a {wakes.*} placeholder fills an argument, not the program: apply records the program "
-                           "it runs")
-    if "wakes" not in raw:
-        if used:
-            raise JobFileError("run names {wakes.*} but the job has no wakes table to fill it from: "
-                               'add wakes = { permission = "<mode>", account = "<profile>" }')
-        return None
-    w = raw["wakes"]
-    if not isinstance(w, dict):
-        raise JobFileError('wakes is a table: wakes = { permission = "<mode>", account = "<profile>" }')
-    stray = sorted(set(w) - set(WAKE_KEYS))
-    if stray:
-        raise JobFileError(f"wakes takes {' and '.join(WAKE_KEYS)}, not {', '.join(map(str, stray))}")
-    mode, account = w.get("permission"), w.get("account", "default")
-    if mode not in _PERMISSION_MODES:
-        raise JobFileError(f"wakes.permission must be one of {', '.join(sorted(_PERMISSION_MODES))}")
-    if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", account) or account in (".", ".."):
-        raise JobFileError(f"wakes.account must be a profile name ('default' or the name in ~/.claude-<name>), "
-                           f"got {account!r}")
-    if mode in config.UNATTENDED_MODES:
-        _consent_or_refuse(f'wakes.permission = "{mode}"', root, cwd)
-    out = {"permission": mode, "account": account}
-    if "max_usage" in raw:
-        out["max_usage"] = _max_usage(raw["max_usage"])
-    return out
-
-
-def fill_wakes(argv: list[str] | None, spec: dict) -> list[str] | None:
-    """The argv with `{wakes.permission}` and `{wakes.account}` put in from the spec's wakes; as it is without them."""
-    w = spec.get("wakes") if isinstance(spec.get("wakes"), dict) else None
-    if not argv or not w:
-        return argv
-    return [_PLACEHOLDER.sub(lambda m: str(w.get(m.group(1), m.group(0))), a) for a in argv]
-
-
 def acting(spec: dict | None) -> tuple[str | None, str | None]:
-    """(permission mode, profile) a job's session acts in: an agent job's own, or the session a script job wakes;
-    (None, None) for a script that wakes none. The one reading the holds, consent and the usage gate share."""
+    """(permission mode, profile) an agent job's session acts in; (None, None) for a script job. The one reading the
+    holds, consent and the usage gate share."""
     spec = spec or {}
-    a = spec.get("agent") if spec.get("kind") == "agent" else spec.get("wakes")
+    a = spec.get("agent") if spec.get("kind") == "agent" else None
     if not isinstance(a, dict):
         return None, None
     return a.get("permission"), a.get("account") or "default"

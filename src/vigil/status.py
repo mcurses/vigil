@@ -12,7 +12,7 @@ from pathlib import Path
 
 from vigil import config, backend, holds, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, acting, changed_program_files, this_host
-from vigil.runner import CAUSES, WATCH_FAILING_AFTER, _int_or_zero, _same_process, healthy_life_s, known_cause, \
+from vigil.runner import CAUSES, _int_or_zero, _same_process, healthy_life_s, known_cause, \
     known_needs, unconsented
 from vigil.schedule import Schedule, format_duration
 
@@ -100,13 +100,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
     no_consent = not crashed and hb.get("last_result") == "failed" and (
         hb.get("last_needs") == "trust" or str(hb.get("last_error") or "").startswith("no consent for"))
-    watch = _watch(sched, hb, now, running)
-    if running and watch:
-        # the loop runs all the time: what it does now; a watcher failing five times in a row is failing, and the
-        # day's cap reached is capped until midnight, both while the loop lives
-        st = ("failing" if watch["failures"] >= WATCH_FAILING_AFTER else
-              {"capped": "capped", "held": "held", "run": "running"}.get(watch["phase"], "watching"))
-    elif running:
+    if running:
         st = "running"
     elif loaded is None:
         st = "unknown"  # no launchd listing: whether the agent is loaded cannot be said
@@ -220,43 +214,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "claude_files": _claude_files(spec, hb),  # Claude's own files of a shape vigil does not read (claudefiles)
         "applied_at": spec.get("applied_at"),
         "done_at": spec.get("done_at"),
-        # a watched trigger's loop: its phase, today's starts against the cap, the watcher's failures in a row and its
-        # last stderr line (`error`), which only this Mac's status shows: boards and notes never read it
-        "watch": watch,
         "error": None,
     }
-
-
-_WATCH_PHASES = ("watching", "pause", "backoff", "capped", "held", "run")
-
-
-def _watch(sched: Schedule, hb: dict, now: dt.datetime, running: bool) -> dict | None:
-    """A watched trigger's row field; None for any other schedule."""
-    if not sched.watch:
-        return None
-    phase = hb.get("watch") if running and hb.get("watch") in _WATCH_PHASES else None
-    today = now.astimezone().date().isoformat()
-    error = hb.get("watch_error")
-    return {"phase": phase, "starts_today": _int_or_zero(hb.get("watch_starts")) if hb.get("watch_day") == today else 0,
-            "max_per_day": sched.max_per_day, "min_pause_s": sched.min_pause,
-            "failures": _int_or_zero(hb.get("watch_failures")) if running else 0,
-            "error": error if isinstance(error, str) and running else None}
-
-
-def watch_words(row: dict) -> str | None:
-    """A watched trigger's loop in a line for the local `vigil status`, the watcher's own stderr line included."""
-    w = row.get("watch")
-    if not w:
-        return None
-    what = {"watching": "its watcher is waiting for work", "pause": f"pausing (min_pause {format_duration(w['min_pause_s'])})",
-            "backoff": "its watcher failed; starting it again after a pause", "capped": "capped until 00:00",
-            "held": "work waits: the profile's usage is over the limit", "run": "running"}.get(w["phase"], "not running")
-    out = f"{what}; {w['starts_today']} of {w['max_per_day']} runs today"
-    if w["failures"]:
-        out += f"; the watcher failed {w['failures']} time{'s' if w['failures'] != 1 else ''} in a row"
-    if w["error"]:
-        out += f"; its last error line: {w['error']}"
-    return out
 
 
 def _undone_words(spec: dict) -> str | None:
@@ -277,7 +236,7 @@ _FIELDS = (
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
-    "done_at", "watch", "error", "interpreter", "add_dirs",
+    "done_at", "error", "interpreter", "add_dirs",
 )
 
 

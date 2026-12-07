@@ -43,12 +43,11 @@ VINEA_TIMEOUT_S = 60
 
 _STATE = {  # vigil state -> vinea state dot and the word on the chip
     "ok": ("ok", "ok"), "running": ("running", "running"), "waiting": ("waiting", "waiting"),
-    "watching": ("running", "watching"), "capped": ("warn", "capped"),
     "late": ("warn", "late"), "held": ("warn", "held"), "failing": ("bad", "failing"), "refused": ("warn", "refused"), "down": ("bad", "down"),
     "unloaded": ("muted", "unloaded"), "stopped": ("muted", "stopped"), "skipped": ("info", statusmod.SHOWN["skipped"]),
     "done": ("muted", "done"), "unknown": ("warn", "unknown"), "unreadable": ("warn", "unreadable"),
 }
-_TONE = {"late": "warn", "held": "warn", "capped": "warn", "refused": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
+_TONE = {"late": "warn", "held": "warn", "refused": "warn", "failing": "bad", "down": "bad", "unreadable": "warn"}
 
 
 def default_board_id(kind: str = "board") -> str:
@@ -312,7 +311,7 @@ def _card(j: dict, now: dt.datetime) -> dict:
     tone = {"ok": "muted", "running": "info", "waiting": "muted", "warn": "warn", "bad": "bad", "muted": "muted",
             "info": "info"}.get(dot, "muted")
     parts = []
-    if j["state"] in ("running", "watching") or (j.get("watch") or {}).get("phase"):
+    if j["state"] == "running":
         parts.append(f"since {_hhmm(j['current_start'])}")
     elif j["last_end"]:
         last = f"last {_hhmm(j['last_end'])} " + (statusmod.shown_result(j["last_result"], j["state"] == "held")
@@ -469,17 +468,14 @@ def apply_folders(split: dict[str, list[dict]]) -> list[str]:
 
 def _trouble(j: dict) -> str | None:
     """Why a job needs a look, in one line, a path under the home folder as ~/…; None when it does not."""
-    if j["state"] not in ("late", "held", "capped", "failing", "refused", "down", "unloaded", "unreadable"):
+    if j["state"] not in ("late", "held", "failing", "refused", "down", "unloaded", "unreadable"):
         return None
-    w = j.get("watch") or {}  # a watched trigger's counts; never its watcher's error line, which stays on the Mac
     return config.short_paths({"late": f"late since {_hhmm(j['late_since'])}, {j['schedule_text']}",
             "held": "due, but the profile's usage was over the job's limit: " + (j.get("last_error") or "")[:100],
-            "capped": f"capped until 00:00: {w.get('starts_today')} runs today, its max_per_day; it runs again after "
-                      "midnight",
             "failing": f"last run {j['last_result'] or '?'}" + (f" (exit {j['last_exit']})" if j["last_exit"] else "")
                        + (f": {j['last_error']}" if j.get("last_error") else ""),
             "refused": j.get("stopped") or "its next run is refused until your vigil apply",
-            "down": "its watch loop is not running" if w else "keepalive job is not running",
+            "down": "keepalive job is not running",
             "unloaded": "spec installed, launchd does not have it: run vigil apply",
             "unreadable": j.get("error") or "its spec or heartbeat could not be read"}[j["state"]])
 
@@ -528,7 +524,7 @@ def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime, limit: int |
                 what = "down" + (f" since {_hhmm(j['last_end'])}" if j.get("last_end") else "")
             lines.append(_line(monday, f"{name} · {what}", "always on", "bad" if bad else "muted"))
             continue
-        if (sched.every is not None and sched.every < FREQUENT_S) or sched.watch or key in frequent:
+        if (sched.every is not None and sched.every < FREQUENT_S) or key in frequent:
             frequent.add(key)
             counted.add(key)
             lines.append(_line(monday, f"{name} · {_counts(key, this_week)}", sched.describe(), "bad" if bad else "muted"))

@@ -184,8 +184,6 @@ def fix_items(jobs: list[dict], sync: dict | None, ctx: dict | None = None, me: 
             whose = _whose(j, me)
             if j["state"] == "held":
                 whose += "; held for usage, it runs when the profile's usage allows. No run from the board"
-            elif j["state"] == "capped":
-                whose += "; it reached its runs for today and runs again after midnight. No run from the board"
             keepalive = long_lived(j.get("schedule"))
             if j["state"] in ("failing", "late", "down") and not keepalive and spec and not spec.get("builtin"):
                 buttons.append({"id": "run", "label": LABELS["run"], "guests": False})
@@ -480,7 +478,7 @@ def _what(row: dict) -> str:
     """The job's state in vigil's own words. The heartbeat is writable by the job, so only a known result word and an
     integer exit code are put in; anything else would read as vigil's text above the quoted block."""
     if row.get("state") == "down":
-        return "its watch loop is not running" if row.get("watch") else "keepalive job is not running"
+        return "keepalive job is not running"
     result, code = row.get("last_result"), row.get("last_exit")
     return (f"last run {result if result in RESULT_WORDS else '?'}"
             + (f" (exit {code})" if type(code) is int and code else ""))

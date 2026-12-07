@@ -4046,6 +4046,20 @@ class AutoTellTests(unittest.TestCase):
                                                   "turn the note off for every job with tell_owner_on_failure = false"):
             spec("tell_on_failure = false\n")
 
+    def test_the_watch_loop_fields_are_retired_and_the_refusal_names_the_keepalive_script(self):
+        d = self.tmp / "jf"
+        (d / "vigil").mkdir(parents=True)
+        for extra in ('when = "precheck"\nprecheck = "bin/watch.sh"\n', 'min_pause = "5m"\n', "max_per_day = 3\n",
+                      'wakes = { permission = "plan" }\n'):
+            with self.subTest(extra=extra):
+                (d / "vigil" / "jobs.toml").write_text('project = "p"\n[job.a]\nkind = "script"\nhost = "any"\n'
+                                                       'run = ["/bin/echo"]\nowner = "role:ann"\nwhy = "w"\n' + extra)
+                field = extra.split(" ")[0]
+                with self.assertRaisesRegex(JobFileError, field + " was retired in vigil 0.7.52: no job used it, and the "
+                                            "watch loop kept needing security fixes; use a keepalive script that exits "
+                                            "when there is work"):
+                    load(d / "vigil" / "jobs.toml")
+
     def test_a_non_axos_owner_and_a_job_of_the_persons_own_send_nothing(self):
         import getpass
 
@@ -5353,7 +5367,7 @@ class ScriptsConsentTests(unittest.TestCase):
         text = " ".join(l.strip() for l in setupmod.trust(self.proj, print_only=True, scripts=True, verbose=True))
         self.assertIn("A commit here, by you or by a session, runs as you outside any session's sandbox, within five "
                       "minutes", text)
-        self.assertIn("An agent job, or a job that declares the session it wakes, waits for your `vigil apply` on a terminal; "
+        self.assertIn("An agent job waits for your `vigil apply` on a terminal; "
                       "a script can still start one itself", text)
         self.assertIn("An unattended agent job needs the full `vigil trust`", text)
         self.assertNotIn("cannot start an agent", text)
@@ -5704,69 +5718,6 @@ class ScriptsConsentTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(other), "commit", "-qam", "lib"], check=True, capture_output=True)
         self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
         return head
-
-    def test_a_watch_loop_is_refused_while_a_pulled_helper_waits_and_does_not_start_the_job(self):
-        """A job with `when = "precheck"` is one long loop that asks the same pre-start refusals before each round
-        as a scheduled fire does. A pull that changes only a helper its script sources holds the folder, and the next
-        round is refused: the pulled helper does not run."""
-        import contextlib
-        import io
-        import signal
-        import time
-        from unittest import mock
-
-        from vigil import runner, sync
-
-        marker, ran, watched = self.tmp / "marker", self.tmp / "ran.txt", self.tmp / "watched.txt"
-        self.cfg.write_text("")
-        (self.proj / "lib.sh").write_text("echo lib\n")
-        (self.proj / "feed.sh").write_text(f". ./lib.sh\necho ran >> {ran}\n")
-        (self.proj / "watch.sh").write_text(f"echo x >> {watched}\n")
-        self.commit(textwrap.dedent("""\
-            project = "demo"
-            [job.feed]
-            kind = "script"
-            run = ["/bin/sh", "feed.sh"]
-            precheck = ["/bin/sh", "watch.sh"]
-            when = "precheck"
-            min_pause = "2s"
-            host = "any"
-            owner = "role:dev"
-            why = "w"
-        """))
-        from vigil import setup as setupmod
-
-        setupmod.trust(self.proj, yes=True, tty=False, scripts=True)
-        self.assertEqual(state.read_spec("demo", "feed")["schedule"]["when"], "precheck")
-
-        other = self.tmp / "bob"
-        pauses = []
-
-        def pause(seconds):
-            pauses.append(seconds)
-            if seconds == runner.WATCH_REFUSED_WAIT_S:  # the wait after a refused loop is no round
-                return
-            if len(pauses) > 1:  # a second round that was not refused has run its job: end the loop
-                raise runner._Stop(signal.SIGTERM)
-            # the pause after the first round: bob's change to the helper alone is pulled while the loop lives
-            subprocess.run(["git", "clone", "-q", str(self.proj), str(other)], check=True, capture_output=True)
-            for args in (["config", "user.email", "b@example.invalid"], ["config", "user.name", "bob"]):
-                subprocess.run(["git", "-C", str(other), *args], check=True, capture_output=True)
-            (other / "lib.sh").write_text(f"echo pulled > {marker}\n")
-            subprocess.run(["git", "-C", str(other), "commit", "-qam", "lib"], check=True, capture_output=True)
-            self.git("pull", "-q", "--no-rebase", str(other), "HEAD")
-            time.sleep(seconds)
-
-        with mock.patch.object(runner, "_pause", side_effect=pause), \
-                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
-            code = runner.run_job(state.read_spec("demo", "feed"), "launchd")
-        self.assertIn("by pull", sync.folder_hold(self.proj) or "")
-        self.assertEqual(code, 2)  # the next round is refused, as a scheduled fire is
-        self.assertEqual(pauses[1], runner.WATCH_REFUSED_WAIT_S)
-        self.assertFalse(marker.exists())  # the pulled helper did not run
-        self.assertEqual(ran.read_text(), "ran\n")  # one round only
-        self.assertEqual(watched.read_text(), "x\n")  # the second round's watcher did not start
-        self.assertIn("by pull", state.read_heartbeat("demo", "feed").get("last_error") or "")
 
     def test_a_state_file_that_holds_a_list_is_read_as_no_hold_and_a_fire_still_starts(self):
         """folder-holds.json (and heads.json) in the state folder may hold JSON that is not an object: it reads as
@@ -10380,7 +10331,7 @@ class SetupTests(unittest.TestCase):
 
         d = self.repo("theta")
         setupmod.trust(d, yes=True, tty=False)  # a script job: an installer's yes
-        self.assertIn("an agent job (or the session a script wakes) turning to a mode without prompts",
+        self.assertIn("an agent job turning to a mode without prompts",
                       " ".join(l.strip() for l in setupmod.trust(d, print_only=True, verbose=True)))  # -v: the consent
         (d / "vigil" / "jobs.toml").write_text(self.JOB.format(name="theta") + self.UNATTENDED.format(name="theta").split("\n", 1)[1])
         self.commit(d, "a helper")
@@ -11030,13 +10981,11 @@ class ProtectTests(unittest.TestCase):
 
         self.assertEqual(protect.claude_folders(), [self.claude_home / ".claude"])
         self.install_spec("demo", "a", {"kind": "agent", "agent": {"account": "ann"}})
-        self.install_spec("demo", "b", {"kind": "script", "wakes": {"permission": "default", "account": "bob"}})
         self.install_spec("shop", "c", {"kind": "agent", "agent": {"account": "ann"}})
         self.install_spec("shop", "d", {"kind": "script"})
-        self.assertEqual(protect.claude_folders(), [self.claude_home / ".claude", self.claude_home / ".claude-ann",
-                                                    self.claude_home / ".claude-bob"])
+        self.assertEqual(protect.claude_folders(), [self.claude_home / ".claude", self.claude_home / ".claude-ann"])
         deny = protect.deny_rules(True)
-        self.assertIn(f"Edit(/{self.claude_home}/.claude-bob/settings.local.json)", deny)
+        self.assertIn(f"Edit(/{self.claude_home}/.claude-ann/settings.local.json)", deny)
         self.assertNotIn(f"Edit(/{self.claude_home}/.claude-cid/settings.json)", deny)
 
     def test_it_refuses_off_a_terminal_and_without_a_yes(self):
@@ -11127,284 +11076,6 @@ class ProtectTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
-
-class WatchTests(unittest.TestCase):
-    """A watched trigger (when = "precheck"): a long-lived loop runs the watcher, then the job; min_pause, max_per_day
-    and the usage gate bound it; `wakes` declares the session a script starts, held and consented like an agent's."""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp()).resolve()
-        (self.tmp / "vigil").mkdir()
-        (self.tmp / "bin").mkdir()
-        self._old = os.environ.get("VIGIL_STATE_DIR")
-        os.environ["VIGIL_STATE_DIR"] = str(self.tmp / "state")
-        self.out = self.tmp / "ran.txt"
-        self.calls = self.tmp / "watched.txt"
-
-    def tearDown(self):
-        if self._old is None:
-            os.environ.pop("VIGIL_STATE_DIR", None)
-        else:
-            os.environ["VIGIL_STATE_DIR"] = self._old
-
-    def load(self, body: str):
-        (self.tmp / "vigil" / "jobs.toml").write_text('project = "demo"\n[job.w]\nkind = "script"\nhost = "any"\n'
-                                                      'owner = "me"\nwhy = "w"\n' + textwrap.dedent(body))
-        return load(self.tmp / "vigil" / "jobs.toml")
-
-    def script(self, name: str, text: str) -> str:
-        path = self.tmp / "bin" / name
-        path.write_text("#!/bin/sh\n" + text)
-        path.chmod(0o755)
-        return str(path)
-
-    def spec(self, precheck_code=0, stderr="", max_per_day=48, min_pause=300, wakes=None, run_args=()):
-        watcher = self.script("watch.sh", f'echo x >> "{self.calls}"\n'
-                                          + (f"printf '%b' {shlex_q(stderr)} >&2\n" if stderr else "")
-                                          + f"exit {precheck_code}\n")
-        run = self.script("run.sh", f'echo "$@" >> "{self.out}"\n')
-        spec = {
-            "project": "demo", "job": "w", "label": "vigil.demo.w", "kind": "script",
-            "schedule": {"when": "precheck", "min_pause_s": min_pause, "max_per_day": max_per_day},
-            "host": ["any"], "owner": "me", "why": "w", "root": str(self.tmp), "run": [run, *run_args],
-            "cwd": str(self.tmp), "timeout_s": None, "run_at_load": False, "restart_delay_s": 10,
-            "precheck": [watcher], "agent": {}, "applied_at": state.iso(state.now()),
-        }
-        if wakes:
-            spec["wakes"] = wakes
-        state.write_spec(spec)
-        return spec
-
-    def loop(self, spec, stop_after: int, look=None):
-        """Run the loop, its pauses recorded; `look(pauses)` sees the state at each pause; it ends at pause n."""
-        pauses = []
-
-        def pause(seconds):
-            pauses.append(seconds)
-            if look:
-                look(pauses)
-            if len(pauses) >= stop_after:
-                raise runner._Stop(signal.SIGTERM)
-
-        with mock.patch.object(runner, "_pause", side_effect=pause):
-            code = runner.run_job(spec, "launchd")
-        return code, pauses
-
-    def row(self, spec):
-        return statusmod.job_status(spec, {spec["label"]: os.getpid()}, state.now())
-
-    def test_a_watcher_left_by_a_killed_wrapper_is_reaped_before_the_next_starts(self):
-        """A wrapper killed with -9 leaves its watcher waiting: the restarted wrapper's reaper stops that watcher (its
-        whole group) before it starts its own, so two never run."""
-        spec = self.spec()
-        block = self.tmp / "block"
-        block.touch()
-        self.script("watch.sh", f'echo $$ >> "{self.calls}"\nif [ -f "{block}" ]; then sleep 60; fi\nexit 0\n')
-        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
-        wrapper = subprocess.Popen([sys.executable, "-m", "vigil", "_run", "demo", "w"], env=env)
-        try:
-            for _ in range(100):
-                hb = state.read_heartbeat("demo", "w")
-                if hb.get("pid") and self.calls.exists():
-                    break
-                time.sleep(0.1)
-            old = hb["pid"]
-            self.assertEqual((hb["watch"], int(self.calls.read_text())), ("watching", old))
-        finally:
-            wrapper.send_signal(signal.SIGKILL)
-            wrapper.wait()
-        try:
-            self.assertTrue(runner._alive(old))
-            block.unlink()
-            seen = {}
-            self.loop(spec, stop_after=1, look=lambda p: seen.setdefault("calls", self.calls.read_text().split()))
-            with self.assertRaises(ProcessLookupError):  # the old watcher and its sleep are gone
-                os.killpg(old, 0)
-            self.assertEqual(len(seen["calls"]), 2)  # the new wrapper started one watcher of its own
-            self.assertEqual(self.out.read_text().count("\n"), 1)
-        finally:
-            try:
-                os.killpg(old, signal.SIGKILL)
-            except ProcessLookupError:
-                pass
-
-    def test_the_job_file_form_and_its_refusals(self):
-        j = self.load('when = "precheck"\nprecheck = "bin/watch.sh"\nrun = ["bin/run.sh", "{wakes.permission}"]\n'
-                      'wakes = { permission = "acceptEdits", account = "alpha" }\nmax_usage = 70\n'
-                      'min_pause = "10m"\nmax_per_day = 20\n').jobs[0]
-        spec = j.to_spec()
-        self.assertEqual(spec["schedule"], {"when": "precheck", "min_pause_s": 600, "max_per_day": 20})
-        self.assertEqual(spec["wakes"], {"permission": "acceptEdits", "account": "alpha", "max_usage": 70})
-        self.assertEqual(Schedule.from_dict(spec["schedule"]).describe(),
-                         "when its precheck says so, 10m apart at least, at most 20 a day")
-        plist = plistlib.loads(launchd.render({**spec, "label": "vigil.demo.w", "restart_delay_s": 10}))
-        self.assertTrue(plist["KeepAlive"])
-        defaults = self.load('when = "precheck"\nprecheck = "bin/watch.sh"\nrun = "bin/run.sh"\n').jobs[0].to_spec()
-        self.assertEqual(defaults["schedule"], {"when": "precheck", "min_pause_s": 300, "max_per_day": 48})
-        self.assertNotIn("wakes", defaults)
-        for body, msg in (
-                ('when = "precheck"\nrun = "bin/run.sh"\n', "needs a precheck"),
-                ('every = "1h"\nrun = ["bin/run.sh", "{wakes.account}"]\n', "no wakes table"),
-                ('every = "1h"\nrun = ["bin/run.sh", "{wakes.model}"]\nwakes = { permission = "plan" }\n',
-                 r"unknown placeholder \{wakes.model\}"),
-                ('every = "1h"\nprecheck = ["bin/watch.sh", "{wakes.x}"]\nrun = "bin/run.sh"\n'
-                 'wakes = { permission = "plan" }\n', r"unknown placeholder \{wakes.x\}"),
-                ('every = "1h"\nrun = "bin/run.sh"\nmin_pause = "5m"\n', "bound a watched trigger only"),
-                ('keepalive = true\nrun = "bin/run.sh"\nmax_per_day = 3\n', "bound a watched trigger only"),
-                ('when = "always"\nprecheck = "bin/watch.sh"\nrun = "bin/run.sh"\n', "when takes one value"),
-                ('every = "1h"\nrun = "bin/run.sh"\nmax_usage = 50\n', "only agent jobs take max_usage"),
-                ('every = "1h"\nrun = "bin/run.sh"\nwakes = { permission = "sometimes" }\n', "wakes.permission must be"),
-                ('every = "1h"\nrun = "bin/run.sh"\nwakes = { permission = "plan", account = "a b" }\n',
-                 "wakes.account must be a profile name")):
-            with self.subTest(body=body), self.assertRaisesRegex(JobFileError, msg):
-                self.load(body)
-
-    def test_the_loop_runs_on_zero_and_respects_min_pause(self):
-        spec = self.spec(min_pause=300)
-        code, pauses = self.loop(spec, stop_after=1)
-        self.assertEqual(code, runner.EXIT_STOPPED)
-        self.assertEqual(self.out.read_text().count("\n"), 1)  # ran once
-        self.assertEqual(self.calls.read_text().count("x"), 1)  # and the watcher was not started again within min_pause
-        self.assertTrue(0 < pauses[0] <= runner.WATCH_TICK_S)
-        hb = state.read_heartbeat("demo", "w")
-        self.assertEqual((hb["watch_starts"], hb["last_result"]), (1, "stopped"))
-        # min_pause counts from the loop's last start, also across a restart of the wrapper
-        self.loop(spec, stop_after=1)
-        self.assertEqual(self.out.read_text().count("\n"), 1)
-        # once it has passed, the next round runs
-        state.update_heartbeat("demo", "w", watch_last_start=state.iso(state.now() - dt.timedelta(seconds=301)))
-        self.loop(spec, stop_after=1)
-        self.assertEqual(self.out.read_text().count("\n"), 2)
-        self.assertEqual(state.read_heartbeat("demo", "w")["watch_starts"], 2)
-
-    def test_a_failing_watcher_backs_off_and_fails_after_five_with_its_line_local_only(self):
-        from vigil import board, press
-
-        spec = self.spec(precheck_code=3, stderr="first\\nsecret-token \\033[31mred")
-        seen = {}
-
-        def look(pauses):
-            if len(pauses) == 5:
-                seen["row"] = self.row(spec)
-
-        code, pauses = self.loop(spec, stop_after=6, look=look)
-        self.assertEqual(code, runner.EXIT_STOPPED)
-        self.assertEqual(pauses, [10, 20, 40, 80, 160, 320])
-        self.assertFalse(self.out.exists())  # the job never ran
-        row = seen["row"]
-        self.assertEqual(row["state"], "failing")
-        self.assertEqual(row["watch"]["failures"], 5)
-        self.assertEqual(row["watch"]["error"], "secret-token ?[31mred")  # the last line, printable
-        self.assertIn("its last error line: secret-token", statusmod.watch_words(row))
-        self.assertEqual(row["cause"], "its watcher command kept failing")
-        self.assertNotIn("secret", row["last_error"])
-        # what leaves the Mac: the board's card and items, and the owner's note
-        self.assertNotIn("secret", json.dumps(board._card(row, state.now())))
-        self.assertNotIn("secret", json.dumps(press.fix_items([row], None)[0]))
-        sent = []
-        with mock.patch.object(press, "_call", side_effect=lambda argv, *a: sent.append(argv)
-                               or subprocess.CompletedProcess(argv, 0, "{}", "")):
-            press._auto_note("role:ann", row, spec, "/bin/sender", state.now(), state.now(), "mac")
-        self.assertNotIn("secret", " ".join(sent[0]))
-        self.assertIn("its watcher command kept failing", " ".join(sent[0]))
-        records = [json.loads(x) for x in (state.job_dir("demo", "w") / "runs.jsonl").read_text().splitlines()]
-        self.assertEqual([r["result"] for r in records], ["failed", "stopped"])  # one failed record per spell
-
-    def test_the_cap_shows_capped_and_needs_a_look(self):
-        from vigil import board, press
-
-        spec = self.spec(max_per_day=2)
-        state.update_heartbeat("demo", "w", watch_day=state.now().date().isoformat(), watch_starts=2)
-        seen = {}
-        code, pauses = self.loop(spec, stop_after=1, look=lambda p: seen.setdefault("row", self.row(spec)))
-        self.assertFalse(self.out.exists())
-        self.assertFalse(self.calls.exists())  # not even the watcher runs at the cap
-        self.assertTrue(0 < pauses[0] <= runner.WATCH_TICK_S)
-        row = seen["row"]
-        self.assertEqual(row["state"], "capped")
-        self.assertEqual(board._trouble(row),
-                         "capped until 00:00: 2 runs today, its max_per_day; it runs again after midnight")
-        items, _refs = press.fix_items([row], None)
-        self.assertEqual(items[0]["title"], "demo/w")
-        self.assertNotIn("actions", items[0])  # no Run from the board
-        # a new day starts the count again
-        state.update_heartbeat("demo", "w", watch_day="2000-01-01", watch_starts=2)
-        self.loop(spec, stop_after=1)
-        self.assertEqual(self.out.read_text().count("\n"), 1)
-
-    def test_the_usage_gate_holds_the_run_until_the_usage_allows(self):
-        spec = self.spec(wakes={"permission": "acceptEdits", "account": "alpha", "max_usage": 50})
-        answers = [(False, "profile alpha: the 5-hour window is at 80%"), (True, "profile alpha usage ok")]
-        seen = {}
-
-        def look(pauses):
-            if len(pauses) == 1:
-                seen["row"] = self.row(spec)
-
-        with mock.patch.object(agent, "usage_gate", side_effect=lambda *a, **k: answers.pop(0)) as gate, \
-                mock.patch.object(agent, "profile_env", return_value={}), \
-                mock.patch.object(runner.claudefiles, "profile_model", return_value=(None, None)):
-            code, pauses = self.loop(spec, stop_after=2, look=look)
-        self.assertEqual(gate.call_args[0][:2], ("alpha", 50.0))
-        self.assertEqual(pauses[0], runner.WATCH_HELD_RETRY_S)
-        self.assertEqual(seen["row"]["state"], "held")
-        self.assertEqual(self.out.read_text().count("\n"), 1)  # it ran once the usage allowed
-        self.assertEqual(self.calls.read_text().count("x"), 1)  # without asking the watcher again
-        records = [json.loads(x) for x in (state.job_dir("demo", "w") / "runs.jsonl").read_text().splitlines()]
-        self.assertTrue(records[0]["held"])
-        self.assertEqual(records[0]["result"], "skipped")
-
-    def test_placeholders_are_filled_and_nothing_else_carries_the_wake(self):
-        spec = self.spec(wakes={"permission": "plan", "account": "alpha"},
-                         run_args=("{wakes.permission}", "--as={wakes.account}"))
-        spec["schedule"] = {"every_s": 60}
-        state.write_spec(spec)
-        self.assertEqual(runner.run_job(spec, "manual"), 0)
-        self.assertEqual(self.out.read_text(), "plan --as=alpha\n")
-        self.assertFalse([k for k in runner._run_env(spec, "manual") if k.startswith("VIGIL_WAKE")])
-
-    def test_wakes_are_held_like_an_agents_mode_and_profile(self):
-        base = {"kind": "script", "run": ["/bin/true"], "precheck": None,
-                "wakes": {"permission": "acceptEdits", "account": "alpha"}}
-
-        def with_wakes(**w):
-            return {**base, "wakes": {**base["wakes"], **w}}
-
-        self.assertIsNone(applymod._held(base, None))
-        self.assertEqual(applymod._held(with_wakes(permission="auto"), base),
-                         "would wake a session that acts as you without a prompt (auto)")
-        self.assertEqual(applymod._held(with_wakes(permission="auto"), None),
-                         "would wake a session that acts as you without a prompt (auto)")
-        self.assertEqual(applymod._held(with_wakes(permission="bypassPermissions"), with_wakes(permission="auto")),
-                         "would wake a session that acts as you with no check at all (bypassPermissions)")
-        self.assertEqual(applymod._held(with_wakes(permission="auto", account="beta"), with_wakes(permission="auto")),
-                         "would wake a session that acts and spends as another account (profile alpha → beta)")
-        self.assertIsNone(applymod._held(with_wakes(permission="auto"), with_wakes(permission="auto")))
-        self.assertIsNone(applymod._held(with_wakes(account="beta"), base))  # an attended wake may change its profile
-        self.assertIn("wakes", applymod._WHAT_RUNS)
-
-    def test_an_unattended_wake_outside_trusted_roots_waits_for_consent(self):
-        with self.assertRaisesRegex(JobFileError, 'wakes.permission = "auto" is refused.*vigil trust '):
-            self.load('when = "precheck"\nprecheck = "bin/watch.sh"\nrun = "bin/run.sh"\n'
-                      'wakes = { permission = "auto" }\n')
-        spec = self.spec(wakes={"permission": "auto", "account": "default"})
-        code, pauses = self.loop(spec, stop_after=99)
-        self.assertEqual(code, 2)
-        self.assertEqual(pauses, [runner.WATCH_REFUSED_WAIT_S])  # launchd does not restart it every ten seconds
-        self.assertFalse(self.calls.exists())
-        hb = state.read_heartbeat("demo", "w")
-        self.assertEqual((hb["last_result"], hb["last_needs"]), ("failed", "trust"))
-        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
-        self.assertEqual(row["needs"], "trust")
-        self.assertIn("its auto runs in", row["stopped"])
-        self.assertIn("wait for your consent", row["stopped"])
-        # consented, the loop starts
-        cfg = self.tmp / "config.toml"
-        cfg.write_text(f'trusted_roots = ["{self.tmp}"]\n')
-        with mock.patch.dict(os.environ, {"VIGIL_CONFIG": str(cfg)}):
-            self.loop(spec, stop_after=1)
-        self.assertEqual(self.out.read_text().count("\n"), 1)
 
 
 class HoldsTests(unittest.TestCase):
@@ -11623,12 +11294,6 @@ class HoldsTests(unittest.TestCase):
         self.assertEqual(holds.summary()["open"][0]["runs"], 0)  # a tick pass is no refused run
 
 
-def shlex_q(s: str) -> str:
-    import shlex
-
-    return shlex.quote(s)
-
-
 def _fake_systemctl(dirpath: Path, units: Path) -> Path:
     """A systemctl stand-in for `--user` calls: it records each call, keeps the started units in a json file, and
     answers list-units and show from the unit files in `units` (a started long-lived service runs as pid 4242)."""
@@ -11811,17 +11476,13 @@ class SystemdTests(unittest.TestCase):
         self.assertIn("OnCalendar=Sun *-*-* *:15:00\n",
                       self.files('calendar = { minute = 15, weekday = 7 }')["vigil-demo-tick.timer"])
 
-    def test_keepalive_and_a_watch_loop_restart_with_the_delay_and_run_at_load(self):
+    def test_keepalive_restarts_with_the_delay_and_runs_at_load(self):
         f = self.files("keepalive = true", 'restart_delay = "30s"')
         self.assertEqual(sorted(f), ["vigil-demo-tick.service"])
         service = f["vigil-demo-tick.service"]
         self.assertIn("StartLimitIntervalSec=0\n", service)
         self.assertIn("Restart=always\nRestartSec=30\n", service)
         self.assertIn("[Install]\nWantedBy=default.target\n", service)
-        (self.proj / "watch.sh").write_text("exit 1\n")
-        watch = self.files('when = "precheck"', 'precheck = ["/bin/sh", "watch.sh"]')
-        self.assertEqual(sorted(watch), ["vigil-demo-tick.service"])
-        self.assertIn("Restart=always\nRestartSec=10\n", watch["vigil-demo-tick.service"])
 
     def test_run_at_load_and_a_one_off_enable_the_service_beside_the_timer(self):
         f = self.files('every = "1h"', "run_at_load = true")
@@ -12426,7 +12087,7 @@ class ConsentScreenTests(unittest.TestCase):
         semicolon, and each job names at most three reasons."""
         from vigil import consent
 
-        views = [{"name": n, "account": None, "mode": "manual", "kind": "agent", "protected": False, "wakes": False,
+        views = [{"name": n, "account": None, "mode": "manual", "kind": "agent", "protected": False,
                   "model": None, "folders": [], "why": ""} for n in ("ann", "bob")]
         carried = [("ann", [f"a{i}.md holds x; bob: .claude/commands/forged.md" for i in range(5)]),
                    ("bob", ["b.md holds y"])]

@@ -471,13 +471,13 @@ def _held(spec: dict, old_spec: dict | None, follows: bool = False) -> str | Non
     the job is told (brief, why, the folder's CLAUDE.md) is the folder's commits.
 
     `follows`: the tick in a fully trusted folder, which follows whatever arrives there. It holds only the fixed list:
-    a job turning protected, an agent (or the session a script wakes) turning unattended or bypassPermissions, and what
+    a job turning protected, an agent turning unattended or bypassPermissions, and what
     no commit of the folder carries (a run vigil cannot record, a file a hook runs outside the Claude files' tree, the
     local settings). Another profile and Claude files of the tree that carry new commands are applied and recorded as
     unusual (`followed_kinds`)."""
     if spec.get("protected") and not (old_spec or {}).get("protected"):
         return "reads protected data (Full Disk Access)"
-    # an agent job's session, or the one a script job wakes (wakes): the same three holds, worded for which it is
+    # an agent job's session: the three holds
     agent, old_agent = _acting_table(spec), _acting_table(old_spec)
     mode = agent.get("permission")
     old_mode = old_agent.get("permission")
@@ -582,9 +582,9 @@ def undone_reason(spec: dict | None) -> str | None:
 
 
 def _acting_table(spec: dict | None) -> dict:
-    """The table that names a job's session mode and profile: an agent job's `agent`, a script job's `wakes`."""
+    """The table that names a job's session mode and profile: an agent job's `agent`; empty for a script job."""
     spec = spec or {}
-    t = spec.get("agent") if spec.get("kind") == "agent" else spec.get("wakes")
+    t = spec.get("agent") if spec.get("kind") == "agent" else None
     return t if isinstance(t, dict) else {}
 
 
@@ -610,7 +610,7 @@ def _within(path: str, root: str) -> bool:
 
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
 # firing at load, is asked about like a new command
-_WHAT_RUNS = {"run", "cwd", "precheck", "agent", "wakes", "why", "owner", "protected", "schedule", "run_at_load",
+_WHAT_RUNS = {"run", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load",
               "timeout_s"}
 
 
@@ -866,8 +866,6 @@ def spec_summary(spec: dict) -> str:
                      "protected = true: not needed on Linux (no Full Disk Access to grant; runs like every job)")
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
-        if spec.get("wakes"):
-            parts.append("wakes " + describe(spec, "wakes"))
     else:
         parts.append("agent " + describe(spec, "agent"))
         parts.append(f"why {spec.get('why', '')!r}")  # it goes into the session's prompt verbatim
@@ -916,13 +914,6 @@ def describe(spec: dict, key: str) -> str:
             if a.get(k):
                 out.append(f"{k} {a[k]}")
         return ", ".join(out)
-    if key == "wakes":
-        if not v:
-            return "-"
-        perm = v.get("permission")
-        tag = (f" ({_MODE_TAGS.get(perm, 'ACTS WITHOUT A PROMPT')})" if perm in config.UNATTENDED_MODES else "")
-        return (f"a session in profile {v.get('account', 'default')}, permission {perm}{tag}"
-                + (f", usage limit {v['max_usage']:g}%" if v.get("max_usage") is not None else ""))
     if key == "protected":
         return "PROTECTED DATA (runs on vigil's granted interpreter)" if v else "no protected data"
     if v is None:

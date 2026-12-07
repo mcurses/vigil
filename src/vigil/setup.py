@@ -54,8 +54,7 @@ def preview(file: Path, data: bytes | None = None) -> list[dict]:
         view["kind"] = j.get("kind") or "?"
         hold = []
         if view["mode"] in config.UNATTENDED_MODES:
-            hold.append("would wake a session that acts as you without a prompt" if view["wakes"]
-                        else "would act as you without a prompt")
+            hold.append("would act as you without a prompt")
         if view["protected"]:
             hold.append("reads your protected data (Full Disk Access)")
         for folder, added in view["folders"]:
@@ -130,12 +129,11 @@ def states(project: str | None, jobs: list[dict], prepared: dict | None, scripts
             out[c.job] = ("skip", consent.skip_words(c.detail))
         elif c.action == "conflict":
             out[c.job] = ("wait", c.held) if c.held else ("bad", c.detail)
-    if scripts:  # the narrower consent loads no session: an agent job, or a script that wakes one, waits for a look
+    if scripts:  # the narrower consent loads no session: an agent job waits for a look
         for j in jobs:
-            if j["kind"] == "agent" or j["wakes"]:
+            if j["kind"] == "agent":
                 if out[j["name"]][0] in ("load", "wait"):
-                    out[j["name"]] = ("wait", "agent jobs need your look" if j["kind"] == "agent"
-                                      else "a job that wakes a session needs your look")
+                    out[j["name"]] = ("wait", "agent jobs need your look")
     return out
 
 
@@ -323,8 +321,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     if yes:
         held = held_jobs(folder, full=not scripts, data=file_bytes)
         if scripts:  # the narrower consent loads no session without the person at a terminal, as its tick does not
-            held += [f"{j['name']}: {'an agent job' if j['kind'] == 'agent' else 'a script job that wakes a session'}"
-                     for j in jobs if j["here"] and (j["kind"] == "agent" or j["wakes"])]
+            held += [f"{j['name']}: an agent job" for j in jobs if j["here"] and j["kind"] == "agent"]
         if held:
             raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {where}`; "
                              "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands; "
@@ -471,7 +468,7 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
     or a pull that changes while the question waits is not loaded and not recorded as seen. `file_bytes`: the job file
     as the question's own read saw it; the plan loads those same bytes, never a second read, and a file that differs
     from them once the plan is made was edited meanwhile and is refused. Under
-    `--scripts` an agent job, or a script job that wakes a session, is taken out of the plan and waits (`waits`): the
+    `--scripts` an agent job is taken out of the plan and waits (`waits`): the
     narrower consent loads no session, on a terminal either."""
     import contextlib
 
@@ -489,9 +486,8 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
         keep = []
         for c in plan.changes:
             spec = c.spec or {}
-            if c.action in ("add", "update", "settings") and (spec.get("kind") == "agent" or spec.get("wakes")):
-                prepared["waits"][c.job] = ("agent jobs need your look" if spec.get("kind") == "agent"
-                                            else "a job that wakes a session needs your look")
+            if c.action in ("add", "update", "settings") and spec.get("kind") == "agent":
+                prepared["waits"][c.job] = "agent jobs need your look"
             else:
                 keep.append(c)
         plan.changes = keep

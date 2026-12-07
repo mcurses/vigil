@@ -47,7 +47,7 @@ def _sudo() -> list[str]:
 
 def claude_folders() -> list[Path]:
     """Every Claude config folder vigil knows of: ~/.claude, plus the folder of each profile an installed job's
-    session runs under (an agent job's account, or the account of the session a script job wakes). A folder no job
+    session runs under (an agent job's account). A folder no job
     names is not known to vigil, so it is not in this list."""
     from vigil import claudefiles, jobfile, state
 

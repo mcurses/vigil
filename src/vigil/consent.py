@@ -46,15 +46,15 @@ FOLDER_CONSENT = (
     "as you within five minutes, without a question; a job acts as you with what its mode and the folder's Claude "
     "files allow. While vigil's granted interpreter is installed, such a job can also run with access to your "
     "protected data, since any job can start that interpreter itself. What still waits for your `vigil apply` on a "
-    "terminal: a job turning protected, an agent job (or the session a script wakes) turning to a mode without "
+    "terminal: a job turning protected, an agent job turning to a mode without "
     "prompts, a program vigil cannot record, and what no commit carries (the local Claude settings, a file a hook runs "
     "outside the folder); vigil's own config never arrives through a folder. New commands in the folder's Claude "
     "files, an agent's other profile or model and a new agent job are applied, and `vigil status` lists them "
     "afterwards with what else was unusual; `vigil undo <folder>` stops what the last change loaded.")
 SCRIPTS_CONSENT = (
     "`vigil trust <folder> --scripts` is narrower: it covers script jobs only. A commit here, by you or by a session, "
-    "runs as you outside any session's sandbox, within five minutes. An agent job, or a job that declares the session "
-    "it wakes, waits for your `vigil apply` on a terminal; a script can still start one itself. An unattended agent "
+    "runs as you outside any session's sandbox, within five minutes. An agent job "
+    "waits for your `vigil apply` on a terminal; a script can still start one itself. An unattended agent "
     "job needs the full `vigil trust`. A change that reaches the folder by pull, merge or rebase waits for "
     "your `vigil apply` on a terminal, unless the folder was listed to follow pulls before 0.7.52; `vigil trust --widen` "
     "replaces that list.")
@@ -132,8 +132,6 @@ def schedule_words(sched) -> str:
         return f"every {_span(sched.every)}"
     if sched.keepalive:
         return "always on"
-    if sched.watch:
-        return "when its precheck says so"
     if sched.once_at is not None:
         return f"once {format_once_at(sched.once_at)}"
     out = []
@@ -156,7 +154,7 @@ def when_words(job: dict, limit: int = 60) -> str:
     try:
         words = schedule_words(Schedule.from_job(job))
     except Exception:  # shown as written: the apply refuses it with its own sentence
-        given = next((k for k in ("every", "at", "calendar", "keepalive", "when") if job.get(k) not in (None, False)), None)
+        given = next((k for k in ("every", "at", "calendar", "keepalive") if job.get(k) not in (None, False)), None)
         words = f"{given} {job[given]}" if given else "unscheduled"
     return plain_text(words, limit)
 
@@ -235,9 +233,8 @@ def view_from_raw(name: str, j: dict, root: Path) -> dict:
     """A job of a job file before consent (load() refuses an unattended job in a folder nobody consented to, and the
     screen must name it)."""
     kind = j.get("kind") or "?"
-    wakes = j.get("wakes") if kind == "script" and isinstance(j.get("wakes"), dict) else None
-    mode = j.get("permission") if kind == "agent" else (wakes or {}).get("permission")
-    src = j if kind == "agent" else (wakes or {})
+    src = j if kind == "agent" else {}
+    mode = src.get("permission")
     account = src.get("profile") or src.get("account") or "default"
     folders = []
     if kind == "agent":
@@ -249,15 +246,14 @@ def view_from_raw(name: str, j: dict, root: Path) -> dict:
     return {"name": plain_text(name, 40), "kind": kind, "when": when_words(j), "why": plain_text(j.get("why") or "", 300),
             "mode": None if mode is None else plain_text(mode, 30), "account": plain_text(account, 40),
             "model": plain_text(src.get("model"), 40) if src.get("model") else None,
-            "protected": bool(j.get("protected")), "wakes": wakes is not None, "folders": folders}
+            "protected": bool(j.get("protected")), "folders": folders}
 
 
 def view_from_spec(spec: dict) -> dict:
     """A job as apply is about to install it."""
     from vigil.schedule import Schedule
 
-    agent, wakes = spec.get("agent") or {}, spec.get("wakes") or {}
-    src = agent if spec["kind"] == "agent" else wakes
+    src = (spec.get("agent") or {}) if spec["kind"] == "agent" else {}
     folders = []
     if spec["kind"] == "agent":
         cwd = Path(spec.get("cwd") or spec["root"])
@@ -270,7 +266,7 @@ def view_from_spec(spec: dict) -> dict:
         when = "-"
     return {"name": spec["job"], "kind": spec["kind"], "when": when, "why": plain_text(spec.get("why") or "", 300),
             "mode": src.get("permission"), "account": src.get("account") or "default", "model": src.get("model"),
-            "protected": bool(spec.get("protected")), "wakes": bool(wakes), "folders": folders}
+            "protected": bool(spec.get("protected")), "folders": folders}
 
 
 def claims(view: dict) -> dict:
@@ -468,10 +464,7 @@ def marks(views: list[dict], reaches_protected: bool = False, command: str = "vi
             out.append(_line(3, "{who} reads your protected data (Full Disk Access)",
                              "{who} read your protected data (Full Disk Access)", [name], protected=True, kind="protected data"))
         model = f", model {v['model']}" if v["model"] else ""
-        if not first and v["kind"] == "script" and v["wakes"]:
-            out.append(_line(4, f"{{who}} wakes a session on your {acct} account{model}",
-                             f"{{who}} wake sessions on your {acct} account{model}", [name], account=acct, kind="another account"))
-        elif not first and v["kind"] == "agent" and (acct != "default" or v["model"]):
+        if not first and v["kind"] == "agent" and (acct != "default" or v["model"]):
             out.append(_line(4, f"{{who}} starts sessions on your {acct} account{model}",
                              f"{{who}} start sessions on your {acct} account{model}", [name], account=acct, kind="another account"))
     if reaches_protected:
