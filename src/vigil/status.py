@@ -410,7 +410,10 @@ def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime, tru
     root = spec.get("root")
     cmd = (f"vigil trust {folder_arg(root)}" if trust and root else
            "vigil apply" if spec.get("builtin") or not root else f"cd {folder_arg(root)} && vigil apply")
-    return config.short_paths(f"{lead}: {'; '.join(reasons)}. Run: {cmd}")
+    from vigil.consent import plain_text
+
+    # a reason may carry text a Claude file wrote (a recording from an older vigil keeps the rules as written): one line
+    return config.short_paths(f"{lead}: {plain_text('; '.join(reasons), 4000)}. Run: {cmd}")
 
 
 # the result words as status and the boards show them; the heartbeat keeps "skipped", so old heartbeats read

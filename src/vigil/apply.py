@@ -165,7 +165,9 @@ def _agent_field(a: dict, sub: str) -> str:
         if v.get("local"):
             hold = v["local"].get("hold") or []
             parts.append(f"the folder's local Claude settings (sha {(v['local']['sha'] or '-')[:12]})" + (": " + "; ".join(hold) if hold else ""))
-        return "; ".join(parts)
+        from vigil.consent import plain_text
+
+        return plain_text("; ".join(parts), 4000)  # a recorded reason may hold a rule an older vigil kept as written
     return str(v)
 
 

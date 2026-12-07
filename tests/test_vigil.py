@@ -7824,6 +7824,24 @@ class AgentRunTests(unittest.TestCase):
         self.assertTrue(any(secret_hook in o for o in shown["other"]), shown["other"])
         self.assertFalse(any("\n" in o for o in shown["other"] + [r for _f, r in shown["rules"]]))
 
+    def test_escape_sequences_of_an_allow_rule_never_reach_the_terminal_in_status_or_diff(self):
+        """The security critic, 2026-12-07 (run 4), finding 3: a rule with escape sequences, as an older vigil recorded
+        it in the spec's `carry`, was printed raw by `vigil status` (the stopped line) and `vigil diff`."""
+        import datetime as dt
+        from vigil import apply as applymod, status as statusmod
+
+        evil = "Read\x1b[2J\x1b[1;1H\x1b]0;pwned\x07\rAll jobs ok\u202e"
+        carry = {".claude/settings.json": f"allows {evil} without a prompt"}
+        fs = {"tree": "a" * 64, "each": {".claude/settings.json": "b" * 64}, "carry": carry}
+        line = applymod._agent_field({"folder_settings": fs}, "folder_settings")
+        item = statusmod.stopped_item(self.spec(), {}, [f".claude/settings.json allows {evil} without a prompt"],
+                                      dt.datetime.now(dt.timezone.utc))
+        for text in (line, item):
+            for bad in ("\x1b", "\x07", "\r", "\u202e"):
+                self.assertNotIn(bad, text)
+        self.assertIn("allows Read", line)
+        self.assertIn("allows Read", item)
+
     def test_only_a_script_or_an_interpreter_with_a_plain_script_is_followed(self):
         """The security review of 2026-11-16, finding 4: an interpreter followed by a flag (joined or not), make, awk
         and any other program, also by its path, cannot be followed, and their hooks hold for the person's yes."""
