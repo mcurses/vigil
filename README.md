@@ -111,7 +111,7 @@ why       = "keeps the bridge to the app running"
 |---|---|
 | `[job.<name>]` | lowercase letters, digits, `-` and `_`: launchd tells `Feed` from `feed`, the file system does not, and a case rename would leave an agent loaded that vigil no longer sees. `vigil run`, `stop`, `logs` and `once` hold a typed `project/job` to the same rule and refuse anything else ("not a job name") |
 | `kind` | `script` or `agent` (see Agent jobs) |
-| one schedule | `every` (a duration), `at` (`HH:MM`, or a list of them), `calendar` (a table, or a list of tables, with `minute`, `hour`, `day`, `weekday` 0–7 where 0 and 7 are Sunday, and `month`), `keepalive = true`, or `when = "precheck"` (a watched trigger, see below) |
+| one schedule | `every` (a duration), `at` (`HH:MM`, or a list of them), `calendar` (a table, or a list of tables, with `minute`, `hour`, `day`, `weekday` 0–7 where 0 and 7 are Sunday, and `month`) or `keepalive = true` |
 | `once` | `true` with `at = "YYYY-MM-DD HH:MM"` (local time): a one-off, see below |
 | `host`, `owner`, `why` | required; `why` at most 300 characters (it goes into the prompt whole); `owner`, like `role`, `profile` and `model`, a name of 1 to 80 letters, digits and `: / _ . @ -` (`role:ann/team/owner`), not a sentence. The owner is free text: the board's Tell button appears only when it is an AXOS address (`role:`, `human:` or `session:`) and the `axos` command is installed; `vigil apply` warns when an AXOS owner address does not resolve from the job's folder |
 | `run` | a string (split like a shell would split it), or a list. No shell runs it: a pipe, `&&` or `$(...)` goes in a script file. A bare program name (`python3`, `bun`) is looked up once, at apply, on the PATH a job runs with (`~/.local/bin`, then Homebrew and the system folders), and the spec records its full path; a name not found there refuses at apply. A job recorded before 0.7.13 with a bare name still runs, looked up as before; `vigil status` names it until the tick or `vigil apply` records the path. The same holds for `precheck`. |
@@ -119,7 +119,7 @@ why       = "keeps the bridge to the app running"
 | `cwd` | the working directory, relative to the job file's root, or absolute (default: the root). An agent job whose `cwd` leaves its repo is a conflict at apply until `--force` says once that it is meant: the session edits and runs there, and `acceptEdits` accepts edits under it unasked. Such a session gets the job's own root as an additional working directory (`--add-dir`; the spec records it as `add_dirs`, the plan and `status -v` show it), because its brief, settings and reports live there and a session that must ask about every read and write in its own repo is half a job. Only the root, nothing else. |
 | `timeout` | stops the run's whole process group: SIGTERM, then SIGKILL after 10 s. The heartbeat records `timeout`. |
 | retired | `grace`, `env`, `overlap` (and for agent jobs `account`, `channel`, `when_done`) were retired in 0.6.0, and `shell`, `prompt` and `bell` in 0.7.4, and `tell_on_failure` in 0.7.40, because no job used them and they carried most of the security risk; a file that names one is refused with the reason. Late is the timeout plus the interval; a run that finds the previous one going is skipped; a script reads its settings itself; a command with a pipe is a script file; a job's instructions live in a brief file, committed and gated like the job; turn the failure note off for every job with `tell_owner_on_failure = false` in vigil's config. |
-| `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (`1970-01-01T00:00:00+00:00` before the first, together with `VIGIL_FIRST_RUN=1`), so "only when something changed" is a short script, e.g. one running `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"` (a string with `$(...)`, a pipe, `&&`, `;` or `$VAR` is refused: no shell runs it, and as one literal argument such a test would always pass). A manual `vigil run` skips the precheck. Not for keepalive jobs. A watched trigger runs it without a time limit (see below). |
+| `precheck` | A command (string or list, like `run`) that runs before every scheduled run. The run goes ahead only if it exits 0; otherwise it is recorded as `skipped` with the command's last output line. It gets `VIGIL_LAST_RAN`, the start of the last run that wasn't skipped (`1970-01-01T00:00:00+00:00` before the first, together with `VIGIL_FIRST_RUN=1`), so "only when something changed" is a short script, e.g. one running `test -n "$(git log --since="$VIGIL_LAST_RAN" -- src)"` (a string with `$(...)`, a pipe, `&&`, `;` or `$VAR` is refused: no shell runs it, and as one literal argument such a test would always pass). A manual `vigil run` skips the precheck. Not for keepalive jobs. |
 | `run_at_load` | also run when the agent is loaded |
 | `restart_delay` | for keepalive jobs: launchd's minimum time between restarts (default 10 s). A keepalive run never ends ok, so a run that lived past its restart delay, and at least a minute, counts as healthy: its end clears the failure streak (a failure then counts as the first), and `status` shows a streak of 0 while such a run is going. |
 
@@ -166,47 +166,6 @@ An agent one-off takes `--brief`, and the agent fields as options (`--profile`, 
 `--why` defaults to the brief or command, `--host` to `mac`, and `--name` to `once-<date>-<time>`. The entry is
 printed before it is written, since it lands in a tracked file.
 `--no-apply` only writes the entry. Applying installs a launch agent, like any `vigil apply`.
-
-### A watched trigger
-
-```toml
-[job.inbox]
-kind        = "script"
-when        = "precheck"
-precheck    = "bin/wait-for-mail"           # blocks until there is work, then exits 0
-run         = ["bin/wake", "{wakes.permission}", "{wakes.account}"]
-wakes       = { permission = "acceptEdits", account = "default" }
-max_usage   = 80
-min_pause   = "10m"
-max_per_day = 20
-host        = "mac"
-owner       = "role:ann"
-why         = "starts a session when work arrives"
-```
-
-`when = "precheck"` runs the job when a watcher says so, not at a time. launchd keeps one wrapper alive for it (like
-`keepalive`); the wrapper runs the `precheck`, which may wait for hours, runs `run` when it exits 0, and starts it
-again. A precheck that exits non-zero is started again after a pause that doubles from 10 s up to 10 minutes; after
-five failures in a row the job shows `failing`, and `vigil status` names the watcher's last stderr line (that line
-stays on this Mac: the board and the owner's note carry vigil's own words). The form needs a `precheck`, which is
-recorded and held like any other. `min_pause` (default 5 minutes) is the least time from one run's start to the
-next, and the watcher is not started again before then; `max_per_day` (default 48) caps the runs of a local day: at
-the cap the job shows `capped until 00:00` with the day's count, is listed among the board's items that need a look,
-and goes on at midnight. Both are refused on the other schedules. `vigil stop` takes the job out of launchd, as for a
-keepalive job; a `vigil run` by hand while the loop runs is skipped.
-
-`wakes = { permission, account }` declares that a script job starts a session: its permission mode and profile. vigil
-treats them as an agent job's: an unattended mode needs the folder's consent (`vigil trust`), and a wake turning
-unattended, turning `bypassPermissions`, or changing its profile while unattended waits for your `vigil apply` on a
-terminal. `max_usage` with `wakes` holds a run while the profile's usage is over the limit, read before each run.
-`run` and `precheck` may name `{wakes.permission}` and `{wakes.account}` as arguments; vigil fills them in at each
-run; that is the only way the values reach it. A placeholder without a `wakes` table, or any
-other `{wakes.*}`, is refused at load.
-
-The woken program learns its mode and profile from these values, and when it also has its own setting, checking
-that the two are equal only keeps the two declarations from drifting apart. It is not a wall: any program on the
-same machine can start a session in whatever mode it likes; the hold and the consent guard what this job file asks
-for, not what other programs do.
 
 ## Agent jobs
 
@@ -411,7 +370,6 @@ is private (0600), and `vigil apply` runs `daemon-reload`, then `enable --now` o
 | `every = "5m"` | `StartInterval` | timer: `OnActiveSec` and `OnUnitActiveSec` |
 | `at`, `calendar` | `StartCalendarInterval` | timer: one `OnCalendar` per entry, `Persistent=true` |
 | `keepalive = true`, `restart_delay` | `KeepAlive`, `ThrottleInterval` | service: `Restart=always`, `RestartSec`, enabled at login |
-| `when = "precheck"` (the watch loop) | like keepalive | like keepalive |
 | `run_at_load`, a one-off `once = true` | `RunAtLoad` | the service is enabled at login too |
 
 What differs:
@@ -478,14 +436,14 @@ collaborator's commit you pull, a session working in the folder), can add or cha
 five minutes, without a question; a job acts as you with what its mode and the folder's Claude files allow. While
 vigil's granted interpreter is installed, such a job can also run with access to your protected data, since any job
 can start that interpreter itself. What still waits for your `vigil apply` on a terminal: a job turning protected, an
-agent job (or the session a script wakes) turning to a mode without prompts, a program vigil cannot record, and what
+agent job turning to a mode without prompts, a program vigil cannot record, and what
 no commit carries (the local Claude settings, a file a hook runs outside the folder); vigil's own config never arrives
 through a folder. New commands in the folder's Claude files, an agent's other profile or model and a new agent job are
 applied, and `vigil status` lists them afterwards with what else was unusual; `vigil undo <folder>` stops and holds every job of
 the folder.
 
 `vigil trust <folder> --scripts` is narrower: it covers script jobs only. A commit here, by you or by a session, runs
-as you outside any session's sandbox, within five minutes. An agent job, or a job that declares the session it wakes,
+as you outside any session's sandbox, within five minutes. An agent job
 waits for your `vigil apply` on a terminal; a script can still start one itself. An unattended agent job needs the
 full `vigil trust`. A change that reaches the folder by pull, merge or rebase waits for your `vigil apply` on a terminal,
 unless the folder was listed in `follow_pulls` before 0.7.52; `vigil trust --widen` replaces that list.
@@ -515,7 +473,7 @@ named them: a job turning `protected = true` (it would run on the Full Disk Acce
 unattended (`auto`, `bypassPermissions` or `dontAsk`, new or changed from an attended mode: the folder's yes may have been given
 when no job there acted without a prompt), and a folder's Claude files that run commands (a hook, a settings key not
 known to be inert, any allow rule, an MCP server, a hook or shell line in `.claude/skills`, `.claude/agents` or `.claude/commands`) when
-they are new or changed, an installed agent job turning `bypassPermissions` from any other mode, `auto` and `dontAsk` included (no check at all stands between it and the act), an installed unattended agent job whose `profile` changes (it would act and spend as another account), the same three for the session a script job declares with `wakes`, and a new or changed `run` or `precheck` that vigil cannot record (anything but a program of the job's folder, or an interpreter with plain flags and then a script of the folder: `sh -c`, `python3 -m mod`, a wrapper such as `env`, or a system program such as `/usr/bin/rsync`); the yes guards how freely a job acts and as which account, and what an agent is told (its brief, its `why`, the folder's `CLAUDE.md`) is the folder's commits, applied by the tick; a `model` change is applied too; the pass reports them as conflicts, and a terminal `vigil apply` without `--yes`, where the
+they are new or changed, an installed agent job turning `bypassPermissions` from any other mode, `auto` and `dontAsk` included (no check at all stands between it and the act), an installed unattended agent job whose `profile` changes (it would act and spend as another account), and a new or changed `run` or `precheck` that vigil cannot record (anything but a program of the job's folder, or an interpreter with plain flags and then a script of the folder: `sh -c`, `python3 -m mod`, a wrapper such as `env`, or a system program such as `/usr/bin/rsync`); the yes guards how freely a job acts and as which account, and what an agent is told (its brief, its `why`, the folder's `CLAUDE.md`) is the folder's commits, applied by the tick; a `model` change is applied too; the pass reports them as conflicts, and a terminal `vigil apply` without `--yes`, where the
 person reads the plan, loads them. The same rule holds everywhere vigil cannot see the person: an apply without a
 terminal (a session's Bash tool has none), `vigil apply --yes`, `vigil trust --yes` and `vigil setup --yes` hold them
 too, and `--force` resolves conflicts but never stands in for that yes. A job already protected or unattended (and keeping its mode and profile), an installed job whose `run` and `precheck` are unchanged, or Claude files already applied and unchanged, pass. A job
@@ -552,7 +510,7 @@ A folder is in one of three states, each a list in the local config (see below),
 | Consent | Written by | The tick follows the folder's commits for | Not without your `vigil apply` on a terminal |
 |---|---|---|---|
 | none | | nothing; a folder under `code_root` is reported `new` | everything |
-| scripts only (`follow_scripts`) | `vigil trust <folder> --scripts` | script jobs: a script or brief change, the schedule, model and timeout, a new script job whose program is the folder's own, a removed job | every agent job and every script job that wakes a session (attended modes wait; an unattended mode is refused with "needs the full `vigil trust`"), a change that arrived by pull, merge or rebase (unless the folder is in `follow_pulls`, an old entry that is still read), and the always-waits list |
+| scripts only (`follow_scripts`) | `vigil trust <folder> --scripts` | script jobs: a script or brief change, the schedule, model and timeout, a new script job whose program is the folder's own, a removed job | every agent job (attended modes wait; an unattended mode is refused with "needs the full `vigil trust`"), a change that arrived by pull, merge or rebase (unless the folder is in `follow_pulls`, an old entry that is still read), and the always-waits list |
 | full (`trusted_roots`) | `vigil trust <folder>` | script and agent jobs, unattended modes included | the always-waits list |
 
 The always-waits list is the same for both consents and for every apply that cannot see a person (`--yes`, no
@@ -659,9 +617,7 @@ You can name a job `<job>` inside its project's directory, or `<project>/<job>` 
 | `held` | due, but the profile's usage was over the job's limit (it turns `late` when the interval passes); or the sync tick, whose last pass found a folder with a job file that waits for your consent (`vigil sync` names it, `vigil trust` loads it) |
 | `waiting` | installed, and it hasn't run yet but isn't overdue either |
 | `done` | a one-off job that has had its run |
-| `watching` | a watched trigger's loop is waiting for its precheck (it is `running` while its `run` goes) |
-| `capped` | a watched trigger reached its `max_per_day`; it goes on after midnight |
-| `down` | a keepalive job, or a watched trigger's loop, that isn't running |
+| `down` | a keepalive job that isn't running |
 | `unloaded` | the spec is installed, but launchd doesn't have the agent loaded |
 | `unknown` | launchctl gave no listing, so whether launchd has it can't be said (not a login session, or launchctl not on PATH) |
 | `unreadable` | its `spec.json` can't be read by this version, or is not this job's (its label is not `vigil.<project>.<job>`; `-v` says why); nothing runs it, and apply never unloads or removes what it names; the other jobs are unaffected |
