@@ -274,7 +274,7 @@ def claims(view: dict) -> dict:
     `reads` (rank 5), `raw` (rules shown as written), `other` (the other reasons a file carries a command, as
     written), `files` (the settings files with allow rules), `rules` [(file, rule)], `each` [(file, rule, words,
     wide)]: every rule with its words and whether it lets the session run any command (or is shown as written)."""
-    from vigil.jobfile import folder_settings, settings_rules
+    from vigil.jobfile import folder_settings, settings_rules, unfollowed_commands
 
     out = {"words": [], "reads": [], "raw": [], "other": [], "files": [], "rules": [], "each": []}
     rest: list[str] = []  # the reasons of skill, command and agent files: they follow the settings and MCP ones
@@ -297,7 +297,11 @@ def claims(view: dict) -> dict:
                 if words is not None:
                     bucket = out["reads"] if rank == 5 else out["words"]
                     bucket += [words] if words not in bucket else []
-            out["other"] += [plain_text(f"{said}{rel} {why}", 200) for why in reasons]
+            # the hook commands vigil cannot follow are shown here, to a person, one line (the recorded reason keeps counts)
+            cmds = unfollowed_commands(folder / rel, local)
+            out["other"] += [plain_text(f"{said}{rel} {why}" + (": " + "; ".join(cmds[:3]) + (f"; and {len(cmds) - 3} more" if len(cmds) > 3 else "")
+                                                                 if cmds and "hook command" in why and why.startswith("runs ") else ""), 200)
+                             for why in reasons]
         try:
             fs = folder_settings(folder) or {}
         except OSError:

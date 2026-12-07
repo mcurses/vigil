@@ -1015,21 +1015,32 @@ def _hook_key(p: Path, folder: Path) -> str:
 
 
 def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
+    return _read_settings(path, local)[:2]
+
+
+def unfollowed_commands(path: Path, local: bool = False) -> list[str]:
+    """The hook commands of a settings file that vigil cannot follow to a file, as written. For the screens a person
+    reads (through `consent.plain_text`); never for a reason that a note or a board carries."""
+    return _read_settings(path, local)[2]
+
+
+def _read_settings(path: Path, local: bool = False) -> tuple[list[str], list[Path], list[str]]:
     """A Claude Code settings file read for what runs a command: (the reasons it carries one, the files its hooks run).
     The project file carries one with a hook, any allow rule, `additionalDirectories` or
     any key not known to be inert; the local file
     with a hook, `statusLine` or any allow rule. Unreadable JSON or hooks of unknown shape
-    carry one too."""
+    carry one too. The reasons hold counts and key names, never a rule's or a command's text (they reach notes and
+    boards); the third value is the hook commands vigil cannot follow, as written, for the screens a person reads."""
     import json
 
     try:
         cfg = json.loads(path.read_bytes())
     except OSError:
-        return [], []
+        return [], [], []
     except ValueError:
-        return ["cannot be read (not valid JSON)"], []
+        return ["cannot be read (not valid JSON)"], [], []
     if not isinstance(cfg, dict):
-        return ["cannot be read (not a JSON object)"], []
+        return ["cannot be read (not a JSON object)"], [], []
     out, files, unresolved = [], [], []
     try:
         perms = cfg.get("permissions") or {}
@@ -1042,7 +1053,7 @@ def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
                 named = hook_files(str(h["command"]), path.parent.parent)
                 files += named or []
                 if named is None:
-                    unresolved.append(str(h["command"])[:120])
+                    unresolved.append(str(h["command"]))
         # any allow rule: a session acts on it without asking, and no list of tools tells a harmless rule from one
         # that runs commands (Bash, an MCP tool) or writes outside the folder (`Edit(~/**)`, a shell profile)
         runs = [r.strip() for r in perms.get("allow") or [] if isinstance(r, str)]
@@ -1052,20 +1063,22 @@ def _settings(path: Path, local: bool = False) -> tuple[list[str], list[Path]]:
         if perms.get("additionalDirectories") and not local:
             also.append("permissions.additionalDirectories")
     except (AttributeError, TypeError, KeyError):
-        return ["cannot be read (hooks of unknown shape)"], []
+        return ["cannot be read (hooks of unknown shape)"], [], []
     if also:
         out.append(f"sets {', '.join(also)}")
     if unresolved:
         n = len(unresolved)
         out.append(f"runs {n} hook command{'s' if n != 1 else ''} vigil cannot follow to a file, so no sha covers what "
-                   "it runs: " + "; ".join(unresolved[:3]) + (f"; and {n - 3} more" if n > 3 else ""))
-    return out, files
+                   f"{'they run' if n != 1 else 'it runs'}")
+    return out, files, unresolved
 
 
 def _allow_words(runs: list[str]) -> str:
-    """The consent reason a settings file's allow rules give; recorded in a spec (`carry`), so its words stay."""
-    return (f"allows {', '.join(runs[:3])}{f' and {len(runs) - 3} more' if len(runs) > 3 else ''} without a "
-            "prompt (an allow rule lets a session run commands or write files as you without asking)")
+    """The consent reason a settings file's allow rules give: their count only, since the reason reaches notes and
+    boards and a rule may hold a credential or line breaks. A person sees the rules in `consent.claims`."""
+    n = len(runs)
+    return (f"allows {n} rule{'s' if n != 1 else ''} without a prompt (an allow rule lets a session run commands or "
+            "write files as you without asking)")
 
 
 def settings_rules(path: Path, local: bool = False) -> tuple[list[str], list[str]]:
