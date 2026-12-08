@@ -9648,7 +9648,8 @@ class RunnerTests(unittest.TestCase):
         from vigil import __version__
         (self.tmp / "home").mkdir(exist_ok=True)
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
-                   PATH=str(self.tmp / "nowhere"), HOME=str(self.tmp / "home"))  # no installed vigil: the plain line
+                   PATH=str(self.tmp / "nowhere"), HOME=str(self.tmp / "home"),
+                   VIGIL_VIGIL=str(self.tmp / "no-vigil"))  # the test sandbox names a vigil that is not there: the plain line
         out = subprocess.run([sys.executable, "-m", "vigil", "--version"], capture_output=True, text=True, env=env,
                              cwd=str(Path(__file__).resolve().parents[1])).stdout
         self.assertEqual(out.strip(), f"vigil {__version__}")
