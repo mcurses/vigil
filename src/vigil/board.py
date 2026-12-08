@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -57,12 +56,13 @@ def default_board_id(kind: str = "board") -> str:
 
 
 def vinea_bin(spec: dict | None = None) -> str:
-    """The vinea command: for a feed's run, the path its apply recorded; otherwise, and for a feed recorded before 0.7.15, looked up as before."""
-    from vigil.jobfile import recorded_tool
+    """The vinea command: for a feed's run, the path its apply recorded; otherwise, and for a feed recorded before
+    0.7.15, jobfile.resolve_tool's (the job PATH; never the caller's PATH)."""
+    from vigil.jobfile import recorded_tool, resolve_tool
 
-    found = recorded_tool(spec, "vinea") or os.environ.get("VIGIL_VINEA") or shutil.which("vinea")
+    found = recorded_tool(spec, "vinea") or resolve_tool("vinea")
     if not found:
-        raise RuntimeError("the vinea command is not on PATH: install vinea and set it up (vinea --help), then retry")
+        raise RuntimeError("the vinea command is not on the job PATH: install vinea and set it up (vinea --help), then retry")
     return found
 
 

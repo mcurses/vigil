@@ -15,7 +15,6 @@ import datetime as _dt
 import json
 import os
 import re
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -40,22 +39,14 @@ class AgentError(RuntimeError):
 
 
 def claude_bin(spec: dict | None = None) -> str:
-    """The claude command: for a job's run, the path its apply recorded; otherwise, and for a spec recorded before 0.7.15, looked up as before."""
-    from vigil.jobfile import recorded_tool
+    """The claude command: for a job's run, the path its apply recorded; otherwise, and for a spec recorded before
+    0.7.15, jobfile.resolve_tool's (the job PATH, the install places; never the caller's PATH)."""
+    from vigil.jobfile import recorded_tool, resolve_tool
 
-    recorded = recorded_tool(spec, "claude")
-    if recorded:
-        return recorded
-    env = os.environ.get("VIGIL_CLAUDE")
-    if env:
-        return env
-    found = shutil.which("claude")
-    if found:
-        return found
-    for cand in ("/opt/homebrew/bin/claude", "/usr/local/bin/claude", os.path.expanduser("~/.local/bin/claude")):
-        if os.access(cand, os.X_OK):
-            return cand
-    raise AgentError("claude not found on PATH")
+    found = recorded_tool(spec, "claude") or resolve_tool("claude")
+    if not found:
+        raise AgentError("claude not found on the job PATH or in its install places")
+    return found
 
 
 def profile_env(account: str, base: dict) -> dict:

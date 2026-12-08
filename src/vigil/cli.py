@@ -1293,11 +1293,12 @@ def version_line() -> str:
 
 
 def installed_version() -> str | None:
-    """The version of the `vigil` on PATH, when it is not this very code."""
-    import shutil
+    """The version of the installed `vigil` (on the job PATH), when it is not this very code."""
     import subprocess
 
-    exe = shutil.which("vigil")
+    from vigil.jobfile import resolve_tool
+
+    exe = resolve_tool("vigil")
     if not exe or Path(exe).resolve() == Path(sys.argv[0]).resolve():
         return None
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}  # the installed one, not this checkout again

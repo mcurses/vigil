@@ -50,7 +50,9 @@ def source_tree() -> Path:
 
 
 def _codesign() -> str:
-    return os.environ.get("VIGIL_CODESIGN") or shutil.which("codesign") or "/usr/bin/codesign"
+    from vigil.jobfile import resolve_tool
+
+    return resolve_tool("codesign") or "/usr/bin/codesign"
 
 
 def binary(kind: str) -> Path | None:

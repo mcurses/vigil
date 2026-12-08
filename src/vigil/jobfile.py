@@ -443,20 +443,24 @@ def resolve_program(argv: list[str] | None) -> list[str] | None:
     return [found, *argv[1:]] if found else argv
 
 
-TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA", "axos": "VIGIL_AXOS", "meum": "VIGIL_MEUM"}  # an override for a test or an unusual install
+# the override of each command vigil starts by name; it counts only in a test sandbox (config.sandboxed())
+TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA", "axos": "VIGIL_AXOS", "meum": "VIGIL_MEUM",
+            "vigil": "VIGIL_VIGIL", "codesign": "VIGIL_CODESIGN"}
 _TOOL_FALLBACKS = {"claude": ("/opt/homebrew/bin/claude", "/usr/local/bin/claude", "~/.local/bin/claude")}
 
 
 def resolve_tool(name: str) -> str | None:
-    """Where the command vigil starts by name (claude, vinea, axos) is, as an absolute path, or None when it is not found:
-    the override in the environment, the job PATH launchd gives, the usual install places. Never the PATH of the caller: it may
-    reach into the repository (`.`, a direnv bin folder), and a file there would become the job's tool.
+    """Where a command vigil starts by name (claude, vinea, axos, meum, vigil, codesign) is, as an absolute path, or
+    None when it is not found: the job PATH launchd gives, the usual install places. The one lookup of such a command:
+    every place that starts one asks here. Never the PATH of the caller: it may reach into the repository (`.`, a
+    direnv bin folder), and a file there would become the tool. The caller's environment chooses only inside a test
+    sandbox (config.sandboxed(), the gate VIGIL_CONFIG has), through the command's TOOL_ENV variable.
     The path is kept as found, not its real path: claude's installer updates by moving the link's target."""
     import shutil
 
     from vigil.backend import job_path
 
-    found = os.environ.get(TOOL_ENV.get(name, "")) or shutil.which(name, path=job_path())
+    found = (os.environ.get(TOOL_ENV.get(name, "")) if config.sandboxed() else None) or shutil.which(name, path=job_path())
     if not found:
         found = next((c for c in map(os.path.expanduser, _TOOL_FALLBACKS.get(name, ())) if os.access(c, os.X_OK)), None)
     return os.path.abspath(found) if found else None

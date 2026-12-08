@@ -2945,6 +2945,86 @@ class BoardTests(unittest.TestCase):
                 "tools": {"claude": "/opt/y/claude"}, "why": "w"}
         self.assertIn("claude /opt/y/claude", spec_summary(spec))
 
+    _ODD_TOOLS = {"VIGIL_CLAUDE": "/opt/y/claude", "VIGIL_VINEA": "/opt/y/vinea", "VIGIL_AXOS": "/opt/y/axos",
+                  "VIGIL_MEUM": "/opt/y/meum", "VIGIL_VIGIL": "/opt/y/vigil", "VIGIL_CODESIGN": "/opt/y/codesign"}
+
+    def test_a_tool_override_outside_the_test_sandbox_is_ignored(self):
+        """The owner's ruling, 2026-12-08: VIGIL_CLAUDE, VIGIL_VINEA, VIGIL_AXOS, VIGIL_MEUM (and VIGIL_VIGIL,
+        VIGIL_CODESIGN) choose the tool vigil starts only inside a test sandbox, the gate VIGIL_CONFIG has; outside it
+        the job PATH and the install places decide, for every lookup."""
+        from vigil import board, config, interp
+        from vigil.jobfile import resolve_tool
+
+        home = self.tmp / "home"
+        home.mkdir()
+
+        def tried(fn):
+            try:
+                return fn()
+            except (RuntimeError, agent.AgentError):
+                return None
+
+        with mock.patch.dict(os.environ, {**self._ODD_TOOLS, "HOME": str(home)}):
+            os.environ.pop("VIGIL_LAUNCHCTL")  # one sandbox variable gone: no sandbox
+            self.assertFalse(config.sandboxed())
+            for var, path in self._ODD_TOOLS.items():
+                self.assertNotEqual(resolve_tool(os.path.basename(path)), path, var)
+            self.assertNotEqual(tried(lambda: agent.claude_bin({})), "/opt/y/claude")
+            self.assertNotEqual(tried(board.vinea_bin), "/opt/y/vinea")
+            self.assertNotEqual(interp._codesign(), "/opt/y/codesign")
+            # a spec's recorded path still wins: apply recorded it
+            self.assertEqual(agent.claude_bin({"tools": {"claude": "/opt/x/claude"}}), "/opt/x/claude")
+
+    def test_a_tool_override_inside_the_test_sandbox_is_honoured(self):
+        """The same ruling's other half: the tests point vigil at stand-ins through these variables."""
+        from vigil import board, config, interp
+        from vigil.jobfile import resolve_tool
+
+        with mock.patch.dict(os.environ, self._ODD_TOOLS):
+            self.assertTrue(config.sandboxed())
+            for var, path in self._ODD_TOOLS.items():
+                self.assertEqual(resolve_tool(os.path.basename(path)), path, var)
+            self.assertEqual(agent.claude_bin({}), "/opt/y/claude")
+            self.assertEqual(board.vinea_bin(), "/opt/y/vinea")
+            self.assertEqual(interp._codesign(), "/opt/y/codesign")
+
+    def test_board_connect_does_not_start_a_vinea_from_the_callers_path(self):
+        """A vinea in a folder the caller's PATH names (`.`, a direnv bin folder) is not the one connect starts."""
+        from vigil import board
+
+        planted, home = self.tmp / "planted", self.tmp / "home"
+        planted.mkdir()
+        home.mkdir()
+        _fake_vinea(planted)
+        os.environ.pop("VIGIL_VINEA")
+        with mock.patch.dict(os.environ, {"PATH": f"{planted}:{os.environ['PATH']}", "HOME": str(home)}):
+            try:
+                found = board.vinea_bin()
+            except RuntimeError:
+                found = None
+            self.assertNotIn(str(planted), found or "")
+            with self.assertRaisesRegex(RuntimeError, "vinea command is not"):
+                board.connect("ann/mac/vigil")
+        self.assertFalse((planted / "vinea.log").exists())
+        self.assertEqual(state.installed_specs(), [])
+
+    def test_setup_does_not_start_a_claude_from_the_callers_path(self):
+        """`vigil setup`'s plugin step starts claude: never one the caller's PATH reaches first."""
+        from vigil import setup as setupmod
+
+        planted, home, code = self.tmp / "planted", self.tmp / "home", self.tmp / "code"
+        for d in (planted, home, code):
+            d.mkdir()
+        evil = planted / "claude"
+        evil.write_text("#!/bin/sh\nexit 0\n")
+        evil.chmod(0o755)
+        started = []
+        with mock.patch.dict(os.environ, {"PATH": f"{planted}:{os.environ['PATH']}", "HOME": str(home)}), \
+                mock.patch.object(setupmod, "_plugin_installed", lambda claude: started.append(claude) or True):
+            os.environ.pop("VIGIL_CLAUDE", None)
+            setupmod.plugin_step(code, tty=False)
+        self.assertFalse([c for c in started if c.startswith(str(planted))], started)
+
     def test_the_feed_cuts_every_string_to_the_schemas_limits_and_one_refusal_spares_the_rest(self):
         """A reason longer than a field takes made both feeds fail every run: every string is cut to the limit the
         component's own schema gives, with an ellipsis, and a widget the board still refuses leaves the others
@@ -3012,7 +3092,9 @@ class BoardTests(unittest.TestCase):
         os.environ.pop("VIGIL_VINEA")
         os.environ["PATH"] = str(self.tmp / "empty")
         try:
-            self.assertEqual(main(["board", "connect"]), 1)  # "the vinea command is not on PATH"
+            # the job PATH starts in ~/.local/bin: a home without vinea
+            with mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home")}):
+                self.assertEqual(main(["board", "connect"]), 1)  # "the vinea command is not on the job PATH"
         finally:
             os.environ["PATH"] = old_path
         self.assertEqual(state.installed_specs(), [])
@@ -3273,7 +3355,7 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         (code / "vigil" / ".claude-plugin" / "marketplace.json").write_text("{}")
         ours = Path(setupmod.__file__).resolve().parents[2]
         self.assertEqual(ours, setupmod.plugin_source())
-        with mock.patch("vigil.agent.claude_bin", return_value="/nonexistent/claude"):
+        with mock.patch("vigil.jobfile.resolve_tool", return_value="/nonexistent/claude"):
             text = "\n".join(setupmod.plugin_step(code, tty=False))
         self.assertIn(f"marketplace add {ours}", text)
         self.assertNotIn(str(code / "vigil"), text)
@@ -9457,8 +9539,9 @@ class RunnerTests(unittest.TestCase):
 
     def test_version_says_when_the_checkout_is_not_what_runs(self):
         from vigil import __version__
+        (self.tmp / "home").mkdir(exist_ok=True)
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"),
-                   PATH=str(self.tmp / "nowhere"))  # no installed vigil on PATH: the plain line
+                   PATH=str(self.tmp / "nowhere"), HOME=str(self.tmp / "home"))  # no installed vigil: the plain line
         out = subprocess.run([sys.executable, "-m", "vigil", "--version"], capture_output=True, text=True, env=env,
                              cwd=str(Path(__file__).resolve().parents[1])).stdout
         self.assertEqual(out.strip(), f"vigil {__version__}")
@@ -9466,6 +9549,22 @@ class RunnerTests(unittest.TestCase):
         out = subprocess.run([sys.executable, "-m", "vigil", "--version"], capture_output=True, text=True, env=env,
                              cwd=str(self.tmp)).stdout
         self.assertIn(f"vigil {__version__} is installed; this checkout is 99.0.0 and is not what runs", out)
+
+    def test_version_does_not_run_a_vigil_from_the_callers_path(self):
+        """`vigil --version` starts the installed vigil to read its version: never one the caller's PATH reaches first,
+        and outside a test sandbox not one VIGIL_VIGIL names."""
+        planted, home = self.tmp / "planted", self.tmp / "home"
+        planted.mkdir()
+        home.mkdir(exist_ok=True)
+        fake = planted / "vigil"
+        fake.write_text("#!/bin/sh\necho vigil 98.0.0\n")
+        fake.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith("VIGIL_")}
+        env.update(PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"), PATH=f"{planted}:/usr/bin:/bin",
+                   HOME=str(home), VIGIL_VIGIL=str(fake), VIGIL_STATE_DIR=str(self.tmp / "state"))
+        out = subprocess.run([sys.executable, "-m", "vigil", "--version"], capture_output=True, text=True, env=env,
+                             cwd=str(Path(__file__).resolve().parents[1])).stdout
+        self.assertNotIn("98.0.0", out)
 
     def test_one_unreadable_spec_does_not_hide_the_others(self):
         good = self.spec(["/usr/bin/true"])

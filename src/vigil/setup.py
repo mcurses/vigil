@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import os
-import shutil
 import subprocess
 import sys
 import textwrap
@@ -782,12 +781,12 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
 
 
 def plugin_step(code: Path | None, tty: bool, ask=input) -> list[str]:
-    from vigil.agent import claude_bin
+    from vigil import jobfile
 
     market = plugin_source()
     cmds = [f"claude plugin marketplace add {market or '<vigil checkout>'}", "claude plugin install vigil@vigil"]
-    claude = claude_bin()
-    if not shutil.which(claude) and not Path(claude).exists():
+    claude = jobfile.resolve_tool("claude")
+    if not claude or not Path(claude).exists():
         return ["Claude Code plugin: `claude` not found; later: " + " && ".join(cmds)]
     if market is None:
         return ["Claude Code plugin: this vigil install carries no copy of the plugin; from a vigil checkout: " + " && ".join(cmds)]
