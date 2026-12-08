@@ -61,6 +61,17 @@ class LandscapeTests(unittest.TestCase):
                     hits.append(f"{f}: {pat}")
         self.assertEqual(hits, [])
 
+    def test_every_source_file_compiles_on_the_oldest_python_pyproject_allows(self):
+        """pyproject says Python 3.11 or newer: an f-string nesting its own quotes parses only on 3.12. Checked with a
+        3.11 where one is installed; compile() only, so nothing is written next to the sources."""
+        py311 = Path("/opt/homebrew/bin/python3.11")
+        if not os.access(py311, os.X_OK):
+            self.skipTest(f"no {py311}")
+        src = sorted(str(p) for p in (Path(__file__).resolve().parents[1] / "src").rglob("*.py"))
+        res = subprocess.run([str(py311), "-I", "-c", "import sys\nfor f in sys.argv[1:]:\n"
+                              "    compile(open(f, 'rb').read(), f, 'exec')", *src], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
 
 class UpgradeCheckTests(unittest.TestCase):
     def test_the_checkout_names_the_job_files_the_upgrade_would_refuse(self):

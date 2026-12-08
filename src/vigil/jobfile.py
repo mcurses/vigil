@@ -684,7 +684,7 @@ def changed_program_files(spec: dict) -> list[tuple[str, str | None]]:
 def changed_programs(spec: dict) -> str | None:
     """The recorded programs whose bytes changed since apply, in one sentence; None when all are as recorded, or none
     is recorded (an older vigil's spec, until the tick records it). A run of any job refuses while it says something."""
-    changed = [f"{f} ({'gone' if now is None else f'sha {now[:12]}, not {spec['programs'][f][:12]}'})"
+    changed = [f"{f} ({'gone' if now is None else 'sha ' + now[:12] + ', not ' + spec['programs'][f][:12]})"
                for f, now in changed_program_files(spec)]
     if not changed:
         return None
