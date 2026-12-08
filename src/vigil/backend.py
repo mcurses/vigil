@@ -200,6 +200,21 @@ def job_path() -> str:
     return f"{os.path.expanduser('~')}/.local/bin:{DEFAULT_PATH}"
 
 
+_SYSTEM_PLACES = {"git": ("/usr/bin/git",), "ps": ("/bin/ps", "/usr/bin/ps")}
+
+
+def system_tool(name: str) -> str:
+    """The absolute path of a system command vigil starts (git, ps): the job PATH, else where the system keeps it.
+    Never the caller's PATH, which may reach into the repository (`.`, a direnv bin folder)."""
+    import shutil
+
+    found = shutil.which(name, path=job_path())
+    if found:
+        return os.path.abspath(found)
+    places = _SYSTEM_PLACES[name]
+    return next((c for c in places if os.access(c, os.X_OK)), places[0])
+
+
 # The names a process of the job's user keeps from the environment it was started in: a session's allowlist
 # (runner._session_env) and, for a run vigil starts itself, what the scheduler would have supplied.
 ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TZ", "TERM")

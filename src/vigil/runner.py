@@ -328,10 +328,12 @@ def _proc_start(pid: int) -> str | None:
     process got after the recorded one died is never signalled or reported as this job's. ps writes it in the caller's
     locale and time zone, so it runs in one fixed environment (the C locale, the system zone), the one launchd gives the
     wrapper that records it: a shell with another LANG or TZ would read every running job as gone otherwise."""
+    from vigil import backend
+
     env = {k: v for k, v in os.environ.items() if not (k == "LANG" or k == "TZ" or k.startswith("LC_"))}
     env["LC_ALL"] = "C"
     try:
-        res = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, env=env)
+        res = subprocess.run([backend.system_tool("ps"), "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10, env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return res.stdout.strip() or None
@@ -887,7 +889,7 @@ def _ours(pid: int, start: str | None, spec: dict, child_of: int | None = None) 
     if not _same_process(pid, start):
         return False
     try:
-        res = subprocess.run(["ps", "-ww", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True,
+        res = subprocess.run([backend.system_tool("ps"), "-ww", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True,
                              timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return False

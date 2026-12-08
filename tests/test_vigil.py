@@ -5109,12 +5109,8 @@ class SyncTests(unittest.TestCase):
         self.assertTrue(f["detail"].startswith("not as committed: vigil/jobs.toml: git failed: "), f["detail"])
         self.assertNotIn("no repository", f["detail"])
         self.assertEqual(state.installed_specs("demo"), [])
-        old_path = os.environ["PATH"]
-        os.environ["PATH"] = str(self.tmp)  # no git at all
-        try:
+        with mock.patch.object(backend, "system_tool", return_value=str(self.tmp / "no-git")):  # no git at all
             self.assertEqual(sync.run_once()["folders"][0]["state"], "uncommitted")
-        finally:
-            os.environ["PATH"] = old_path
         self.assertEqual(state.installed_specs("demo"), [])
 
     def test_committed_file_is_applied_and_the_rest_is_reported(self):
@@ -12645,3 +12641,25 @@ class CallerEnvironmentOutsideTheSandboxTests(unittest.TestCase):
             self.assertTrue(config.sandboxed())
             self.assertEqual(protect._sudo(), [str(self.planted)])
             self.assertEqual(protect.managed_dir(), managed)
+
+    def test_demo_git_and_ps_come_from_the_system_not_from_a_dot_on_the_caller_path(self):
+        from vigil import backend, gitcmd, runner
+
+        bin_dir = self.tmp / "bin"
+        bin_dir.mkdir()
+        for name in ("git", "ps"):
+            f = bin_dir / name
+            f.write_text(f"#!/bin/sh\ntouch {self.tmp}/ran-{name}\n")
+            f.chmod(0o755)
+        old = os.getcwd()
+        os.chdir(bin_dir)
+        self.addCleanup(os.chdir, old)
+        with mock.patch.dict(os.environ, {"PATH": ".:" + os.environ["PATH"], "CLAUDECODE": ""}):
+            gitcmd.git(self.tmp, "--version", capture_output=True, text=True)
+            runner._proc_start(os.getpid())
+            runner._ours(os.getpid(), "x", {})
+            config.under_claude()
+        self.assertFalse((self.tmp / "ran-git").exists())
+        self.assertFalse((self.tmp / "ran-ps").exists())
+        self.assertEqual(backend.system_tool("git")[0], "/")
+        self.assertEqual(backend.system_tool("ps")[0], "/")

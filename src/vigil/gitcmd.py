@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import subprocess
 
+from vigil import backend
+
 SAFE = ("-c", "safe.bareRepository=explicit", "-c", "core.fsmonitor=false")
 
 
 def git(root, *args: str, **kw) -> subprocess.CompletedProcess:
     """`git -C root <SAFE> args`, run with subprocess.run(**kw) (capture_output, text, timeout, input, env as given)."""
-    return subprocess.run(["git", "-C", str(root), *SAFE, *args], **kw)
+    return subprocess.run([backend.system_tool("git"), "-C", str(root), *SAFE, *args], **kw)

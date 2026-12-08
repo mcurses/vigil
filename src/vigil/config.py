@@ -203,6 +203,12 @@ def consented(folder) -> bool:
     return want in _provisional or any(_real(p) == want for p in _trusted_roots())
 
 
+def _system_ps() -> str:
+    from vigil import backend
+
+    return backend.system_tool("ps")
+
+
 def under_claude() -> bool:
     """Whether this process runs inside a Claude Code session: CLAUDECODE in the environment, or a process named
     claude among its ancestors (a `!` command and the Bash tool are its children). A process that leaves both behind
@@ -213,7 +219,7 @@ def under_claude() -> bool:
     while pid > 1 and pid not in seen:
         seen.add(pid)
         try:
-            out = subprocess.run(["ps", "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True,
+            out = subprocess.run([_system_ps(), "-o", "ppid=,comm=", "-p", str(pid)], capture_output=True, text=True,
                                  timeout=5).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             return False
