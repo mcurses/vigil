@@ -38,8 +38,11 @@ def home() -> Path:
 
 
 def source_tree() -> Path:
-    """The interpreter vigil runs with, as a whole installation (bin/, lib/): the copies are made from it."""
-    env = os.environ.get("VIGIL_INTERPRETER_SOURCE")
+    """The interpreter vigil runs with, as a whole installation (bin/, lib/): the copies are made from it. A test may
+    name another through VIGIL_INTERPRETER_SOURCE, only inside a test sandbox (config.sandboxed())."""
+    from vigil import config
+
+    env = os.environ.get("VIGIL_INTERPRETER_SOURCE") if config.sandboxed() else None
     if env:
         return Path(env)
     exe = Path(sys.executable).resolve()

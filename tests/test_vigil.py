@@ -3003,6 +3003,8 @@ class BoardTests(unittest.TestCase):
             self.assertNotEqual(tried(lambda: agent.claude_bin({})), "/opt/y/claude")
             self.assertNotEqual(tried(board.vinea_bin), "/opt/y/vinea")
             self.assertNotEqual(interp._codesign(), "/opt/y/codesign")
+            os.environ["VIGIL_INTERPRETER_SOURCE"] = "/opt/y/python"  # the tree vigil copies as the granted interpreter
+            self.assertNotEqual(tried(interp.source_tree), Path("/opt/y/python"))
             # a spec's recorded path still wins: apply recorded it
             self.assertEqual(agent.claude_bin({"tools": {"claude": "/opt/x/claude"}}), "/opt/x/claude")
 

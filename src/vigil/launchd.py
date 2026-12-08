@@ -43,7 +43,7 @@ def notes() -> list[str]:
 
 
 def _launchctl() -> str:
-    return os.environ.get("VIGIL_LAUNCHCTL") or "launchctl"
+    return os.environ.get("VIGIL_LAUNCHCTL") or "/bin/launchctl"  # never a launchctl from the caller's PATH
 
 
 def _domain() -> str:
