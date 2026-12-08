@@ -43,7 +43,10 @@ def notes() -> list[str]:
 
 
 def _launchctl() -> str:
-    return os.environ.get("VIGIL_LAUNCHCTL") or "/bin/launchctl"  # never a launchctl from the caller's PATH
+    from vigil import config
+
+    # never a launchctl from the caller's PATH or environment; a test sandbox names its stand-in
+    return (os.environ.get("VIGIL_LAUNCHCTL") if config.sandboxed() else None) or "/bin/launchctl"
 
 
 def _domain() -> str:

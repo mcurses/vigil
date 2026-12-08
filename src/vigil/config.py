@@ -92,7 +92,7 @@ def tell_owner_on_failure() -> bool:
 
 
 def usage_command() -> list[str] | None:
-    env = os.environ.get("VIGIL_USAGE_COMMAND")
+    env = os.environ.get("VIGIL_USAGE_COMMAND") if sandboxed() else None  # the caller's choice: a test sandbox only
     if env is not None:
         return shlex.split(env) or None
     cmd = load().get("usage_command")

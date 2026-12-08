@@ -12580,3 +12580,68 @@ class GitCommandTests(unittest.TestCase):
         for p in src.glob("*.py"):
             if p.name != "gitcmd.py":
                 self.assertNotIn('["git"', p.read_text(), p.name)
+
+
+from vigil import config  # noqa: E402
+
+
+class CallerEnvironmentOutsideTheSandboxTests(unittest.TestCase):
+    """A variable of the caller's that names a program vigil starts (or a folder a root-run write goes to) counts only in
+    a test sandbox: `config.sandboxed()`. Outside it the system's own program runs, whatever the environment says."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.planted = self.tmp / "planted"
+        self.planted.write_text("#!/bin/sh\ntouch " + str(self.tmp / "ran") + "\n")
+        self.planted.chmod(0o755)
+
+    def not_a_sandbox(self, **env):
+        """Only the named variables, none of the state and unit folders: no sandbox."""
+        drop = ("VIGIL_STATE_DIR", "VIGIL_LAUNCH_AGENTS_DIR", "VIGIL_SYSTEMD_USER_DIR", "VIGIL_LAUNCHCTL",
+                "VIGIL_SYSTEMCTL", "VIGIL_USAGE_COMMAND", "VIGIL_SUDO", "VIGIL_MANAGED_DIR")
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        for k in drop:
+            if k not in env:
+                os.environ.pop(k, None)
+        self.assertFalse(config.sandboxed())
+
+    def test_ann_launchctl_alone_in_the_environment_is_not_run(self):
+        from vigil import launchd
+
+        self.not_a_sandbox(VIGIL_LAUNCHCTL=str(self.planted))
+        self.assertEqual(launchd._launchctl(), "/bin/launchctl")
+
+    def test_bob_systemctl_alone_in_the_environment_is_not_run(self):
+        from vigil import systemd
+
+        self.not_a_sandbox(VIGIL_SYSTEMCTL=str(self.planted))
+        self.assertEqual(systemd._systemctl(), "/usr/bin/systemctl")
+
+    def test_cid_the_usage_command_of_the_environment_is_not_run_outside_a_sandbox(self):
+        self.not_a_sandbox(VIGIL_USAGE_COMMAND=str(self.planted))
+        self.assertIsNone(config.usage_command())
+
+    def test_cid_the_usage_command_of_the_environment_is_honoured_in_a_sandbox(self):
+        with mock.patch.dict(os.environ, {"VIGIL_USAGE_COMMAND": str(self.planted)}):
+            self.assertTrue(config.sandboxed())
+            self.assertEqual(config.usage_command(), [str(self.planted)])
+
+    def test_shop_sudo_and_its_managed_folder_of_the_environment_count_only_in_a_sandbox(self):
+        from vigil import protect
+
+        managed = self.tmp / "managed"
+        self.not_a_sandbox(VIGIL_SUDO=str(self.planted), VIGIL_MANAGED_DIR=str(managed))
+        self.assertEqual(protect._sudo(), ["/usr/bin/sudo"])
+        self.assertNotEqual(protect.managed_dir(), managed)
+        self.assertNotIn(str(self.tmp), str(protect.target()))
+
+    def test_shop_sudo_and_its_managed_folder_are_honoured_in_a_sandbox(self):
+        from vigil import protect
+
+        managed = self.tmp / "managed"
+        with mock.patch.dict(os.environ, {"VIGIL_SUDO": str(self.planted), "VIGIL_MANAGED_DIR": str(managed)}):
+            self.assertTrue(config.sandboxed())
+            self.assertEqual(protect._sudo(), [str(self.planted)])
+            self.assertEqual(protect.managed_dir(), managed)

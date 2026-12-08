@@ -46,7 +46,9 @@ def units_dir() -> Path:
 
 
 def _systemctl() -> str:
-    return os.environ.get("VIGIL_SYSTEMCTL") or "/usr/bin/systemctl"
+    from vigil import config
+
+    return (os.environ.get("VIGIL_SYSTEMCTL") if config.sandboxed() else None) or "/usr/bin/systemctl"
 
 
 def _parts(label: str) -> tuple[str, str]:

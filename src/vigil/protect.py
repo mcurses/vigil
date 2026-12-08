@@ -21,8 +21,9 @@ class ProtectError(RuntimeError):
 
 
 def managed_dir() -> Path | None:
-    """Claude Code's managed-settings folder. $VIGIL_MANAGED_DIR names it in a test, where no sudo runs for real."""
-    env = os.environ.get("VIGIL_MANAGED_DIR")
+    """Claude Code's managed-settings folder. $VIGIL_MANAGED_DIR names it in a test sandbox only, where no sudo runs
+    for real: elsewhere the caller's environment would choose where a root-written file goes."""
+    env = os.environ.get("VIGIL_MANAGED_DIR") if config.sandboxed() else None
     if env:
         return Path(env)
     if sys.platform == "darwin":
@@ -40,9 +41,9 @@ def target() -> Path:
 
 
 def _sudo() -> list[str]:
-    """`sudo`; a stand-in only together with a managed folder of a test's own, so one variable never hands out root."""
-    stand_in = os.environ.get("VIGIL_SUDO")
-    return shlex.split(stand_in) if stand_in and os.environ.get("VIGIL_MANAGED_DIR") else ["sudo"]
+    """/usr/bin/sudo; a stand-in only in a test sandbox, so a variable of the caller's never hands out root."""
+    stand_in = os.environ.get("VIGIL_SUDO") if config.sandboxed() else None
+    return shlex.split(stand_in) if stand_in else ["/usr/bin/sudo"]
 
 
 def claude_folders() -> list[Path]:
