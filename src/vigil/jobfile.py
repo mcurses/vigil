@@ -466,6 +466,16 @@ def resolve_tool(name: str) -> str | None:
     return os.path.abspath(found) if found else None
 
 
+def tools_off_path(spec: dict | None) -> list[tuple[str, str]]:
+    """[(name, path)] of the recorded tools whose folder is none of the job PATH's (an install place, a test's
+    override): the apply screen names each, so a tool from an unusual folder is seen before the yes."""
+    from vigil.backend import job_path
+
+    folders = {os.path.abspath(d) for d in job_path().split(os.pathsep) if d}
+    return [(n, p) for n, p in sorted(((spec or {}).get("tools") or {}).items())
+            if p and os.path.dirname(os.path.abspath(p)) not in folders]
+
+
 def recorded_tool(spec: dict | None, name: str) -> str | None:
     """The path apply recorded for a command this job's run starts; None for a spec without one (an older vigil's,
     or one where apply did not find it), whose run looks the name up as before."""

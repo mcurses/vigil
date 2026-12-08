@@ -125,6 +125,11 @@ def _plan_rows(s, plan, home: str | None, verbose: bool) -> None:
         rows.append([_job_name(c, home), view["kind"], when, plain_text(last, 4000)])
     if rows:
         s.table(kinds, rows)
+    from vigil.jobfile import tools_off_path
+
+    for c in shown:  # a tool from outside the job PATH's folders, one line each, also without -v
+        for name, path in tools_off_path(c.spec) if c.action != "remove" else ():
+            s.detail(plain_text(f"{_job_name(c, home)} starts {name} from {path}, outside the job PATH", 4000))
     same = sum(1 for c in plan.changes if c.action == "unchanged" and c.detail != "builtin")
     if same and not verbose:
         s.more(f"{same} unchanged")

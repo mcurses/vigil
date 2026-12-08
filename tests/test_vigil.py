@@ -857,6 +857,37 @@ class ApplyTests(unittest.TestCase):
         (change,) = applymod.plan(self.jobs(script)).changes
         self.assertFalse(change.runs_new_code)
 
+    def test_the_plain_apply_screen_names_a_tool_outside_the_job_path(self):
+        """The owner's ruling, 2026-12-08: a recorded tool whose folder is none of the job PATH's is named on the plain
+        apply screen, not only under -v."""
+        os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
+        (self.tmp / ".claude-p").mkdir()
+        (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        odd = self.tmp / "odd" / "claude"
+        odd.parent.mkdir()
+        odd.write_text("#!/bin/sh\n")
+        odd.chmod(0o755)
+        self.jobs("""
+            project = "demo"
+            [job.crit]
+            kind = "agent"
+            brief = "round.md"
+            profile = "p"
+            permission = "plan"
+            at = "03:00"
+            host = "any"
+            owner = "role:po"
+            why = "w"
+        """)
+        try:
+            with mock.patch.dict(os.environ, {"VIGIL_CLAUDE": str(odd)}):
+                _code, out, err = self._apply_here()
+        finally:
+            os.environ.pop("CLAUDE_PROFILE_HOME", None)
+        lines = [l for l in (out + err).splitlines() if str(odd) in l]
+        self.assertEqual(len(lines), 1, out + err)
+        self.assertIn("outside the job PATH", lines[0])
+
     def test_a_changed_tool_path_is_new_code(self):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         (self.tmp / ".claude-p").mkdir()
@@ -11912,7 +11943,10 @@ class ConsentScreenTests(unittest.TestCase):
         (home / ".claude.json").write_text("{}")
         self.code = home / "code"
         self.code.mkdir()
-        for k, v in {"HOME": str(home), "CLAUDE_PROFILE_HOME": str(home)}.items():
+        # the stand-in claude (never started) lies in the job PATH's ~/.local/bin, so the pinned screens carry no line
+        # for a tool from outside it
+        for k, v in {"HOME": str(home), "CLAUDE_PROFILE_HOME": str(home),
+                     "VIGIL_CLAUDE": str(home / ".local" / "bin" / "claude")}.items():
             self._old.setdefault(k, os.environ.get(k))
             os.environ[k] = v
         from vigil import interp
