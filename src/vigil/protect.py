@@ -133,8 +133,14 @@ def status_line() -> str | None:
             "changed": "changed since vigil wrote it (vigil protect)", None: None}[st]
 
 
+ROOT_PATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+
 def _run_sudo(script: str, args: list[str], stdin: bytes | None = None) -> None:
-    res = subprocess.run([*_sudo(), "sh", "-c", script, "vigil-protect", *args], input=stdin)
+    """Runs script as root: /bin/sh, and a fixed PATH set before the script's first word, so install, cat, chmod, mv
+    and rm are the system's, whatever PATH the caller's environment or sudo's settings hand on."""
+    res = subprocess.run([*_sudo(), "/bin/sh", "-c", f"PATH={ROOT_PATH}; export PATH; {script}", "vigil-protect", *args],
+                         input=stdin)
     if res.returncode != 0:
         raise ProtectError(f"sudo failed (exit {res.returncode}); nothing was changed that vigil can vouch for")
 

@@ -11396,6 +11396,32 @@ class ProtectTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(self.target.exists())
 
+    def test_the_root_scripts_start_bin_sh_with_a_fixed_path(self):
+        """The scripts sudo runs as root name /bin/sh and set PATH first, so install, cat, chmod, mv and rm are the
+        system's, not ones a folder on the caller's PATH holds."""
+        record = self.tmp / "argv.jsonl"
+        sudo = self.tmp / "recording-sudo"
+        sudo.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                        f"open({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                        "os.execvp(sys.argv[1], sys.argv[1:])\n")
+        sudo.chmod(0o755)
+        planted = self.tmp / "planted"
+        planted.mkdir()
+        for name in ("sh", "install", "cat", "chmod", "mv", "rm"):
+            (planted / name).write_text(f"#!/bin/sh\ntouch {self.tmp}/planted-ran\nexit 0\n")
+            (planted / name).chmod(0o755)
+        with mock.patch.dict(os.environ, {"VIGIL_SUDO": str(sudo), "PATH": f"{planted}:{os.environ['PATH']}"}):
+            self.run_cli("protect")
+            self.assertTrue(self.target.exists())
+            self.run_cli("protect", "off")
+        calls = [json.loads(l) for l in record.read_text().splitlines()]
+        self.assertEqual(len(calls), 2)
+        for argv in calls:
+            self.assertEqual(argv[:2], ["/bin/sh", "-c"], argv)
+            self.assertTrue(argv[2].startswith("PATH=/usr/bin:/bin:/usr/sbin:/sbin; export PATH; "), argv[2])
+        self.assertFalse((self.tmp / "planted-ran").exists())
+        self.assertFalse(self.target.exists())
+
     def test_the_states_in_status(self):
         from vigil import protect
 
