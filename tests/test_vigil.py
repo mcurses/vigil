@@ -2081,7 +2081,8 @@ class ApplyTests(unittest.TestCase):
                           f"open({str(self.tmp / 'axoscheck.log')!r}, 'a').write(json.dumps(sys.argv[1:] + [__import__('os').getcwd()]) + '\\n')\n"
                           f"print({says!r})\nsys.exit({code})\n")
         script.chmod(0o755)
-        board.connect("ann/mac/vigil")
+        with mock.patch.dict(os.environ, {"VIGIL_VINEA": str(_fake_vinea(self.tmp))}):  # never the real vinea
+            board.connect("ann/mac/vigil")
         feed = state.read_spec("this-mac", "board-feed")
         feed["tools"]["axos"] = str(script)
         state.write_spec(feed)
@@ -4774,6 +4775,9 @@ class SyncTests(unittest.TestCase):
 
         self.commit(self.JOB)
         sync.run_once()
+        vinea = mock.patch.dict(os.environ, {"VIGIL_VINEA": str(_fake_vinea(self.tmp))})  # never the real vinea
+        vinea.start()
+        self.addCleanup(vinea.stop)
         self.assertEqual(main(["fleet", "connect", "--board", "ann/mac/fleet"]), 0)
         fs = state.read_spec("this-mac", "fleet-feed")
         unmarked = {k: v for k, v in fs.items() if k not in ("default_every", "every_set")}
@@ -6723,8 +6727,12 @@ class AgentRunTests(unittest.TestCase):
         fake = self.tmp / "claude"
         fake.write_text(FAKE_CLAUDE.format(python=sys.executable, dir=str(self.tmp)))
         fake.chmod(0o755)
+        (self.tmp / "sandbox").mkdir()
         self.env = {
             "VIGIL_STATE_DIR": str(self.tmp / "state"),
+            # a test sandbox: only there does VIGIL_CLAUDE choose the claude vigil starts
+            "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+            "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp / "sandbox")),
             "VIGIL_CLAUDE": str(fake),
             "VIGIL_AGENT_POLL_S": "0.05",
             "CLAUDE_PROFILE_HOME": str(self.tmp),
