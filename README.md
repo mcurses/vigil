@@ -690,6 +690,17 @@ line when a hold is open or one closed in the last 7 days ("waited for you: 2 ho
 4 holds, 31h, 212 refused runs"), and "Needs a look" on both boards carries the same words as one item; on a quiet
 week neither shows anything. `vigil status --json` has it as `holds`. The record changes nothing about what a run does.
 
+## What vigil defends against, and what it does not
+
+A scheduled run is defended. What starts it, the tools it runs (claude, vinea, axos, meum, git, ps, launchctl) and the
+files `vigil apply` installs come from the job PATH and the install places, and from what the person approved. They
+never come from the environment of whoever last typed a command. A command the person types is not defended against an
+environment their own shell set: an allowed `.envrc`, a mise file, or an `env` block in their settings. Whoever can set
+that already runs code as the person, so vigil adds no protection there. The `VIGIL_*` variables that choose a tool or
+a stand-in count only inside a test sandbox (`config.sandboxed()`), so they cannot carry such a choice into a scheduled
+run either. A security read lists a case of the typed-command kind as known. It is a finding only when it reaches a
+scheduled run or what apply installs.
+
 ## Tests
 
 ```sh
