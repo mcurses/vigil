@@ -2588,6 +2588,8 @@ def _fake_vinea(dirpath: Path) -> Path:
             stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
             f.write(json.dumps({{"argv": sys.argv[1:], "stdin": stdin_text}}) + '\\n')
         refused = (here / "refuse.txt").read_text().split() if (here / "refuse.txt").exists() else []
+        if (here / "down.txt").exists() and sys.argv[1] in (here / "down.txt").read_text().split():
+            sys.exit("vinea " + sys.argv[1] + " failed: https://vinea.example unreachable: Unable to connect")
         if sys.argv[1] == "push" and sys.argv[3] in refused:
             sys.exit("vinea push failed: props: refused")
         revs = json.loads((here / "revs.json").read_text()) if (here / "revs.json").exists() else {{}}
@@ -2984,6 +2986,24 @@ class BoardTests(unittest.TestCase):
         self.assertEqual(board.fit({"figures": [{"value": 12345678901234567890}]}, summary_schema)["figures"][0]["value"],
                          12345678901234567890)
         self.assertEqual(board.fit("abc", {}), "abc")
+
+    def test_an_unreachable_server_stops_the_feed_after_the_first_failed_push(self):
+        from vigil import board
+        (self.tmp / "down.txt").write_text("push")  # the events read still answers
+        with self.assertRaisesRegex(RuntimeError, r"^https://vinea\.example unreachable; \d+ widgets not pushed$") as cm:
+            board.feed("ann/mac/vigil")
+        pushes = [c for c in self.calls() if c["argv"][0] == "push"]
+        self.assertEqual(len(pushes), 1, pushes)  # not one per widget
+        n = int(re.search(r"; (\d+) widgets", str(cm.exception)).group(1))
+        self.assertGreater(n, 1)
+
+    def test_an_unreachable_server_at_the_events_read_pushes_nothing(self):
+        from vigil import board
+        (self.tmp / "down.txt").write_text("push events")
+        with mock.patch("vigil.press.handle", side_effect=RuntimeError("vinea events failed: https://vinea.example unreachable: Unable to connect")):
+            with self.assertRaisesRegex(RuntimeError, r"^https://vinea\.example unreachable; \d+ widgets not pushed$"):
+                board.feed("ann/mac/vigil")
+        self.assertEqual([c for c in self.calls() if c["argv"][0] == "push"], [])
 
     def test_without_vinea(self):
         from vigil.cli import main

@@ -13,6 +13,7 @@ import getpass
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -616,6 +617,7 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
     now = state.now()
     data = statusmod.collect()
     spec = connected(kind)
+    down = None  # the server's address once it did not answer: the rest of this run's pushes would only wait it out
     try:  # the presses on the list since the last run, each acted on once or refused on its item (press.py)
         lines = press.handle(kind, board_id, spec, data, now)
         for line in lines:
@@ -624,6 +626,7 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
             data = statusmod.collect()  # what a press changed shows at once
     except (RuntimeError, ValueError, OSError) as e:
         print(f"vigil: presses not read: {e}", file=sys.stderr)
+        down = down or _unreachable(e)
     try:  # the owner of a job that keeps failing hears of it, from this feed only (press.tell_owners)
         for line in press.tell_owners(kind, data, now, spec):
             print(line)
@@ -640,6 +643,8 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
     every_s = (spec or {}).get("schedule", {}).get("every_s") or KINDS[kind]["every_s"]
     out, failed, schemas = [], [], {}
     for key, (component, props, *rest) in made.items():
+        if down:
+            continue
         args = ["push", board_id, key, "--type", component]
         if rest:  # a widget the definition does not list, or one whose place the feed sets: layout on the push
             args += _push_flags(rest[0], ttl_s=2 * every_s + 60)
@@ -649,7 +654,9 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
             pushed = fit(props, schemas[component])
             _vinea(args, stdin=json.dumps(pushed), spec=spec)
         except RuntimeError as e:
-            failed.append(f"{key}: {e}")
+            down = _unreachable(e)
+            if not down:
+                failed.append(f"{key}: {e}")
             continue
         out.append(key)
         if key == press.LIST_KEY:  # the revision a press must carry, and the item keys it may name
@@ -657,9 +664,19 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
             press.retire_old(kind, board_id, spec)
     if kind == "board":
         _retire_cards(board_id, [k for k in made if k.startswith("job-")], spec)
+    if down:
+        left = len(made) - len(out)
+        raise RuntimeError(f"{down} unreachable; {left} widget{'s' * (left != 1)} not pushed")
     if failed:
         raise RuntimeError(f"{len(failed)} of {len(made)} widgets not pushed: " + "; ".join(failed))
     return out
+
+
+def _unreachable(e: Exception) -> str | None:
+    """The server's address when vinea's error says it could not be reached ("vinea push failed: https://x unreachable:
+    Unable to connect"); None for any other error, which concerns one widget only."""
+    m = re.search(r"(\S+) unreachable\b", str(e))
+    return m.group(1) if m else None
 
 
 def _props_schema(component: str, spec: dict | None = None) -> dict:
