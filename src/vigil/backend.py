@@ -197,7 +197,9 @@ def write_launcher(spec: dict) -> Path:
 
 def job_path() -> str:
     """The PATH a job runs with; apply resolves a bare program name on it once (jobfile.resolve_program)."""
-    return f"{os.path.expanduser('~')}/.local/bin:{DEFAULT_PATH}"
+    from vigil import config
+
+    return f"{config._account_home()}/.local/bin:{DEFAULT_PATH}"
 
 
 _SYSTEM_PLACES = {"git": ("/usr/bin/git",), "ps": ("/bin/ps", "/usr/bin/ps")}

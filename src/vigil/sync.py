@@ -97,7 +97,7 @@ def last_report() -> dict | None:
 def _roots() -> list[Path]:
     """Every folder whose committed job file the tick applies: trusted_roots, then follow_scripts (`vigil trust
     --scripts`)."""
-    return list(dict.fromkeys(Path(os.path.expanduser(r)).resolve() for r in (config.trusted() + config.follow_scripts())))
+    return list(dict.fromkeys(Path(config.expand(r)).resolve() for r in (config.trusted() + config.follow_scripts())))
 
 
 def consent_of(root) -> str:
@@ -147,26 +147,26 @@ def folder_hold(root) -> str | None:
     undone = _undone_folder(root)
     if undone:
         return (f"{undone}: the folder follows nothing and none of its jobs runs until your `vigil apply` in "
-                f"{Path(os.path.expanduser(str(root))).resolve()} on a terminal")
+                f"{Path(config.expand(str(root))).resolve()} on a terminal")
     return pulled_hold(root)
 
 
 def _undone_folder(root) -> str | None:
     """The reason `vigil undo <folder>` held this folder with, or None."""
-    held = (state.read_json(_folder_holds_path()) or {}).get(str(Path(os.path.expanduser(str(root))).resolve()))
+    held = (state.read_json(_folder_holds_path()) or {}).get(str(Path(config.expand(str(root))).resolve()))
     return held.get("reason") if isinstance(held, dict) and isinstance(held.get("reason"), str) else None
 
 
 def hold_folder(root, reason: str) -> None:
     data = state.read_json(_folder_holds_path()) or {}
-    data[str(Path(os.path.expanduser(str(root))).resolve())] = {"reason": reason, "at": state.iso(state.now())}
+    data[str(Path(config.expand(str(root))).resolve())] = {"reason": reason, "at": state.iso(state.now())}
     state.write_json(_folder_holds_path(), data)
 
 
 def release_folders(roots) -> None:
     """The person's terminal `vigil apply` in a folder ends its `vigil undo <folder>` hold."""
     data = state.read_json(_folder_holds_path()) or {}
-    keys = {str(Path(os.path.expanduser(str(r))).resolve()) for r in roots if r}
+    keys = {str(Path(config.expand(str(r))).resolve()) for r in roots if r}
     if keys & set(data):
         state.write_json(_folder_holds_path(), {k: v for k, v in data.items() if k not in keys})
 
@@ -184,7 +184,7 @@ def pulled_hold(root) -> str | None:
     hold in words while what HEAD holds reached it by pull, merge or rebase since the commit vigil last recorded
     (`arrival`); None otherwise. The hold is the folder's: a pulled file may be a helper a job sources or imports,
     which vigil does not record, so which job it touches cannot be told."""
-    root = Path(os.path.expanduser(str(root))).resolve()
+    root = Path(config.expand(str(root))).resolve()
     held = _waiting_pull(root)
     if held is None:
         return None
@@ -214,7 +214,7 @@ def pulled_detail(root) -> dict | None:
     """What the person approves when a pull is held (`pulled_hold`): {"how": the reflog kinds in words, "files": one
     entry per file the entries not made here changed (`_file_entries`), by its path in the repository at "top",
     "unknown": why git cannot name the files, or None}; None when no pull is held. The same judge as `pulled_hold`, so the screen and the hold never disagree."""
-    root = Path(os.path.expanduser(str(root))).resolve()
+    root = Path(config.expand(str(root))).resolve()
     held = _waiting_pull(root)
     if held is None:
         return None
@@ -320,7 +320,7 @@ def own_code_entries(root, old: dict | None, new: dict | None) -> list[dict]:
     base. Paths are shown relative to the folder."""
     from vigil.jobfile import _sha
 
-    root = Path(os.path.expanduser(str(root))).resolve() if root else None
+    root = Path(config.expand(str(root))).resolve() if root else None
     old, new = old or {}, new or {}
     out = []
     for f in sorted(set(old) | set(new)):
@@ -544,7 +544,7 @@ def heads_now(roots) -> dict:
     """The commit each folder is at now, by resolved path: what an apply judges, to record exactly that later."""
     out = {}
     for r in roots:
-        root = str(Path(os.path.expanduser(str(r))).resolve())
+        root = str(Path(config.expand(str(r))).resolve())
         if sha := _head(Path(root)):
             out[root] = sha
     return out
@@ -650,7 +650,7 @@ def _patch_id(root: Path, diff: str) -> str | None:
 def picks(root) -> bool:
     """Whether the tick applies the job file of this folder: the test run_once makes, a folder of trusted_roots
     itself (not one under or above it) that holds vigil/jobs.toml."""
-    folder = Path(os.path.expanduser(str(root))).resolve()
+    folder = Path(config.expand(str(root))).resolve()
     try:
         roots = _roots()
     except config.ConfigError:
@@ -899,7 +899,7 @@ def _pulled_paths(root: Path, ranges: list[tuple[str, str]]) -> set[str]:
 def remote_url(root) -> str | None:
     """The URL the folder pulls from: its branch's upstream remote, else `origin`, else its one remote; without the
     credentials a URL may carry (`https://user:token@host/...` reads `https://host/...`). None without a remote."""
-    root = Path(os.path.expanduser(str(root)))
+    root = Path(config.expand(str(root)))
     try:
         names = _git(root, "remote").stdout.split()
         if not names:
@@ -1486,7 +1486,7 @@ def attention(report: dict | None) -> list[dict]:
 
 
 def _short(path: str) -> str:
-    home = str(Path.home())
+    home = str(config._account_home())
     return "~" + path[len(home):] if path.startswith(home + "/") else path
 
 

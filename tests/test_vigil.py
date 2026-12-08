@@ -888,6 +888,68 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(len(lines), 1, out + err)
         self.assertIn("outside the job PATH", lines[0])
 
+    def test_a_moved_home_at_apply_chooses_no_tool_and_no_job_path(self):
+        """The security read of 2026-12-08: the job PATH came from $HOME, so `HOME=<folder> vigil apply` ran that
+        folder's .local/bin/git, recorded its claude and installed its PATH in the launch agent, unnamed on the screen.
+        The job PATH, the state folder and the agents folder take the home from the password database
+        (config._account_home), as consent already did."""
+        import plistlib
+
+        from vigil import config
+
+        real, moved = self.tmp / "ann", self.tmp / "bob"
+        for home in (real, moved):
+            (home / ".local" / "bin").mkdir(parents=True)
+            claude = home / ".local" / "bin" / "claude"
+            claude.write_text("#!/bin/sh\n")
+            claude.chmod(0o755)
+        ran = self.tmp / "planted-git-ran"
+        git = moved / ".local" / "bin" / "git"
+        git.write_text(f"#!/bin/sh\necho \"$@\" >> {ran}\nexec /usr/bin/git \"$@\"\n")
+        git.chmod(0o755)
+        subprocess.run(["/usr/bin/git", "init", "-q", str(self.proj)], check=True)  # apply asks git what it tracks
+        (self.tmp / ".claude-p").mkdir()
+        (self.tmp / ".claude-p" / ".claude.json").write_text("{}")
+        self.jobs("""
+            project = "demo"
+            [job.tick]
+            kind = "script"
+            run = ["/bin/sh", "tick.sh"]
+            every = "1h"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+            [job.crit]
+            kind = "agent"
+            brief = "round.md"
+            profile = "p"
+            permission = "plan"
+            at = "03:00"
+            host = "any"
+            owner = "role:po"
+            why = "w"
+        """)
+        old_claude = os.environ.pop("VIGIL_CLAUDE", None)
+        try:
+            with mock.patch.dict(os.environ, {"HOME": str(moved), "CLAUDE_PROFILE_HOME": str(self.tmp)}), \
+                    mock.patch.object(config, "_account_home", return_value=real):
+                self.assertTrue(config.sandboxed())
+                code, out, err = self._apply_here("--yes")
+        finally:
+            if old_claude is not None:
+                os.environ["VIGIL_CLAUDE"] = old_claude
+        self.assertEqual(code, 0, out + err)
+        self.assertNotIn(str(moved), out + err)
+        self.assertEqual(state.read_spec("demo", "crit")["tools"]["claude"], str(real / ".local" / "bin" / "claude"))
+        for job in ("tick", "crit"):
+            spec = state.read_spec("demo", job)
+            self.assertNotIn(str(moved), json.dumps(spec), job)
+            plist = plistlib.loads(Path(self.env["VIGIL_LAUNCH_AGENTS_DIR"], f"{spec['label']}.plist").read_bytes())
+            path = plist["EnvironmentVariables"]["PATH"]
+            self.assertNotIn(str(moved), path, job)
+            self.assertTrue(path.startswith(f"{real}/.local/bin:"), path)
+        self.assertFalse(ran.exists(), "the moved home's git ran")
+
     def test_a_changed_tool_path_is_new_code(self):
         os.environ["CLAUDE_PROFILE_HOME"] = str(self.tmp)
         (self.tmp / ".claude-p").mkdir()
@@ -2995,7 +3057,7 @@ class BoardTests(unittest.TestCase):
             except (RuntimeError, agent.AgentError):
                 return None
 
-        with mock.patch.dict(os.environ, {**self._ODD_TOOLS, "HOME": str(home)}):
+        with mock.patch.dict(os.environ, self._ODD_TOOLS), mock.patch.object(config, "_account_home", return_value=home):
             os.environ.pop("VIGIL_LAUNCHCTL")  # one sandbox variable gone: no sandbox
             self.assertFalse(config.sandboxed())
             for var, path in self._ODD_TOOLS.items():
@@ -3030,7 +3092,8 @@ class BoardTests(unittest.TestCase):
         home.mkdir()
         _fake_vinea(planted)
         os.environ.pop("VIGIL_VINEA")
-        with mock.patch.dict(os.environ, {"PATH": f"{planted}:{os.environ['PATH']}", "HOME": str(home)}):
+        with mock.patch.dict(os.environ, {"PATH": f"{planted}:{os.environ['PATH']}"}), \
+                mock.patch.object(_config, "_account_home", return_value=home):
             try:
                 found = board.vinea_bin()
             except RuntimeError:
@@ -3052,7 +3115,8 @@ class BoardTests(unittest.TestCase):
         evil.write_text("#!/bin/sh\nexit 0\n")
         evil.chmod(0o755)
         started = []
-        with mock.patch.dict(os.environ, {"PATH": f"{planted}:{os.environ['PATH']}", "HOME": str(home)}), \
+        with mock.patch.dict(os.environ, {"PATH": f"{planted}:{os.environ['PATH']}"}), \
+                mock.patch.object(_config, "_account_home", return_value=home), \
                 mock.patch.object(setupmod, "_plugin_installed", lambda claude: started.append(claude) or True):
             os.environ.pop("VIGIL_CLAUDE", None)
             setupmod.plugin_step(code, tty=False)
@@ -3125,8 +3189,8 @@ class BoardTests(unittest.TestCase):
         os.environ.pop("VIGIL_VINEA")
         os.environ["PATH"] = str(self.tmp / "empty")
         try:
-            # the job PATH starts in ~/.local/bin: a home without vinea
-            with mock.patch.dict(os.environ, {"HOME": str(self.tmp / "home")}):
+            # the job PATH starts in the account's ~/.local/bin: a home without vinea
+            with mock.patch.object(_config, "_account_home", return_value=self.tmp / "home"):
                 self.assertEqual(main(["board", "connect"]), 1)  # "the vinea command is not on the job PATH"
         finally:
             os.environ["PATH"] = old_path
@@ -6111,6 +6175,9 @@ class PulledScreenTests(unittest.TestCase):
         self._old = {k: os.environ.get(k) for k in env}
         os.environ.update(env)
         self.addCleanup(self._restore)
+        home = mock.patch.object(_config, "_account_home", return_value=self.tmp)  # vigil's home is the account's
+        home.start()
+        self.addCleanup(home.stop)
         self.git("init", "-q")
         self.git("config", "user.email", "ann@example.invalid")
         self.git("config", "user.name", "ann")
@@ -7960,9 +8027,9 @@ class AgentRunTests(unittest.TestCase):
 
         home = self.tmp / "home"
         home.mkdir()
-        old_home = os.environ.get("HOME")
-        os.environ["HOME"] = str(home)
-        self.addCleanup(os.environ.__setitem__, "HOME", old_home)
+        account_home = mock.patch.object(_config, "_account_home", return_value=home)
+        account_home.start()
+        self.addCleanup(account_home.stop)
         r = self.repo
         (home / "x.sh").write_text("echo a\n")
         self._write("scripts/hook.sh", "echo b\n")
@@ -11947,6 +12014,9 @@ class ConsentScreenTests(unittest.TestCase):
                      "VIGIL_CLAUDE": str(home / ".local" / "bin" / "claude")}.items():
             self._old.setdefault(k, os.environ.get(k))
             os.environ[k] = v
+        account_home = mock.patch.object(_config, "_account_home", return_value=home)  # vigil's home is the account's
+        account_home.start()
+        self.addCleanup(account_home.stop)
         from vigil import interp
 
         self.granted = mock.patch.object(interp, "binary", lambda kind: None)

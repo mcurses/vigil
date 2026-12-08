@@ -18,7 +18,9 @@ SANDBOX = ("VIGIL_LAUNCH_AGENTS_DIR", "VIGIL_LAUNCHCTL", ("Library",), ("/bin/la
 
 
 def agents_dir() -> Path:
-    return Path(os.environ.get("VIGIL_LAUNCH_AGENTS_DIR") or os.path.expanduser("~/Library/LaunchAgents"))
+    from vigil import config
+
+    return Path(os.environ.get("VIGIL_LAUNCH_AGENTS_DIR") or config._account_home() / "Library" / "LaunchAgents")
 
 
 def plist_path(label: str) -> Path:

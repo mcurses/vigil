@@ -40,8 +40,8 @@ class ConfigError(ValueError):
 def path() -> Path:
     env = os.environ.get("VIGIL_CONFIG")
     if env:
-        return Path(env).expanduser()
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        return Path(expand(env))
+    base = os.environ.get("XDG_CONFIG_HOME") or _account_home() / ".config"
     return Path(base) / "vigil" / "config.toml"
 
 
@@ -99,7 +99,7 @@ def usage_command() -> list[str] | None:
     if not cmd:
         return None
     argv = shlex.split(cmd) if isinstance(cmd, str) else [str(a) for a in cmd]
-    return [os.path.expanduser(argv[0]), *argv[1:]] if argv else None
+    return [expand(argv[0]), *argv[1:]] if argv else None
 
 
 def retired_settings() -> list[str]:
@@ -108,7 +108,7 @@ def retired_settings() -> list[str]:
 
 
 def _real(p) -> str:
-    return os.path.realpath(os.path.expanduser(str(p)))
+    return os.path.realpath(expand(p))
 
 
 # Claude Code runs a `!` command without a terminal on stdin: the person typed it, but vigil cannot ask there 
@@ -152,8 +152,18 @@ def _within(path, folder) -> bool:
 
 
 def _account_home() -> Path:
-    """The home folder the password database names for this account: $HOME does not move it."""
+    """The home folder the password database names for this account: $HOME does not move it. The one home vigil
+    knows: the job PATH, the state folder, the scheduler's unit folder, consent and every `~` in a path take it from
+    here, so `HOME=<folder> vigil apply` cannot choose a tool, a launcher or a consented folder."""
     return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
+def expand(p) -> str:
+    """A path as written, with a leading `~` meaning the account's home (_account_home), never $HOME."""
+    s = str(p)
+    if s == "~" or s.startswith("~/"):
+        return str(_account_home()) + s[1:]
+    return os.path.expanduser(s)  # ~name: the password database's entry for that account
 
 
 def consent_path() -> Path:
@@ -256,7 +266,7 @@ class provisional:
 
 def code_root() -> Path | None:
     v = load().get("code_root")
-    return Path(os.path.expanduser(str(v))).resolve() if v else None
+    return Path(expand(v)).resolve() if v else None
 
 
 def trusted() -> list[str]:
@@ -266,13 +276,13 @@ def trusted() -> list[str]:
 def short(folder) -> str:
     """A folder as the config writes it: under the home folder as ~/…, so the file reads the same on any Mac."""
     real = _real(folder)
-    home = os.path.expanduser("~")
+    home = str(_account_home())
     return "~" + real[len(home):] if real.startswith(home + "/") else real
 
 
 def short_paths(text: str) -> str:
     """Every path under the home folder in a sentence as ~/…: a board item names folders without the account's name."""
-    home = os.path.expanduser("~")
+    home = str(_account_home())
     return text.replace(home + "/", "~/") if home not in ("", "/") else text
 
 

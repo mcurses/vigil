@@ -313,7 +313,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
             warnings.append(f"{run[0]} does not exist (yet?)")
     cwd = raw.get("cwd")
     if cwd is not None:
-        cwd = str((root / os.path.expanduser(cwd)).resolve())
+        cwd = str((root / config.expand(cwd)).resolve())
 
     timeout = parse_duration(raw["timeout"]) if "timeout" in raw else None
     if schedule.keepalive and timeout:
@@ -421,8 +421,8 @@ def _parse_run(value, root: Path, cwd: str | None) -> list[str]:
         raise JobFileError("run must be a string or a list of strings")
     if not argv:
         raise JobFileError("run is empty")
-    base = (root / os.path.expanduser(cwd)).resolve() if cwd else root
-    first = os.path.expanduser(argv[0])
+    base = (root / config.expand(cwd)).resolve() if cwd else root
+    first = config.expand(argv[0])
     if "/" in first and not os.path.isabs(first):
         argv[0] = str((base / first).resolve())
     else:
@@ -446,7 +446,7 @@ def resolve_program(argv: list[str] | None) -> list[str] | None:
 # the override of each command vigil starts by name; it counts only in a test sandbox (config.sandboxed())
 TOOL_ENV = {"claude": "VIGIL_CLAUDE", "vinea": "VIGIL_VINEA", "axos": "VIGIL_AXOS", "meum": "VIGIL_MEUM",
             "vigil": "VIGIL_VIGIL", "codesign": "VIGIL_CODESIGN"}
-_TOOL_FALLBACKS = {"claude": ("/opt/homebrew/bin/claude", "/usr/local/bin/claude", "~/.local/bin/claude")}
+_TOOL_FALLBACKS = {"claude": ("/opt/homebrew/bin/claude", "/usr/local/bin/claude")}
 
 
 def resolve_tool(name: str) -> str | None:
@@ -462,7 +462,7 @@ def resolve_tool(name: str) -> str | None:
 
     found = (os.environ.get(TOOL_ENV.get(name, "")) if config.sandboxed() else None) or shutil.which(name, path=job_path())
     if not found:
-        found = next((c for c in map(os.path.expanduser, _TOOL_FALLBACKS.get(name, ())) if os.access(c, os.X_OK)), None)
+        found = next((c for c in _TOOL_FALLBACKS.get(name, ()) if os.access(c, os.X_OK)), None)
     return os.path.abspath(found) if found else None
 
 
@@ -494,7 +494,7 @@ def _script_of(argv: list[str], cwd: str) -> list[Path]:
     for a in argv[1:]:
         for word in (a, a.split("=", 1)[1] if a.startswith("-") and "=" in a else None):
             if word and not word.startswith(("-", "+")):
-                out.append(Path(cwd, os.path.expanduser(word)))
+                out.append(Path(cwd, config.expand(word)))
     return out
 
 
@@ -594,7 +594,7 @@ def protected_shape(argv: list[str] | None, cwd: str, root: str | Path) -> str |
             if len(a) == 2 and a[1] in _PLAIN_FLAGS.get(fam, ()):
                 continue
             return f"{a} after {os.path.basename(prog)}: only plain single-letter flags may come before the script"
-        if in_root(os.path.join(cwd, os.path.expanduser(a))):
+        if in_root(os.path.join(cwd, config.expand(a))):
             return None
         return f"{a} is not a file in {root}"
     return f"{os.path.basename(prog)} with no script"
@@ -986,7 +986,7 @@ def hook_files(command: str, folder: Path) -> list[Path] | None:
         return None
     if not words:
         return None
-    home = str(Path.home())
+    home = str(config._account_home())
     for i, w in enumerate(words):
         for var, val in (("${CLAUDE_PROJECT_DIR}", str(folder)), ("$CLAUDE_PROJECT_DIR", str(folder)),
                          ("${HOME}", home), ("$HOME", home)):
@@ -1023,7 +1023,7 @@ def _is_binary(p: Path) -> bool:
 
 def _hook_key(p: Path, folder: Path) -> str:
     """A hook file by its path from the folder, or from home (`~/...`), or absolute."""
-    for top, show in ((str(folder), ""), (str(Path.home()), "~/")):
+    for top, show in ((str(folder), ""), (str(config._account_home()), "~/")):
         if str(p).startswith(top.rstrip(os.sep) + os.sep):
             return show + str(p)[len(top.rstrip(os.sep)) + 1:]
     return str(p)

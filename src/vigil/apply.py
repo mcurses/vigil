@@ -972,14 +972,14 @@ def undo_folder(root) -> list[str]:
     touched cannot be told. Nothing in the repository changes."""
     from vigil import sync
 
-    root = Path(os.path.expanduser(str(root))).resolve()
+    root = Path(config.expand(str(root))).resolve()
     reason = f"undone by the person: `vigil undo {config.short(root)}`"
     sync.hold_folder(root, reason)
     out = [f"{config.short(root)}: held, {reason}; the tick follows nothing here and none of its jobs runs until your "
            "`vigil apply` in it on a terminal"]
     stopped = 0
     for spec in state.installed_specs():
-        if spec.get("builtin") or not spec.get("root") or Path(os.path.expanduser(str(spec["root"]))).resolve() != root:
+        if spec.get("builtin") or not spec.get("root") or Path(config.expand(str(spec["root"]))).resolve() != root:
             continue
         stopped += 1
         if undone_reason(spec):

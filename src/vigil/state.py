@@ -63,10 +63,12 @@ def ensure_dir(path: Path) -> Path:
 
 
 def state_root() -> Path:
+    from vigil import config
+
     env = os.environ.get("VIGIL_STATE_DIR")
     if env:
-        return Path(env).expanduser()
-    base = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+        return Path(config.expand(env))
+    base = os.environ.get("XDG_STATE_HOME") or config._account_home() / ".local" / "state"
     return Path(base) / "vigil"
 
 

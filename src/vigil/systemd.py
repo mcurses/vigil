@@ -42,7 +42,9 @@ _WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
 def units_dir() -> Path:
-    return Path(os.environ.get("VIGIL_SYSTEMD_USER_DIR") or os.path.expanduser("~/.config/systemd/user"))
+    from vigil import config
+
+    return Path(os.environ.get("VIGIL_SYSTEMD_USER_DIR") or config._account_home() / ".config" / "systemd" / "user")
 
 
 def _systemctl() -> str:

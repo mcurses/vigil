@@ -271,7 +271,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     --scripts` (follow_scripts): the tick follows the folder's commits for script jobs only, nothing in it may act
     without a prompt, and its agent jobs wait. Returns the screen that was the answer (the
     after-yes screen, or with `print_only` the question), a list of its plain lines that `show()` draws."""
-    folder = folder.expanduser().resolve()
+    folder = Path(config.expand(folder)).resolve()
     file = folder / JOB_FILE
     if not file.is_file():
         raise SetupError(f"nothing to consent to: no {JOB_FILE} in {folder}")
@@ -349,7 +349,7 @@ def widen_candidates() -> list[Path]:
     yet, holding a job file."""
     out = []
     for f in config.follow_scripts():
-        d = Path(os.path.expanduser(f)).resolve()
+        d = Path(config.expand(f)).resolve()
         if not config.consented(d) and (d / JOB_FILE).is_file() and d not in out:
             out.append(d)
     return out
@@ -675,11 +675,11 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     from vigil import interp, sync
 
     tty = config.person_at_terminal() if tty is None else tty
-    trust_dirs = [d.expanduser().resolve() for d in (trust_dirs or [])]
+    trust_dirs = [Path(config.expand(d)).resolve() for d in (trust_dirs or [])]
     for d in trust_dirs:
         if not (d / JOB_FILE).is_file():
             raise SetupError(f"--trust {config.short(d)}: no {JOB_FILE} there")
-    code = (code.expanduser().resolve() if code else None) or config.code_root()
+    code = (Path(config.expand(code)).resolve() if code else None) or config.code_root()
     if code is None:
         if not tty:
             raise SetupError("no code folder is recorded: say `vigil setup --code <folder>`, or set code_root in the config")
@@ -687,7 +687,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             answer = ask("the folder that holds your repositories (empty: none): ").strip()
         except EOFError:
             answer = ""
-        code = Path(answer).expanduser().resolve() if answer else None
+        code = Path(config.expand(answer)).resolve() if answer else None
     if code is not None and not code.is_dir():
         raise SetupError(f"{code} is not a folder")
     out = [f"code folder: {code}" if code else "no code folder: the repositories to trust are only those named with --trust"]

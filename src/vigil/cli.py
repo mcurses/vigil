@@ -1101,7 +1101,7 @@ def cmd_trust(args) -> int:
         shown = setupmod.trust(Path(args.folder), yes=args.yes, print_only=args.print, scripts=args.scripts,
                                verbose=args.verbose)
     except (setupmod.SetupError, config.ConfigError) as e:
-        _fail_long(f"trust {config.short(Path(args.folder).expanduser().resolve())}", e)
+        _fail_long(f"trust {config.short(Path(config.expand(args.folder)).resolve())}", e)
         return 1
     if hasattr(shown, "show"):
         shown.show()
@@ -1233,10 +1233,10 @@ def cmd_undo(args) -> int:
         print("vigil: vigil undo is the person's command: run it on a terminal "
               f"({config.NOT_A_TERMINAL})", file=sys.stderr)
         return 1
-    folder = Path(os.path.expanduser(args.job))
+    folder = Path(config.expand(args.job))
     if ("/" in args.job or args.job in (".", "..")) and folder.is_dir():
         here = folder.resolve()
-        installed = any(sp.get("root") and Path(os.path.expanduser(str(sp["root"]))).resolve() == here
+        installed = any(sp.get("root") and Path(config.expand(str(sp["root"]))).resolve() == here
                         for sp in state.installed_specs() if not sp.get("builtin"))
         try:
             followed = here in syncmod._roots()

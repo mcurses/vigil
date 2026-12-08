@@ -28,7 +28,9 @@ def shape_note(which: str) -> str:
 
 
 def profile_dir(account: str) -> Path:
-    home = Path(os.environ.get("CLAUDE_PROFILE_HOME") or os.path.expanduser("~"))
+    from vigil import config
+
+    home = Path(os.environ.get("CLAUDE_PROFILE_HOME") or config._account_home())
     return home / ".claude" if account == "default" else home / f".claude-{account}"
 
 

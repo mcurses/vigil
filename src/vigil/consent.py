@@ -239,7 +239,7 @@ def view_from_raw(name: str, j: dict, root: Path) -> dict:
     folders = []
     if kind == "agent":
         cwd = j.get("cwd")
-        folder = (root / os.path.expanduser(str(cwd))).resolve() if cwd else root
+        folder = (root / config.expand(str(cwd))).resolve() if cwd else root
         folders.append((folder, False))
         if cwd and folder != root.resolve():  # the session gets the job's own folder with --add-dir: its files count
             folders.append((root, True))
