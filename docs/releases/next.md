@@ -3,9 +3,10 @@
 - What counts as failing changes: a script run that started while the Mac was in a background wake (a dark wake, in
   which launchd fires interval jobs of a sleeping Mac, often before the network is up) and failed is recorded as
   skipped, with the cause "the Mac was in a background wake (asleep) when it started; it runs again at its next
-  interval" ("at its next slot" for a calendar or one-off job). It counts neither toward failing nor toward the
-  owner's failure note. vigil reads the wake from the power manager as the run starts ("System Capabilities" of
-  IOPMrootDomain: CPU without graphics); on Linux, or when the read fails, a run counts as awake. A run that succeeds
-  in a background wake, and a run that fails while awake, count as before. The late rule does not count such a skip
-  as a fire, so a job whose runs all land in a background wake still turns late. `VIGIL_IOREG` names a stand-in for
-  `/usr/sbin/ioreg` inside a test sandbox only. vigil does not catch a missed calendar or one-off slot up.
+  interval" ("at its next slot" for a calendar job; a one-off job, which has no next slot, fails as before). It counts
+  neither toward failing nor toward the owner's failure note. vigil reads the wake from the power manager as the run
+  starts ("System Capabilities" of IOPMrootDomain: CPU without graphics); on Linux, or when the read fails, a run
+  counts as awake. A run that succeeds in a background wake, and a run that fails while awake, count as before. The
+  late rule does not count such a skip as a fire, so a job whose runs all land in a background wake still turns late.
+  `VIGIL_IOREG` names a stand-in for `/usr/sbin/ioreg` inside a test sandbox only. vigil does not catch a missed
+  calendar or one-off slot up.

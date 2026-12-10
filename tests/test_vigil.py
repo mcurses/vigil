@@ -9818,6 +9818,19 @@ class DarkWakeTests(unittest.TestCase):
         self.assertEqual((hb["last_result"], hb["consecutive_failures"]), ("skipped", 0))
         self.assertTrue(hb["last_error"].endswith("it runs again at its next slot"), hb["last_error"])
 
+    def test_cid_a_once_job_that_fails_in_a_dark_wake_is_recorded_failed(self):
+        """A one-off has no next slot: a skip would leave it never run. Its dark-wake failure stays a failure."""
+        when = (state.now() + dt.timedelta(seconds=30)).replace(microsecond=0)
+        spec = dict(self.spec(["/usr/bin/false"]), job="once", label="vigil.demo.once",
+                    schedule={"calendar": [{"Month": when.month, "Day": when.day, "Hour": when.hour, "Minute": when.minute}],
+                              "once_at": when.isoformat(timespec="minutes")})
+        state.write_spec(spec)
+        self.wake(9)
+        self.assertEqual(runner.run_job(spec, "launchd"), 1)
+        hb = state.read_heartbeat("demo", "once")
+        self.assertEqual((hb["last_result"], hb["consecutive_failures"], hb["last_cause"]), ("failed", 1, None))
+        self.assertNotIn("background wake", hb["last_error"] or "")
+
     def test_bob_a_successful_run_in_a_dark_wake_counts_as_normal(self):
         spec = self.spec(["/usr/bin/true"])
         state.write_spec(spec)

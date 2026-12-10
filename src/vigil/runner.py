@@ -485,7 +485,8 @@ def _session_env() -> dict:
 
 def _asleep_cause(spec: dict) -> str:
     """The CAUSES key of a run skipped in a background wake: an interval job runs again at its next interval, a
-    calendar or one-off job at its next slot (vigil does not catch a missed slot up)."""
+    calendar job at its next slot (vigil does not catch a missed slot up). A one-off is never skipped so: it has no
+    next slot."""
     return "asleep" if (spec.get("schedule") or {}).get("every_s") is not None else "asleep_slot"
 
 
@@ -555,7 +556,8 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
         # read from the job's own output, so the board counts it only for the person's own jobs (board.failures)
         needs = "grant" if error else None
     extra = {"kind": "script"}
-    if asleep and result in ("failed", "timeout") and needs is None:
+    once = bool((spec.get("schedule") or {}).get("once_at"))  # no next slot: its failure stays a failure
+    if asleep and result in ("failed", "timeout") and needs is None and not once:
         # started in a background wake and failed: no failure of the job's, so a skip that leaves the failure count and
         # the late rule's clock where they were (a job that never gets a run done still turns late)
         cause = _asleep_cause(spec)
