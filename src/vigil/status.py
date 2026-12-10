@@ -513,12 +513,6 @@ def _shown(spec: dict) -> tuple[list[tuple[str, bool, str]], list[dict]]:
     return shown, quiet
 
 
-def _drift_and_refused(spec: dict) -> tuple[str | None, bool, list[dict]]:
-    """(the drift sentence of `_shown`, whether the next run is refused, the quiet notes)."""
-    shown, quiet = _shown(spec)
-    return "; ".join(t for t, _r, _w in shown) or None, any(r for _t, r, _w in shown), quiet
-
-
 def _session_words(agent_state: str | None) -> str | None:
     """Claude's status/state pair in words: working, idle after its turn, blocked on a prompt."""
     if not agent_state:

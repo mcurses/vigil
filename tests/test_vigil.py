@@ -251,7 +251,7 @@ class JobFileTests(unittest.TestCase):
         root; anything else would decide what runs where vigil records nothing, and is a load error. Unprotected
         jobs keep the best effort. A protected job with no script recorded gets no status note: its first run records
         it from the commit or refuses (the third run's finding 2)."""
-        from vigil.status import _drift_and_refused
+        from vigil.status import _notes
 
         (self.tmp / "bin" / "s.py").write_text("print(1)\n")
         (self.tmp / "bin" / "run.sh").write_text("echo\n")
@@ -288,7 +288,7 @@ class JobFileTests(unittest.TestCase):
             job(run, protected=False)  # unprotected: the best effort, no error
         spec = {"project": "demo", "job": "j", "kind": "script", "root": str(self.tmp), "protected": True,
                 "run": [py, "-I", "bin/s.py"], "precheck": None, "programs": None}
-        self.assertNotIn("no script recorded", _drift_and_refused(spec)[0] or "")  # the first run records it or refuses
+        self.assertNotIn("no script recorded", _notes(spec, {}, state.now())["drift"] or "")  # the first run records it or refuses
 
     def write(self, body: str) -> Path:
         p = self.tmp / "vigil" / "jobs.toml"
@@ -1543,7 +1543,7 @@ class ApplyTests(unittest.TestCase):
         apply and run on the Full Disk Access interpreter unseen. Its sha is recorded at apply; a protected run refuses
         a changed one, status shows it for the others."""
         from vigil import runner
-        from vigil.status import _drift_and_refused
+        from vigil.status import _notes
 
         (self.proj / "tick.sh").write_text("echo one\n")
         applymod.execute(applymod.plan(self.jobs("""
@@ -1569,11 +1569,11 @@ class ApplyTests(unittest.TestCase):
         guarded, plain = state.read_spec("demo", "guarded"), state.read_spec("demo", "plain")
         self.assertEqual(list(guarded["programs"]), [script])
         self.assertEqual(list(plain["programs"]), [script])
-        self.assertIsNone(_drift_and_refused(guarded)[0])
+        self.assertIsNone(_notes(guarded, {}, state.now())["drift"])
         (self.proj / "tick.sh").write_text("echo two\n")
         self.assertEqual(runner.run_job(guarded, "manual"), 2)
         self.assertIn("the program it runs changed since apply", state.read_heartbeat("demo", "guarded")["last_error"])
-        self.assertIn(f"{script} (sha", _drift_and_refused(plain)[0])
+        self.assertIn(f"{script} (sha", _notes(plain, {}, state.now())["drift"])
         # every job, not the protected one alone, refuses loudly (the security critic's second run, 2026-11-17,
         # finding 2): failed, in status, the board and the fleet strip, with what clears it
         from vigil import board, fleet
@@ -1781,10 +1781,10 @@ class ApplyTests(unittest.TestCase):
         old = dict(spec, run=["sh", "-c", "echo"])  # what an older vigil recorded: it still runs, as before
         self.assertEqual(runner.run_job(old, "manual"), 0)
         self.assertEqual(state.read_heartbeat("demo", "tick")["last_result"], "ok")
-        from vigil.status import _drift_and_refused
-        self.assertIsNone(_drift_and_refused(old)[0])  # nothing about the run changes: a quiet note (`vigil status -v`), not drift
+        from vigil.status import _notes
+        self.assertIsNone(_notes(old, {}, state.now())["drift"])  # nothing about the run changes: a quiet note (`vigil status -v`), not drift
         self.assertIn("bare program name sh, looked up at each run: re-record with `vigil apply` in",
-                      _drift_and_refused(old)[2][0]["text"])
+                      (_notes(old, {}, state.now())["quiet"] or [])[0]["text"])
         state.write_spec(old)
         (change,) = applymod.plan(project, by_hand=False).changes  # the tick records the path quietly
         self.assertEqual((change.action, change.runs_new_code), ("settings", False))
@@ -2994,14 +2994,14 @@ class BoardTests(unittest.TestCase):
             board.feed("ann/mac/vigil")
             self.assertTrue(any(c["argv"][0] == "push" for c in self.calls()))
             self.assertFalse((other / "vinea.log").exists())
-            self.assertIsNone(statusmod._drift_and_refused(spec)[0])
+            self.assertIsNone(statusmod._notes(spec, {}, state.now())["drift"])
             # an older spec: looked up as before (the override), and named in status
             del spec["tools"]
             state.write_spec(spec)
             board.feed("ann/mac/vigil")
             self.assertTrue((other / "vinea.log").exists())
-            self.assertIsNone(statusmod._drift_and_refused(spec)[0])  # quiet: the run is the same
-            self.assertEqual(statusmod._drift_and_refused(spec)[2][0]["text"],
+            self.assertIsNone(statusmod._notes(spec, {}, state.now())["drift"])  # quiet: the run is the same
+            self.assertEqual((statusmod._notes(spec, {}, state.now())["quiet"] or [])[0]["text"],
                              "bare program name vinea, axos, meum, looked up at each run: re-record with `vigil apply` in any folder")
         finally:
             os.environ["VIGIL_VINEA"] = first
@@ -3014,8 +3014,8 @@ class BoardTests(unittest.TestCase):
             self.assertEqual(agent.claude_bin({}), "/opt/y/claude")
             self.assertEqual(agent.start_argv({"agent": {"account": "default"}, "tools": {"claude": "/opt/x/claude"},
                                                "project": "demo", "job": "j"}, "p")[0], "/opt/x/claude")
-            partial = {"kind": "agent", "root": "/r", "agent": {}, "tools": {"claude": None}}
-            self.assertEqual(statusmod._drift_and_refused(partial)[2][0]["text"].split(":")[0],
+            partial = {"project": "demo", "job": "j", "kind": "agent", "root": "/r", "agent": {}, "tools": {"claude": None}}
+            self.assertEqual((statusmod._notes(partial, {}, state.now())["quiet"] or [])[0]["text"].split(":")[0],
                              "bare program name claude, looked up at each run")
         finally:
             os.environ.pop("VIGIL_CLAUDE", None)
@@ -3412,7 +3412,7 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
             self.assertEqual(fleet.open_asks(older), (2, None))
         finally:
             os.environ["VIGIL_AXOS"] = self.env["VIGIL_AXOS"]
-        self.assertIn("axos", " ".join(q["text"] for q in statusmod._drift_and_refused(older)[2]))
+        self.assertIn("axos", " ".join(q["text"] for q in (statusmod._notes(older, {}, state.now())["quiet"] or [])))
 
     def test_board_items_name_folders_under_home_as_tilde(self):
         """The owner's verdict on the security critic's third run, 2026-11-17, finding 5: the folder paths in board
