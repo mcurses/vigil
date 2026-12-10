@@ -9820,7 +9820,15 @@ class DarkWakeTests(unittest.TestCase):
     owner note. A run that succeeds there, or fails while awake, counts as before; late still catches a job that never
     gets a run done."""
 
-    setUp, tearDown, spec = RunnerTests.setUp, RunnerTests.tearDown, RunnerTests.spec
+    tearDown, spec = RunnerTests.tearDown, RunnerTests.spec
+
+    def setUp(self):
+        RunnerTests.setUp(self)
+        # its own launchctl stand-in, as its neighbours have: a one-off's run unloads it, and that bootout lands here
+        patcher = mock.patch.dict(os.environ, {"VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+                                               "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp))})
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def wake(self, caps):
         patcher = mock.patch.dict(os.environ, {"VIGIL_IOREG": str(_fake_ioreg(self.tmp / f"ioreg-{caps}", caps))})
@@ -9868,6 +9876,7 @@ class DarkWakeTests(unittest.TestCase):
         hb = state.read_heartbeat("demo", "once")
         self.assertEqual((hb["last_result"], hb["consecutive_failures"], hb["last_cause"]), ("failed", 1, None))
         self.assertNotIn("background wake", hb["last_error"] or "")
+        self.assertIn("bootout", (self.tmp / "calls.log").read_text())  # the unload went to the stand-in
 
     def test_bob_a_successful_run_in_a_dark_wake_counts_as_normal(self):
         spec = self.spec(["/usr/bin/true"])
