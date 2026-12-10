@@ -49,7 +49,9 @@ def t(s: str) -> dt.datetime:
 
 class LandscapeTests(unittest.TestCase):
     def test_no_tracked_file_names_the_owner(self):
-        """Examples use neutral names: the repo may become public."""
+        """Examples use neutral names: the repo may become public. No person names in tracked files, except the author
+        line of the plugin files (plugin/.claude-plugin/plugin.json and .claude-plugin/marketplace.json), which is the
+        suite's shared author byline."""
         root = Path(__file__).resolve().parents[1]
         files = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True).stdout.split()
         hits = []
