@@ -2384,6 +2384,44 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(st["state"], "late")
         self.assertEqual(st["late_since"], state.iso(t("2026-11-01T18:05:00")))
 
+    def test_cid_once_job_that_failed_reads_failed_and_stays_unloaded_one_that_worked_reads_done(self):
+        """A one-off runs once, whatever its result: a failed run unloads it like a good one, with no retry, and status,
+        its legend, the board's card and the cause line say it ran once and failed."""
+        import contextlib
+        import io
+
+        from vigil import board as boardmod
+        from vigil.cli import main
+
+        at = (state.now() + dt.timedelta(days=1)).strftime("%Y-%m-%d %H:%M")
+        for run, want in (("/usr/bin/false", "failed"), ("/usr/bin/true", "done")):
+            p = self.jobs(f'project = "demo"\n[job.cid]\nkind = "script"\nrun = ["{run}"]\nonce = true\nat = "{at}"\n'
+                          'host = "any"\nowner = "role:dev"\nwhy = "w"\n')
+            applymod.execute(applymod.plan(p, force=True))
+            self.assertIn("vigil.demo.cid", launchd.loaded_labels())
+            runner.run_job(state.read_spec("demo", "cid"), "manual")
+            spec = state.read_spec("demo", "cid")
+            self.assertTrue(spec["done_at"])
+            self.assertNotIn("vigil.demo.cid", launchd.loaded_labels())
+            self.assertFalse(launchd.plist_path("vigil.demo.cid").exists())
+            row = statusmod.job_status(spec, launchd.loaded_labels(), state.now())
+            self.assertEqual(row["state"], want, run)
+            card = boardmod._card(row, state.now())
+            self.assertEqual(card["value"], want)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(["status"])
+            if want == "failed":
+                self.assertEqual(card["tone"], "bad")
+                self.assertTrue(card["reason"].startswith("ran once and failed, it does not run again: last run failed"),
+                                card["reason"])
+                self.assertIn("failed: a one-off that ran once and failed or timed out; it does not run again", out.getvalue())
+                self.assertEqual([(c.action, c.detail[:8]) for c in applymod.plan(p).changes], [("done", "ran once")])
+            else:
+                self.assertNotIn("reason", card)
+                self.assertIn("done: a one-off that has had its run", out.getvalue())
+            applymod.execute(applymod.plan(self.jobs('project = "demo"\n'), force=True))
+
     def test_once_run_works_and_its_yes_covers_only_its_entry(self):
         import contextlib
         import io
@@ -3421,7 +3459,7 @@ print(json.dumps({{"human": "ann", "asks": [{{"id": 1, "answer": None}}, {{"id":
         items and the fleet's session rows go through config.short, so no item names the account's home folder."""
         from vigil import board, fleet, sync
         home = str(Path.home())
-        jobs = [{"project": "p", "job": "j", "state": "failed", "drift": f"the next run is refused: `vigil apply` in {home}/code/p",
+        jobs = [{"project": "p", "job": "j", "state": "ok", "drift": f"the next run is refused: `vigil apply` in {home}/code/p",
                  "last_error": f"no such file: {home}/code/p/x.sh", "last_result": "failed"}]
         report = {"folders": [{"root": f"{home}/code/q", "state": "conflict", "detail": f"q/j: edited in {home}/code/q", "done": []}]}
         from vigil import press

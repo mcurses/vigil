@@ -713,6 +713,7 @@ STATE_LEGEND = {
             "until your vigil apply on a terminal",
     "waiting": "installed, hasn't run yet, not overdue",
     "done": "a one-off that has had its run",
+    "failed": "a one-off that ran once and failed or timed out; it does not run again",
     "down": "a keepalive job that isn't running",
     "unloaded": "installed, but launchd doesn't have it: vigil apply",
     "unknown": "the scheduler gave no listing (launchctl list, systemctl --user list-units), so whether it has the job can't be said (a login session? the program on PATH?)",
@@ -813,7 +814,7 @@ def cmd_status(args) -> int:
         if j.get("drift") and not j.get("stopped"):  # a stopped job's item was printed first
             print(f"drift: {j['project']}/{j['job']}: {j['drift']}")
     for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
-        if j.get("cause") and (j["state"] == "failing" or statusmod.asleep(j)):
+        if j.get("cause") and (j["state"] in ("failing", "failed") or statusmod.asleep(j)):
             print(f"cause: {j['project']}/{j['job']}: {j['cause']}")
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):

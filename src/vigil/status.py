@@ -109,7 +109,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     elif loaded is None:
         st = "unknown"  # no launchd listing: whether the agent is loaded cannot be said
     elif spec.get("done_at"):
-        st = "done"
+        # a one-off ran once and is unloaded; its one run's result says whether it got its work done (no retry)
+        st = "failed" if hb.get("last_result") in ("failed", "timeout") else "done"
     elif not is_loaded:
         st = "unloaded"
     elif sched.long_lived:

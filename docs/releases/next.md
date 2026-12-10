@@ -10,3 +10,6 @@
   late rule does not count such a skip as a fire, so a job whose runs all land in a background wake still turns late.
   `VIGIL_IOREG` names a stand-in for `/usr/sbin/ioreg` inside a test sandbox only. vigil does not catch a missed
   calendar or one-off slot up.
+- A one-off job whose one run failed or timed out now reads "failed" in vigil status and on the board, with the reason
+  "ran once and failed, it does not run again"; before, it read "done" like one that worked. It stays unloaded and
+  is not retried; a one-off that worked still reads "done".
