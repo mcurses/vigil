@@ -1,4 +1,4 @@
-# A short `vigil trust` screen (design, not built)
+# A short `vigil trust` screen (built; the design the code follows)
 
 What a person reads before saying yes to a folder. The default screen fits a glance, `-v` shows everything, and
 `vigil trust --help` explains folder consent once. These screens wait for the suite's terminal look; that rule will
