@@ -4133,6 +4133,27 @@ class AutoTellTests(unittest.TestCase):
         argv = self.log("axos")[n]
         return argv[argv.index("--body") + 1]
 
+    @unittest.skipUnless(sys.platform == "darwin", "the dark-wake read is launchd's")
+    def test_failures_in_a_dark_wake_start_no_spell_and_send_no_note(self):
+        """Two runs that fail in a background wake are skipped runs: no failing spell, no note to the owner; the
+        same two failures while awake are told, as before."""
+        spec = dict(state.read_spec("demo", "j"), run=["/usr/bin/false"])
+        state.write_spec(spec)
+        state.update_heartbeat("demo", "j", last_result="ok", consecutive_failures=0)
+        for caps in (9, 15):
+            with mock.patch.dict(os.environ, {"VIGIL_IOREG": str(_fake_ioreg(self.tmp / f"ioreg-{caps}", caps))}):
+                lines = []
+                for _ in range(2):
+                    runner.run_job(spec, "launchd")
+                    lines += self.go()
+            if caps == 9:
+                self.assertEqual(lines, [])
+                self.assertFalse((self.tmp / "axos.log").exists())
+                hb = state.read_heartbeat("demo", "j")
+                self.assertEqual((hb["consecutive_failures"], hb.get("failing_since")), (0, None))
+        self.assertEqual(len(lines), 1, lines)
+        self.assertTrue(lines[0].startswith("told role:ann/demo/dev that demo/j keeps failing"), lines)
+
     def test_two_failures_of_a_five_minute_job_are_told_once(self):
         self.assertEqual(self.go(consecutive_failures=1), [])
         lines = self.go(consecutive_failures=2)
@@ -8543,7 +8564,8 @@ class AgentRunTests(unittest.TestCase):
             from vigil import fleet
             w = fleet.widgets({"host": "mac", "jobs": [st]}, ([], None), state.now())
             self.assertEqual(w["fixes"][1]["items"][0]["detail"].split(":")[0], "due, but the profile's usage was over the job's limit")
-            state.update_heartbeat("demo", "daily", last_end=state.iso(state.now() - dt.timedelta(minutes=30)))
+            ago = state.iso(state.now() - dt.timedelta(minutes=30))
+            state.update_heartbeat("demo", "daily", last_end=ago, last_fire_end=ago)  # the late rule's clock
             self.assertEqual(statusmod.job_status(spec, {"vigil.demo.daily": None}, state.now())["state"], "late")  # no fire since
             # a precheck skip is "nothing to do" and does count
             self._usage(10)
@@ -9737,6 +9759,141 @@ class RunnerTests(unittest.TestCase):
         finally:
             os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
 
+
+
+def _fake_ioreg(dirpath: Path, caps: int | None) -> Path:
+    """A stand-in for ioreg: prints IOPMrootDomain with `caps` as its "System Capabilities" (15: awake, 9: CPU and
+    network without graphics, a dark wake), or fails with no output when caps is None."""
+    dirpath.mkdir(parents=True, exist_ok=True)
+    script = dirpath / "ioreg"
+    if caps is None:
+        script.write_text("#!/bin/sh\nexit 1\n")
+    else:
+        (dirpath / "ioreg.plist").write_bytes(plistlib.dumps([{"IOClass": "IOPMrootDomain", "System Capabilities": caps}]))
+        script.write_text(f"#!/bin/sh\ncat {dirpath / 'ioreg.plist'}\n")
+    script.chmod(0o755)
+    return script
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the dark-wake read is launchd's")
+class DarkWakeTests(unittest.TestCase):
+    """launchd fires interval jobs in a dark wake, a background wake of a sleeping Mac, often before the network is up
+    (2026-12-10). A script run that started in one and failed is recorded as skipped with vigil's cause: no failure, no
+    owner note. A run that succeeds there, or fails while awake, counts as before; late still catches a job that never
+    gets a run done."""
+
+    setUp, tearDown, spec = RunnerTests.setUp, RunnerTests.tearDown, RunnerTests.spec
+
+    def wake(self, caps):
+        patcher = mock.patch.dict(os.environ, {"VIGIL_IOREG": str(_fake_ioreg(self.tmp / f"ioreg-{caps}", caps))})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def row(self, spec, now=None):
+        return statusmod.job_status(spec, {spec["label"]: None}, now or state.now())
+
+    def test_ann_a_failed_run_in_a_dark_wake_is_skipped_with_its_cause_and_not_failing(self):
+        spec = self.spec(["/bin/sh", "-c", "echo Unable to connect; exit 6"])
+        state.write_spec(spec)
+        self.wake(15)
+        self.assertEqual(runner.run_job(spec, "launchd"), 6)  # awake: a failure as before
+        self.assertEqual(state.read_heartbeat("demo", "j")["consecutive_failures"], 1)
+        self.wake(9)
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        hb = state.read_heartbeat("demo", "j")
+        words = "the Mac was in a background wake (asleep) when it started; it runs again at its next interval"
+        self.assertEqual((hb["last_result"], hb["last_cause"], hb["last_error"]), ("skipped", "asleep", words))
+        self.assertEqual(hb["consecutive_failures"], 1)  # not counted: the awake failure before it stays the count
+        row = self.row(spec)
+        self.assertEqual((row["state"], row["result_text"], row["cause"]), ("skipped", "skipped", words))
+        self.assertEqual(statusmod.shown_state(row), "skipped")
+        rec = json.loads((state.job_dir("demo", "j") / "runs.jsonl").read_text().splitlines()[-1])
+        self.assertEqual((rec["result"], rec["cause"], rec["failed_exit"]), ("skipped", "asleep", 6))
+        self.assertIn("recorded as skipped, not as failed", Path(hb["last_log"]).read_text())
+
+        cal = dict(self.spec(["/usr/bin/false"]), job="k", label="vigil.demo.k", schedule={"calendar": [{"Hour": 3, "Minute": 0}]})
+        state.write_spec(cal)
+        runner.run_job(cal, "launchd")
+        hb = state.read_heartbeat("demo", "k")
+        self.assertEqual((hb["last_result"], hb["consecutive_failures"]), ("skipped", 0))
+        self.assertTrue(hb["last_error"].endswith("it runs again at its next slot"), hb["last_error"])
+
+    def test_bob_a_successful_run_in_a_dark_wake_counts_as_normal(self):
+        spec = self.spec(["/usr/bin/true"])
+        state.write_spec(spec)
+        self.wake(9)
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual((hb["last_result"], hb["last_cause"], hb["last_error"]), ("ok", None, None))
+        self.assertEqual(hb["last_ok"], hb["last_end"])
+        self.assertEqual(hb["last_fire_end"], hb["last_end"])
+        self.assertEqual(self.row(spec)["state"], "ok")
+
+    def test_demo_a_failed_run_while_awake_is_failing_as_before(self):
+        spec = self.spec(["/usr/bin/false"])
+        state.write_spec(spec)
+        self.wake(15)
+        self.assertEqual(runner.run_job(spec, "launchd"), 1)
+        runner.run_job(spec, "launchd")
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual((hb["last_result"], hb["consecutive_failures"], hb["last_cause"]), ("failed", 2, None))
+        row = self.row(spec)
+        self.assertEqual((row["state"], row["cause"]), ("failing", None))
+
+    def test_shop_a_job_whose_runs_all_land_in_a_dark_wake_still_turns_late(self):
+        """The late rule counts from the end of the last fire, a precheck's skip too, but not a run skipped in a
+        background wake: that one keeps the clock of the fire before it, so a job that never gets a run done is late."""
+        spec = self.spec(["/usr/bin/false"], every=60)
+        state.write_spec(spec)
+        grace = Schedule.from_dict(spec["schedule"]).default_grace(None)
+        self.wake(9)
+        runner.run_job(spec, "launchd")  # never a fire that counts: the clock is the apply's
+        hb = state.read_heartbeat("demo", "j")
+        self.assertIsNone(hb["last_fire_end"])
+        later = state.parse_iso(spec["applied_at"]) + dt.timedelta(seconds=60 + grace + 1)
+        self.assertEqual(self.row(spec, later)["state"], "late")
+
+        self.wake(15)
+        state.write_spec(dict(spec, run=["/usr/bin/true"]))
+        runner.run_job(dict(spec, run=["/usr/bin/true"]), "launchd")
+        done = state.read_heartbeat("demo", "j")["last_end"]
+        self.wake(9)
+        for _ in range(3):  # every run after it fails in a background wake
+            runner.run_job(spec, "launchd")
+        hb = state.read_heartbeat("demo", "j")
+        self.assertEqual((hb["last_result"], hb["last_fire_end"]), ("skipped", done))
+        self.assertGreaterEqual(hb["last_end"], done)
+        self.assertEqual(self.row(spec)["state"], "skipped")
+        row = self.row(spec, state.parse_iso(done) + dt.timedelta(seconds=60 + grace + 1))
+        self.assertEqual((row["state"], row["late_since"]),
+                         ("late", state.iso(state.parse_iso(done) + dt.timedelta(seconds=60 + grace))))
+        # a heartbeat written before last_fire_end existed counts from last_end, as before
+        hb = state.read_heartbeat("demo", "j")
+        del hb["last_fire_end"]
+        hb["last_end"] = state.iso(state.parse_iso(done) + dt.timedelta(seconds=30))
+        (state.job_dir("demo", "j") / "heartbeat.json").write_text(json.dumps(hb))
+        self.assertEqual(self.row(spec, state.parse_iso(done) + dt.timedelta(seconds=60 + grace + 1))["state"], "skipped")
+
+    def test_ann_the_read_says_not_dark_on_linux_or_when_it_fails(self):
+        self.wake(9)
+        self.assertTrue(backend.dark_wake())
+        with mock.patch.object(backend, "_platform", return_value="linux"):
+            self.assertFalse(backend.dark_wake())
+        for caps in (None, 15):
+            self.wake(caps)
+            self.assertFalse(backend.dark_wake(), caps)
+        garbage = self.tmp / "garbage"
+        garbage.write_text("#!/bin/sh\necho not a plist\n")
+        garbage.chmod(0o755)
+        with mock.patch.dict(os.environ, {"VIGIL_IOREG": str(garbage)}):
+            self.assertFalse(backend.dark_wake())
+        with mock.patch.dict(os.environ, {"VIGIL_IOREG": str(self.tmp / "missing")}):
+            self.assertFalse(backend.dark_wake())
+        spec = self.spec(["/usr/bin/false"])
+        state.write_spec(spec)
+        self.wake(None)  # a failed read: the failure counts
+        runner.run_job(spec, "launchd")
+        self.assertEqual(state.read_heartbeat("demo", "j")["last_result"], "failed")
 
 
 class GuardTests(unittest.TestCase):
@@ -12704,7 +12861,7 @@ class CallerEnvironmentOutsideTheSandboxTests(unittest.TestCase):
     def not_a_sandbox(self, **env):
         """Only the named variables, none of the state and unit folders: no sandbox."""
         drop = ("VIGIL_STATE_DIR", "VIGIL_LAUNCH_AGENTS_DIR", "VIGIL_SYSTEMD_USER_DIR", "VIGIL_LAUNCHCTL",
-                "VIGIL_SYSTEMCTL", "VIGIL_USAGE_COMMAND", "VIGIL_SUDO", "VIGIL_MANAGED_DIR")
+                "VIGIL_SYSTEMCTL", "VIGIL_USAGE_COMMAND", "VIGIL_SUDO", "VIGIL_MANAGED_DIR", "VIGIL_IOREG")
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -12718,6 +12875,14 @@ class CallerEnvironmentOutsideTheSandboxTests(unittest.TestCase):
 
         self.not_a_sandbox(VIGIL_LAUNCHCTL=str(self.planted))
         self.assertEqual(launchd._launchctl(), "/bin/launchctl")
+
+    def test_demo_ioreg_alone_in_the_environment_is_not_run(self):
+        from vigil import launchd
+
+        self.not_a_sandbox(VIGIL_IOREG=str(self.planted))
+        self.assertEqual(launchd._ioreg(), "/usr/sbin/ioreg")
+        launchd.dark_wake()
+        self.assertFalse((self.tmp / "ran").exists())
 
     def test_bob_systemctl_alone_in_the_environment_is_not_run(self):
         from vigil import systemd

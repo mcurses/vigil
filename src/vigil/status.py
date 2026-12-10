@@ -12,7 +12,7 @@ from pathlib import Path
 
 from vigil import config, backend, gitcmd, holds, state
 from vigil.jobfile import JOB_FILE, RESERVED_PROJECT, acting, changed_program_files, this_host
-from vigil.runner import CAUSES, _int_or_zero, _same_process, healthy_life_s, known_cause, \
+from vigil.runner import ASLEEP, CAUSES, _int_or_zero, _same_process, healthy_life_s, known_cause, \
     known_needs, unconsented
 from vigil.schedule import Schedule, format_duration
 
@@ -81,7 +81,10 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     sched = Schedule.from_dict(spec["schedule"])
     applied_at = state.parse_iso(spec.get("applied_at")) or now
     last_start = state.parse_iso(hb.get("last_start"))
-    last_end = state.parse_iso(hb.get("refused_last_at")) or state.parse_iso(hb.get("last_end"))  # a refused fire is a fire
+    # a refused fire is a fire; a run skipped in a background wake is none (last_fire_end keeps the fire before it), and
+    # a heartbeat older than last_fire_end counts from last_end
+    fire_end = hb["last_fire_end"] if "last_fire_end" in hb else hb.get("last_end")
+    last_end = state.parse_iso(hb.get("refused_last_at")) or state.parse_iso(fire_end)
     is_loaded = loaded is not None and spec["label"] in loaded
 
     running = hb.get("state") == "running" and _same_process(hb.get("wrapper_pid"), hb.get("wrapper_start"))
@@ -89,7 +92,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     if not running and sched.long_lived and is_loaded and hb.get("wrapper_pid") and loaded[spec["label"]] == hb["wrapper_pid"]:
         running, crashed = True, False  # launchd runs the very wrapper the heartbeat recorded: running, whatever it says
     # late counts from the last fire's end, a skip too: a job held by its usage gate fires on time and reads "held"
-    # late means launchd stopped firing it
+    # late means launchd stopped firing it. Not a run skipped in a background wake: a job whose every run lands in
+    # one gets nothing done, and late says so
     late = None if running else sched.late_since(now, last_end, applied_at, sched.default_grace(spec.get("timeout_s")))
     failures = hb.get("consecutive_failures", 0)
     healthy = healthy_life_s(spec)
@@ -134,7 +138,8 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
 
     # the text table's two result cells are built here, so a heartbeat value of the wrong type lands in the per-job
     # catch (one unreadable card) and not in the listing that prints every job
-    result_text = shown_result(hb.get("last_result"), hb.get("last_held")) if hb.get("last_result") else "-"
+    slept = hb.get("last_result") == "skipped" and known_cause(hb.get("last_cause")) in ASLEEP
+    result_text = shown_result(hb.get("last_result"), hb.get("last_held"), slept) if hb.get("last_result") else "-"
     if hb.get("last_result") and hb.get("last_exit") not in (None, 0):
         result_text += f" ({hb['last_exit']})"
     if running:
@@ -200,8 +205,10 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         # what only the person clears the last refusal with (runner.NEEDS), set by vigil; a folder without consent
         # waits for his vigil trust before any run says so
         "needs": "trust" if trust_wait else known_needs(hb.get("last_needs")),
-        # why the last run failed, in vigil's fixed words (runner.CAUSES): the one reason a note off the Mac may carry
-        "cause": CAUSES.get(known_cause(hb.get("last_cause"))) if hb.get("last_result") == "failed" else None,
+        # why the last run failed, or was skipped in a background wake, in vigil's fixed words (runner.CAUSES): the one
+        # reason a note off the Mac may carry
+        "cause": (CAUSES.get(known_cause(hb.get("last_cause"))) if hb.get("last_result") == "failed" or slept
+                  else None),
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),
         "session_id": hb.get("session_id"),
@@ -418,13 +425,28 @@ def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime, tru
 
 # the result words as status and the boards show them; the heartbeat keeps "skipped", so old heartbeats read
 SHOWN = {"skipped": "nothing to do"}
+_ASLEEP_WORDS = frozenset(CAUSES[k] for k in ASLEEP)
 
 
-def shown_result(result, held=False) -> str:
-    """A run result as status and the boards show it: a precheck's skip reads "nothing to do", a usage hold "held"."""
+def shown_result(result, held=False, asleep=False) -> str:
+    """A run result as status and the boards show it: a precheck's skip reads "nothing to do", a usage hold "held",
+    a run that failed in a background wake "skipped"."""
     if result == "skipped" and held:
         return "held"
+    if result == "skipped" and asleep:
+        return "skipped"
     return SHOWN.get(result, str(result))
+
+
+def asleep(j: dict) -> bool:
+    """A status row whose last run started in a background wake and failed, recorded as skipped."""
+    return j.get("state") == "skipped" and j.get("cause") in _ASLEEP_WORDS
+
+
+def shown_state(j: dict) -> str:
+    """A row's state as status and the boards say it: "skipped" for a run skipped in a background wake, which had
+    something to do."""
+    return "skipped" if asleep(j) else SHOWN.get(j["state"], j["state"])
 
 
 def folder_arg(root: str) -> str:

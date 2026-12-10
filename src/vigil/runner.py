@@ -129,7 +129,11 @@ CAUSES = {
     "api": "the session could not reach the API",
     "gone": "the background session disappeared from `claude agents`",
     "never": "the session never started",
+    # a script run that failed after starting in a dark wake (backend.dark_wake): recorded as skipped, not failed
+    "asleep": "the Mac was in a background wake (asleep) when it started; it runs again at its next interval",
+    "asleep_slot": "the Mac was in a background wake (asleep) when it started; it runs again at its next slot",
 }
+ASLEEP = ("asleep", "asleep_slot")
 # the start of the error vigil itself raised or returned (agent.start, agent.wait) -> its cause
 _CAUSE_OF = (("the Mac went to sleep", "sleep"), ("claude --bg did not return", "bg"), ("blocked on a prompt", "blocked"),
              ("stalled", "stalled"), ("the session could not reach the API", "api"),
@@ -479,8 +483,18 @@ def _session_env() -> dict:
     return env
 
 
+def _asleep_cause(spec: dict) -> str:
+    """The CAUSES key of a run skipped in a background wake: an interval job runs again at its next interval, a
+    calendar or one-off job at its next slot (vigil does not catch a missed slot up)."""
+    return "asleep" if (spec.get("schedule") or {}).get("every_s") is not None else "asleep_slot"
+
+
 def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
+    from vigil import backend
+
     project, job = spec["project"], spec["job"]
+    # read before anything starts: launchd fires interval jobs in a dark wake, often before the network is up
+    asleep = backend.dark_wake()
     start = state.now()
     log_path = _new_log(jdir, start, trigger)
     logdir = log_path.parent
@@ -540,7 +554,16 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
             pass
         # read from the job's own output, so the board counts it only for the person's own jobs (board.failures)
         needs = "grant" if error else None
-    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra={"kind": "script"},
+    extra = {"kind": "script"}
+    if asleep and result in ("failed", "timeout") and needs is None:
+        # started in a background wake and failed: no failure of the job's, so a skip that leaves the failure count and
+        # the late rule's clock where they were (a job that never gets a run done still turns late)
+        cause = _asleep_cause(spec)
+        with private_open(log_path, "a") as log:
+            log.write(f"# vigil: {CAUSES[cause]}; recorded as skipped, not as {result}\n")
+        extra["cause"], extra["failed_exit"] = cause, code  # the exit stays in the run record and the log
+        result, code, error = "skipped", 0, CAUSES[cause]
+    return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra,
                    healthy_after_s=healthy_life_s(spec), needs=needs)
 
 
@@ -757,7 +780,7 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         last_log=str(log_path),
         last_error=error,
         last_needs=known_needs(needs) if result == "failed" else None,
-        last_cause=known_cause((extra or {}).get("cause")) if result == "failed" else None,
+        last_cause=known_cause((extra or {}).get("cause")) if result in ("failed", "skipped") else None,
         runs=_int_or_zero(hb.get("runs")) + 1,
         consecutive_failures=failures,
         refused_error=error if refused else None,  # `_refuse` compares the next refusal with it
@@ -768,6 +791,10 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
     if result != "skipped":
         fields["last_ran"] = state.iso(start)
     extra = extra or {}
+    # the late rule's clock (status): the end of every fire but a run skipped in a background wake, which keeps the one
+    # before it (None when there was none), so a job whose every run lands in a background wake still turns late
+    fields["last_fire_end"] = (hb.get("last_fire_end", hb.get("last_end")) if extra.get("cause") in ASLEEP
+                               else state.iso(end))
     fields["last_held"] = bool(extra.get("held"))
     if "tokens" in extra:
         fields["last_tokens_error"] = extra.get("tokens_error")

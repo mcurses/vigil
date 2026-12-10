@@ -21,6 +21,7 @@ from pathlib import Path
 from vigil import config, cost, backend, state, status as statusmod
 from vigil.jobfile import RESERVED_PROJECT, Job, this_host
 from vigil.press import LIST_KEY
+from vigil.runner import ASLEEP
 from vigil.schedule import Schedule, format_duration
 
 PROJECT, JOB = RESERVED_PROJECT, "board-feed"  # this-mac: a project no repo may take (jobfile refuses the name)
@@ -315,7 +316,7 @@ def _card(j: dict, now: dt.datetime) -> dict:
     if j["state"] == "running":
         parts.append(f"since {_hhmm(j['current_start'])}")
     elif j["last_end"]:
-        last = f"last {_hhmm(j['last_end'])} " + (statusmod.shown_result(j["last_result"], j["state"] == "held")
+        last = f"last {_hhmm(j['last_end'])} " + (statusmod.shown_result(j["last_result"], j["state"] == "held", statusmod.asleep(j))
                                                    if j["last_result"] else "-")
         if j["last_result"] and j["last_exit"]:
             last += f" ({j['last_exit']})"
@@ -340,11 +341,13 @@ def _state_of(j: dict) -> tuple[str, str]:
     st_name = j["state"]
     if j["project"] == PROJECT and j["job"] in (JOB, KINDS["fleet"]["job"]) and st_name == "running":
         st_name = "ok" if j.get("last_result") in ("ok", None) else "failing"
+    if statusmod.asleep(j):  # failed in a background wake: skipped, not "nothing to do"
+        return _STATE["skipped"][0], "skipped"
     return _STATE.get(st_name, ("info", st_name))
 
 
 def _result(j: dict) -> str:
-    return ((statusmod.shown_result(j["last_result"], j["state"] == "held") if j["last_result"] else "-")
+    return ((statusmod.shown_result(j["last_result"], j["state"] == "held", statusmod.asleep(j)) if j["last_result"] else "-")
             + (f" ({j['last_exit']})" if j["last_result"] and j["last_exit"] else "")
             + (f": {j['last_error'][:60]}" if j["last_result"] == "skipped" and j.get("last_error") else ""))
 
@@ -554,7 +557,7 @@ def week_card(jobs: list[dict], runs: list[dict], now: dt.datetime, limit: int |
         end = state.parse_iso(r.get("end")) or start + dt.timedelta(seconds=float(r.get("duration_s") or 0))
         end = max(end, start + dt.timedelta(seconds=BLOCK_MIN_S))
         tone = {"ok": "ok", "failed": "bad", "timeout": "bad", "skipped": "muted", "stopped": "warn"}.get(res, "warn")
-        tag = statusmod.shown_result(res, r.get("held")) + (f" ({r['exit']})" if res == "failed" and r.get("exit") else "") + (", by hand" if r.get("trigger") == "manual" else "")
+        tag = statusmod.shown_result(res, r.get("held"), r.get("cause") in ASLEEP) + (f" ({r['exit']})" if res == "failed" and r.get("exit") else "") + (", by hand" if r.get("trigger") == "manual" else "")
         entry = {"title": f"{key[0]}/{key[1]}", "start": state.iso(start), "end": state.iso(end), "tone": tone, "tag": tag}
         (past if res == "ok" else exceptions).append(entry)
     past.sort(key=lambda e: e["start"], reverse=True)

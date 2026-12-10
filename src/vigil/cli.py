@@ -696,6 +696,10 @@ def _print_plan(plan, verbose: bool) -> None:
             print("  " + c.plist_diff.replace("\n", "\n  ").rstrip())
 
 
+# a run that started in a background wake of the Mac and failed (runner.CAUSES "asleep"): state skipped, its own words
+ASLEEP_LEGEND = ("the last run started while the Mac was in a background wake (asleep) and failed, so it counts as no "
+                 "failure; a job that gets no run done turns late as before")
+
 STATE_LEGEND = {
     "running": "a run is going now",
     "ok": "the last run succeeded and the next one isn't overdue",
@@ -770,7 +774,7 @@ def cmd_status(args) -> int:
         running = j["state"] == "running"
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        shown = f"held: {j['undone']}" if j.get("undone") else statusmod.SHOWN.get(j["state"], j["state"])
+        shown = f"held: {j['undone']}" if j.get("undone") else statusmod.shown_state(j)
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", shown,
                      j["schedule_text"] or "-", last,
                      j["result_text"] or "-", j["took_text"] or "-", nxt, j["owner"] or "-"))
@@ -793,7 +797,14 @@ def cmd_status(args) -> int:
     for r in rows:
         print("  ".join(c.ljust(w) for c, w in zip(r, widths)).rstrip())
     seen = sorted({j["state"] for j in data["jobs"]}, key=list(STATE_LEGEND).index)
-    print("\n" + "; ".join(f"{statusmod.SHOWN.get(st, st)}: {STATE_LEGEND[st]}" for st in seen))
+    legend = []
+    for st in seen:
+        slept = [statusmod.asleep(j) for j in data["jobs"] if j["state"] == st]
+        if any(slept):
+            legend.append(f"skipped: {ASLEEP_LEGEND}")
+        if not all(slept):
+            legend.append(f"{statusmod.SHOWN.get(st, st)}: {STATE_LEGEND[st]}")
+    print("\n" + "; ".join(legend))
     for j in data["jobs"]:  # shown once: a protected job's script hash taken from the commit after an upgrade
         if j.get("recorded"):
             print(f"note: {j['project']}/{j['job']}: {j['recorded']}")
@@ -802,7 +813,7 @@ def cmd_status(args) -> int:
         if j.get("drift") and not j.get("stopped"):  # a stopped job's item was printed first
             print(f"drift: {j['project']}/{j['job']}: {j['drift']}")
     for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
-        if j.get("cause") and j["state"] == "failing":
+        if j.get("cause") and (j["state"] == "failing" or statusmod.asleep(j)):
             print(f"cause: {j['project']}/{j['job']}: {j['cause']}")
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):

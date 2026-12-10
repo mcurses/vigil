@@ -103,6 +103,16 @@ def require_loaded_labels() -> dict[str, int | None]:
     return _module().require_loaded_labels()
 
 
+def dark_wake() -> bool:
+    """Whether the machine is in a background wake now (a macOS dark wake), read from the operating system as a run
+    starts. Only launchd has one; on Linux, and whenever the read fails, the answer is no."""
+    if name() != "launchd":
+        return False
+    from vigil import launchd
+
+    return launchd.dark_wake()
+
+
 def notes() -> list[str]:
     """What the person should know about the scheduler on this machine (systemd: lingering is off), for status."""
     return _module().notes()

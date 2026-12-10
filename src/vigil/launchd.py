@@ -51,6 +51,37 @@ def _launchctl() -> str:
     return (os.environ.get("VIGIL_LAUNCHCTL") if config.sandboxed() else None) or "/bin/launchctl"
 
 
+# kIOPMSystemCapabilityCPU and kIOPMSystemCapabilityGraphics (IOKit/pwr_mgt/IOPMPrivate.h)
+_CAP_CPU, _CAP_GRAPHICS = 0x1, 0x2
+
+
+def _ioreg() -> str:
+    from vigil import config
+
+    # never an ioreg from the caller's PATH or environment; a test sandbox names its stand-in
+    return (os.environ.get("VIGIL_IOREG") if config.sandboxed() else None) or "/usr/sbin/ioreg"
+
+
+def dark_wake() -> bool:
+    """Whether the Mac is in a dark wake now: awake in the background (Power Nap, a maintenance or network wake) with
+    the display and the user session asleep, the wake in which launchd fires interval jobs, often before the network
+    is up. The read is the power manager's own: the "System Capabilities" property of IOPMrootDomain in the I/O
+    Registry (`ioreg -a -r -n IOPMrootDomain -d 1`), a bit mask in which a full wake sets CPU and graphics and a dark
+    wake sets CPU without graphics. It is False when the read fails or gives no number: a run is then judged as
+    awake, as before this existed."""
+    try:
+        out = subprocess.run([_ioreg(), "-a", "-r", "-n", "IOPMrootDomain", "-d", "1"], capture_output=True,
+                             timeout=5, stdin=subprocess.DEVNULL).stdout
+        entries = plistlib.loads(out)
+        caps = entries[0]["System Capabilities"]
+    except (OSError, subprocess.SubprocessError, ValueError, plistlib.InvalidFileException, IndexError, KeyError,
+            TypeError, AttributeError):
+        return False
+    if not isinstance(caps, int) or isinstance(caps, bool):
+        return False
+    return bool(caps & _CAP_CPU) and not caps & _CAP_GRAPHICS
+
+
 def _domain() -> str:
     return f"gui/{os.getuid()}"
 
