@@ -375,7 +375,7 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
     apply, trust, python, login; a macOS grant only for his own jobs, since it is read from the job's output),
     whoever owns the job; a job whose next run is refused for a drift since apply, or that launchd does not have (both
     clear with his `vigil apply`); a keepalive of his that is down; a folder the tick holds for his terminal (held or
-    a local conflict). "yours": his own jobs whose last run failed or timed out, which retry on schedule. "others":
+    a local conflict). "yours": his own jobs whose last run failed or timed out, which retry on schedule, and his one-offs that ran once and failed. "others":
     failures of jobs a role or another person owns, whose maintainers hear of them. A late or held-by-usage job, a
     change a commit clears, and an older vigil's note (a launcher, a recording) are no count here; the attention list
     and the table keep every one."""
@@ -387,7 +387,7 @@ def failures(jobs: list[dict], sync: dict | None = None, me: str | None = None) 
         if (needs or j.get("next_refused") or j["state"] == "unloaded"
                 or (j["state"] == "down" and mine(j, me))):
             out["clear"].append(j)
-        elif j["state"] in ("failing", "down"):
+        elif j["state"] in ("failing", "failed", "down"):  # failed: a one-off that ran once and failed
             out["yours" if mine(j, me) else "others"].append(j)
     if sync and sync.get("on"):
         for f in (sync.get("report") or {}).get("folders") or []:

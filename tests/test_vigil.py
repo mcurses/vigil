@@ -4192,6 +4192,32 @@ class AutoTellTests(unittest.TestCase):
         self.assertEqual(len(lines), 1, lines)
         self.assertTrue(lines[0].startswith("told role:ann/demo/dev that demo/j keeps failing"), lines)
 
+    def test_cid_one_off_that_failed_is_told_once_ever_and_counted_one_that_worked_is_not(self):
+        """A one-off that ran once and failed stays "failed" for good: its owner hears of it once, at the first feed,
+        and never again; it counts among the board's failures. A one-off that worked sends nothing."""
+        from vigil import board, press
+
+        when = (state.now() + dt.timedelta(days=1)).replace(microsecond=0)
+        for job, run in (("cid", "/usr/bin/false"), ("bob", "/usr/bin/true")):
+            spec = dict(state.read_spec("demo", "j"), job=job, label=f"vigil.demo.{job}", run=[run],
+                        schedule={"calendar": [{"Month": when.month, "Day": when.day, "Hour": when.hour, "Minute": when.minute}],
+                                  "once_at": when.isoformat(timespec="minutes")})
+            state.write_spec(spec)
+            runner.run_job(spec, "manual")
+        feed = state.read_spec("this-mac", "board-feed")
+        lines = []
+        for later in (0, 2 * press.NOTE_GAP.total_seconds()):  # the second feed even after the gap between notes
+            data = statusmod.collect()
+            lines += press.tell_owners("board", data, state.now() + dt.timedelta(seconds=later), feed)
+        rows = {j["job"]: j for j in data["jobs"] if j["project"] == "demo"}
+        self.assertEqual((rows["cid"]["state"], rows["bob"]["state"]), ("failed", "done"))
+        self.assertEqual(lines, ["told role:ann/demo/dev that demo/cid ran once and failed; no further note about it"])
+        self.assertEqual(len(self.log("axos")), 1)
+        self.assertIn("ran once, failed and does not run again", self.body())
+        split = board.failures(data["jobs"])
+        self.assertIn("demo/cid", [f"{j['project']}/{j['job']}" for j in split["yours"] + split["others"]])
+        self.assertNotIn("demo/bob", [f"{j['project']}/{j['job']}" for k in ("clear", "yours", "others") for j in split[k]])
+
     def test_two_failures_of_a_five_minute_job_are_told_once(self):
         self.assertEqual(self.go(consecutive_failures=1), [])
         lines = self.go(consecutive_failures=2)

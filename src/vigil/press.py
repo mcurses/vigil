@@ -607,11 +607,14 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
             continue
         project, job, name = j["project"], j["job"], f"{j['project']}/{j['job']}"
         hb = state.read_heartbeat(project, job)
-        if j.get("state") not in ("failing", "refused", "down"):  # late is no failure; an ok job ends the spell
+        if j.get("state") not in ("failing", "failed", "refused", "down"):  # late is no failure; an ok job ends the spell
             if hb.get("failing_since") or hb.get("fail_seen"):
                 state.update_heartbeat(project, job, failing_since=None, fail_seen=0)
             continue
         since, told, ok = (_stamp(hb.get(k), now) for k in ("failing_since", "told_at", "last_ok"))
+        once = j["state"] == "failed"  # a one-off that ran once and failed: it stays so for good, so one note, ever
+        if once and told:
+            continue
         if since is None or (ok and ok > since):  # a new spell: no failing_since yet, or an ok run came since
             since, seen = now, 1
             if told and now < told + NOTE_GAP:
@@ -626,7 +629,7 @@ def tell_owners(kind: str, data: dict, now: dt.datetime, feed_spec: dict | None)
                 or mine(j, None) or (j["state"] == "down" and not long_lived(j.get("schedule")))):
             continue
         every = (spec.get("schedule") or {}).get("every_s")
-        if j.get("next_refused"):  # a drift refusal waits for the person: told at once
+        if j.get("next_refused") or once:  # a drift refusal waits for the person, a one-off has no next run: told at once
             ripe = True
         elif every and every <= FAIL_TOLD_S:
             ripe = int(j.get("consecutive_failures") or 0) >= 2
@@ -647,7 +650,7 @@ def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, sin
     from vigil.runner import CAUSES
 
     name = f"{j['project']}/{j['job']}"
-    what = _what(j)
+    what, once = _what(j), j.get("state") == "failed"
     cause = j.get("cause") if j.get("cause") in CAUSES.values() else None  # vigil's fixed words only, never the job's
     # status.stopped_item without its command: a note that leaves the Mac names no consent command, only where the yes waits
     stopped = j.get("stopped") and j["stopped"].split(". Run:")[0] + "."
@@ -657,9 +660,11 @@ def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, sin
             + (f"It waits for the person's yes on a terminal on {host}; `vigil status` there names the command.\n"
                if j.get("next_refused") else "")
             + f"The job's output stays on {host}: vigil logs {name}\n"
-            + ("" if stopped else f"Failing since {_when(since)}.\n")
-            + f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n")
+            + ("" if stopped or once else f"Failing since {_when(since)}.\n")
+            + ("It is a one-off: it ran once, failed and does not run again; vigil sends no further note about it.\n"
+               if once else f"The next note about this job can come {_when(now + NOTE_GAP)} at the earliest.\n"))
     summary = (f"vigil: {stopped[:-1].replace(' is stopped', ' is STOPPED', 1)}" if stopped
+               else f"vigil: {name} ran once and failed ({what})" + (f": {cause}" if cause else "") if once
                else f"vigil: {name} keeps failing ({what})" + (f": {cause}" if cause else ""))
     argv = [axos, "send", "--name", "vigil", "--to", owner, "--summary", _cut(summary, 120),
             "--body", body, "--dedupe", f"vigil-auto-{name}-{state.iso(now)[:13]}", "--json"]
@@ -670,4 +675,6 @@ def _auto_note(owner: str, j: dict, spec: dict, axos: str, now: dt.datetime, sin
         return f"could not tell {owner} about {name}: {_cut(str(e), 70)}"
     if res.returncode != 0:
         return f"could not tell {owner} about {name}: {_why(res)}"
+    if once:
+        return f"told {owner} that {name} ran once and failed; no further note about it"
     return f"told {owner} that {name} keeps failing; the next note waits until {_when(now + NOTE_GAP)}"
