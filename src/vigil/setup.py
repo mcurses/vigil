@@ -254,7 +254,8 @@ def _asked(build, ask, command: str = "", folder: str | None = None, jobs: int =
         shown = state.now()
         try:
             answer = ask("  ").strip().lower()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):  # Ctrl-C or the end of input is a no, said without a traceback
+            print(file=sys.stdout)
             return False
         if answer in ("v", "-v") and not verbose:
             screen, verbose = build(True), True
@@ -685,7 +686,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
             raise SetupError("no code folder is recorded: say `vigil setup --code <folder>`, or set code_root in the config")
         try:
             answer = ask("the folder that holds your repositories (empty: none): ").strip()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
             answer = ""
         code = Path(config.expand(answer)).resolve() if answer else None
     if code is not None and not code.is_dir():
@@ -798,7 +799,7 @@ def plugin_step(code: Path | None, tty: bool, ask=input) -> list[str]:
     try:
         if ask("[y/N] ").strip().lower() not in ("y", "yes"):
             return ["plugin not installed; later: " + " && ".join(cmds)]
-    except EOFError:
+    except (EOFError, KeyboardInterrupt):
         return ["plugin not installed; later: " + " && ".join(cmds)]
     out = []
     for argv in ([claude, "plugin", "marketplace", "add", str(market)], [claude, "plugin", "install", "vigil@vigil"]):

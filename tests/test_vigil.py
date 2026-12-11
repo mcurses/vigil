@@ -1806,6 +1806,33 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(change.action, "conflict")
         self.assertIn("no program no-such-program-anywhere on the PATH a job runs with", change.detail)
 
+    def test_ctrl_c_at_the_question_is_a_no_without_a_traceback(self):
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil.cli import main
+
+        self.jobs("""
+            project = "demo"
+            [job.tick]
+            kind = "script"
+            run = ["/bin/sh", "tick.sh"]
+            every = "1h"
+            host = "any"
+            owner = "role:dev"
+            why = "test"
+        """)
+        f = str(self.proj / "vigil" / "jobs.toml")
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=True), \
+                mock.patch("builtins.input", side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["apply", "-f", f]), 1)
+        self.assertNotIn("Traceback", out.getvalue() + err.getvalue())
+        self.assertIn("nothing applied", err.getvalue())
+        self.assertIsNone(state.read_spec("demo", "tick"))
+
     def test_apply_prints_the_plan_before_loading_and_asks_on_a_terminal(self):
         import contextlib
         import io

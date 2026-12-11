@@ -1555,6 +1555,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         return args.fn(args)
+    except KeyboardInterrupt:
+        if args.cmd == "_run":
+            raise  # a job's run keeps its own handling of an interrupt
+        print("\nvigil: stopped (Ctrl-C)", file=sys.stderr)
+        return 130
     except (JobFileError, ScheduleError) as e:
         print(f"vigil: {e}", file=sys.stderr)
         return 2
