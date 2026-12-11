@@ -10181,6 +10181,38 @@ class SetupTests(unittest.TestCase):
         out = setupmod.trust(d, yes=True, tty=False)
         self.assertEqual(out[3:5], [f"  ✓ {d}  trusted already", "  · tick  unchanged, installed as the file says"])
 
+    def test_trust_list_names_every_followed_folder_what_waits_first(self):
+        """Max, 2026-12-11: "yes add vigil trust --list, make it pretty as well". One row per folder with a job file
+        (how far it is trusted, its installed jobs, what the tick found), a folder that waits on top with its reason,
+        the folders without a job file counted on one line; it changes nothing."""
+        from vigil import cli, config, setup as setupmod, sync
+
+        a = self.repo("alpha")
+        setupmod.trust(a, yes=True, tty=False)
+        b = self.repo("beta")
+        setupmod.trust(b, yes=True, scripts=True, tty=False)
+        (self.code / "empty").mkdir()
+        config.add_trusted(self.code / "empty")
+        g = self.repo("gamma")
+        config.add_trusted(g)
+        sync.run_once()
+        (g / "vigil" / "jobs.toml").write_text(self.JOB + "\n# edited, not committed\n")
+        sync.run_once()
+        before = self.cfg.read_text()
+        out = list(setupmod.trust_list())
+        self.assertEqual(out[1], "  vigil  trust --list · 4 folders")
+        rows = [line for line in out if line.startswith("  ! ") or line.startswith("  ✓ ")]
+        self.assertTrue(rows[0].startswith("  ! ") and "gamma" in rows[0], rows)
+        self.assertIn("1 job stopped: vigil/jobs.toml has changes not committed ✓", " ".join(" ".join(out).split()))
+        said = " ".join(" ".join(out).split())
+        self.assertRegex(said, r"alpha full 1 job runs as committed · last change 1 min ago")
+        self.assertRegex(said, r"beta scripts 1 job runs as committed")
+        self.assertIn("  · 1 more without a job file: " + config.short(self.code / "empty"), out)
+        self.assertEqual(before, self.cfg.read_text())
+        with contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(1, cli.main(["trust", "--list", str(a)]))
+        self.assertIn("takes no folder", err.getvalue())
+
     def test_trust_refuses_what_is_the_persons(self):
         from vigil import config, setup as setupmod
 

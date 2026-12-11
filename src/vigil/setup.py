@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -342,6 +343,121 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         s.title("vigil", f"trust {where}")
     after(s, folder, jobs, st, result, scripts, verbose)
     s.line()
+    return s
+
+
+# what the tick's last pass found in a folder, as the list says it: the mark and the words before the detail
+_LIST_STATE = {"held": ("needs_you", "waits for you"), "uncommitted": ("needs_you", "stopped"),
+               "conflict": ("needs_you", "stopped: changed beside its commits"), "unloadable": ("bad", "stopped: its job file does not load"),
+               "new": ("needs_you", "waits for you"), "pull": ("needs_you", "waits: a pull")}
+
+
+def _list_reason(detail: str) -> str:
+    """The first reason of a tick's detail in a few words, for one row: the full reason is `vigil sync`'s."""
+    import re
+
+    first = (detail or "").split("; ")[0].replace(str(Path.home()) + "/", "~/")
+    first = re.sub(r"^holds (the folder's |)\d+ (of \d+ )?jobs?: ", "", first)
+    first = re.sub(r"^[\w.-]+/[\w.-]+: ", "", first)  # a job's own hold names the job first
+    if first.startswith("not as committed: "):
+        what, _, why = first[len("not as committed: "):].rpartition(": ")
+        if why == "a symlink":
+            return f"{Path(what).name} is a link, not a committed file"
+        if why.startswith("differs from"):
+            return f"{what} has changes not committed"
+        return f"{what} is not as committed" if what else "not as committed"
+    if first.startswith("a change reached the folder by"):
+        return "a change came by pull or from elsewhere"
+    first = re.split(r" \(|: |, ", first)[0]
+    return first if len(first) <= 60 else first[:59] + "…"
+
+
+def _ago_words(secs: float) -> str:
+    if secs < 3600:
+        return f"{max(int(secs // 60), 1)} min ago"
+    if secs < 86400:
+        return f"{int(secs // 3600)} h ago"
+    days = int(secs // 86400)
+    return "yesterday" if days == 1 else f"{days} days ago"
+
+
+def trust_list(now=None) -> consent.Screen:
+    """`vigil trust --list`: every folder vigil follows, how far, its installed jobs, and what the tick's last pass
+    found there; a folder that waits comes first and says why. Reads config, the installed records and the tick's
+    report; changes nothing."""
+    import datetime as dt
+
+    from vigil import sync
+
+    now = now or dt.datetime.now().astimezone()
+    report = {f["root"]: f for f in ((sync.last_report() or {}).get("folders") or [])}
+    jobs: dict = {}
+    last: dict = {}  # when a job of the folder last changed, applied by anyone
+    for spec in state.installed_specs():
+        if spec.get("root") and not spec.get("builtin"):
+            key = os.path.realpath(spec["root"])
+            jobs[key] = jobs.get(key, 0) + 1
+            t = state.parse_iso(spec.get("applied_at"))
+            if t and (key not in last or t > last[key]):
+                last[key] = t
+    try:  # a settings change keeps the job's applied_at: the tick's own log has when it applied one
+        lines = sync.applied_path().read_text().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        t = state.parse_iso(r.get("at")) if r.get("job") and r.get("folder") else None
+        key = os.path.realpath(r["folder"]) if t else ""
+        if t and (key not in last or t > last[key]):
+            last[key] = t
+
+    full = {Path(config.expand(r)).resolve() for r in config.trusted()}
+    narrow = {Path(config.expand(r)).resolve() for r in config.follow_scripts()} - full
+    rows, empty = [], []
+    for d in sorted(full | narrow, key=config.short):
+        n = jobs.get(str(d), 0)
+        if d.is_dir() and not (d / JOB_FILE).is_file() and not n:
+            empty.append(config.short(d))
+            continue
+        cells = [config.short(d), "scripts" if d in narrow else "full", f"{n} job{'s' if n != 1 else ''}"]
+        f = report.get(str(d))
+        if not d.is_dir():
+            rows.append(("bad", cells + ["the folder is gone"]))
+        elif not (d / JOB_FILE).is_file():
+            rows.append(("needs_you", cells + ["its job file is gone; the jobs stay installed"]))
+        elif not f:
+            rows.append(("same", cells + ["not checked yet: the tick has not passed since"]))
+        elif f["state"] in _LIST_STATE:
+            kind, words = _LIST_STATE[f["state"]]
+            reason = _list_reason(f.get("detail", ""))
+            rows.append((kind, cells + [f"{words}: {reason}" if reason else words]))
+        else:
+            t = last.get(str(d))
+            ago = f" · last change {_ago_words(max((now - t).total_seconds(), 0))}" if t else ""
+            rows.append(("ok", cells + ["runs as committed" + ago]))
+    rows.sort(key=lambda r: r[0] == "ok")  # what waits first; stable, so by folder within each
+
+    total = len(full | narrow)
+    s = consent.Screen()
+    s.title("vigil", f"trust --list · {total} folder{'s' if total != 1 else ''}")
+    if not total:
+        s.note("No folder is trusted yet: `vigil trust <folder>` asks about one.")
+        return s
+    if rows:
+        s.table([k for k, _ in rows], [r for _, r in rows])
+    if empty:
+        s.more(f"{len(empty)} more without a job file: {', '.join(empty)}")
+    s.line()
+    s.note("full: its commits and pulls run as you, without asking.",
+           "scripts: its script jobs follow its commits; agent jobs wait for your `vigil apply`.")
+    waiting = sum(k != "ok" for k, _ in rows)
+    if waiting:
+        s.note(f"{'A folder marked ! does' if waiting == 1 else 'Folders marked ! do'} not run new commits now: "
+               "`vigil apply` in one shows why.")
+    s.note(f"`vigil trust <folder>` adds a folder; deleting its line in {config.short(config.path())} stops trusting it.")
     return s
 
 

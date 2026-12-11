@@ -1095,6 +1095,17 @@ def cmd_trust(args) -> int:
     """`vigil trust <folder>`: the one consent command, also how a tool registers a job it ships."""
     from vigil import setup as setupmod
 
+    if args.list:
+        if args.folder or args.yes or args.print or args.scripts or args.widen:
+            print("vigil: trust --list takes no folder and no other flag: it lists every folder vigil follows",
+                  file=sys.stderr)
+            return 1
+        try:
+            setupmod.trust_list().show()
+        except config.ConfigError as e:
+            _fail_long("trust --list", e)
+            return 1
+        return 0
     if args.widen:
         if args.folder or args.yes or args.print or args.scripts:
             print("vigil: trust --widen takes no folder and no other flag: it asks about every --scripts folder",
@@ -1107,7 +1118,7 @@ def cmd_trust(args) -> int:
             return 1
         return 0
     if not args.folder:
-        print("vigil: trust needs a folder (or --widen)", file=sys.stderr)
+        print("vigil: trust needs a folder (or --list, or --widen)", file=sys.stderr)
         return 1
     try:
         shown = setupmod.trust(Path(args.folder), yes=args.yes, print_only=args.print, scripts=args.scripts,
@@ -1517,6 +1528,8 @@ def main(argv: list[str] | None = None) -> int:
                                                (consent.FOLDER_CONSENT, consent.SCRIPTS_CONSENT)),
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("folder", nargs="?", help="the folder that holds vigil/jobs.toml (a repository, or an installed tool's own folder)")
+    p.add_argument("--list", action="store_true", help="every folder vigil follows: full trust or scripts only, its "
+                                                       "installed jobs, and whether its commits run or wait (and why)")
     p.add_argument("--widen", action="store_true", help="move every --scripts folder to full trust: one screen with "
                                                         "their jobs and who can push to them, one question; terminal only")
     p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: script jobs and attended modes only; "
