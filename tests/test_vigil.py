@@ -7024,6 +7024,95 @@ elif args[:1] == ["stop"]:
 '''
 
 
+class HolderTests(unittest.TestCase):
+    """holder.py, vigil's own keeper of a kept session: a program on a pseudo-terminal, a 0600 socket in a 0700 folder,
+    one person attached at a time, the program's exit code passed through. A Python program stands in for claude."""
+
+    PROGRAM = ("import sys\nprint('ready', flush=True)\nfor line in sys.stdin:\n    print('got', line.strip(), flush=True)\n"
+               "    if line.strip() == 'bye':\n        sys.exit(5)\n")
+
+    def setUp(self):
+        import threading
+
+        from vigil import holder
+
+        self.holder, self.threading = holder, threading
+        self.tmp = Path(tempfile.mkdtemp())
+        self.dir = self.tmp / "job"
+        self.dir.mkdir(mode=0o700)
+        self.sock = self.dir / holder.SOCKET_NAME
+        (self.tmp / "p.py").write_text(self.PROGRAM)
+        self.stop: list = []
+        self.res: dict = {}
+
+    def tearDown(self):
+        self.stop.append(1)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def serve(self, program=None):
+        argv = [sys.executable, str(program or self.tmp / "p.py")]
+        pids = []
+        th = self.threading.Thread(target=lambda: self.res.setdefault("code", self.holder.serve(
+            argv, str(self.tmp), dict(os.environ), self.sock, lambda: bool(self.stop), pids.append)), daemon=True)
+        th.start()
+        for _ in range(100):
+            if self.sock.exists() and pids:
+                break
+            time.sleep(0.05)
+        return th, pids
+
+    def test_the_socket_is_this_users_alone_and_the_exit_code_comes_through(self):
+        th, pids = self.serve()
+        self.assertEqual(stat.S_IMODE(os.stat(self.sock).st_mode), 0o600)
+        self.assertTrue(stat.S_ISSOCK(os.stat(self.sock).st_mode))
+        conn = self.holder.connect(self.sock)
+        self.assertEqual(self.holder.peer_uid(conn), os.getuid())
+        r, w = os.pipe()
+        r2, w2 = os.pipe()
+        os.write(w, b"hello\n")
+        att = self.threading.Thread(target=lambda: self.res.setdefault("attach", self.holder.attach(conn, r, w2, raw=False)))
+        att.start()
+        time.sleep(0.5)
+        os.write(w, b"bye\n")
+        att.join(10)
+        th.join(10)
+        os.close(w2)
+        out = os.read(r2, 65536)
+        self.assertIn(b"got hello", out)
+        self.assertEqual(self.res["code"], 5)  # the program's own exit
+        self.assertEqual(self.res["attach"], self.holder.EXIT_ENDED)  # the session ended under the person
+        self.assertFalse(self.sock.exists())
+
+    def test_the_detach_key_leaves_the_session_running_and_a_stop_ends_it(self):
+        th, pids = self.serve()
+        r, w = os.pipe()
+        r2, w2 = os.pipe()
+        os.write(w, b"hello\n" + self.holder.DETACH)
+        self.assertEqual(self.holder.attach(self.holder.connect(self.sock), r, w2, raw=False), self.holder.EXIT_DETACHED)
+        time.sleep(0.3)
+        self.assertTrue(th.is_alive())  # still held after the detach
+        self.assertTrue(self.sock.exists())
+        self.stop.append(1)
+        th.join(15)
+        self.assertFalse(th.is_alive())
+        self.assertEqual(self.res["code"], 128 + signal.SIGHUP)
+        self.assertFalse(self.sock.exists())
+
+    def test_a_folder_others_can_enter_is_refused_and_so_is_a_file_at_the_socket_path(self):
+        os.chmod(self.dir, 0o755)
+        with self.assertRaises(self.holder.HolderError):
+            self.holder.serve([sys.executable, "-c", "pass"], str(self.tmp), dict(os.environ), self.sock, lambda: False)
+        os.chmod(self.dir, 0o700)
+        self.sock.write_text("not a socket")
+        with self.assertRaises(self.holder.HolderError):
+            self.holder.serve([sys.executable, "-c", "pass"], str(self.tmp), dict(os.environ), self.sock, lambda: False)
+        self.assertEqual(self.sock.read_text(), "not a socket")  # left as it was
+
+    def test_no_session_held_is_an_os_error_to_connect(self):
+        with self.assertRaises(OSError):
+            self.holder.connect(self.sock)
+
+
 class AgentRunTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
