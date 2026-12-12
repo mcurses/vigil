@@ -167,6 +167,9 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "kind": spec["kind"],
         "schedule": spec["schedule"],
         "schedule_text": sched.describe(),
+        "keepalive": bool((spec.get("schedule") or {}).get("keepalive")),
+        # a kept session (an agent job with keepalive): the one command a person or another program joins it with
+        "attach": _attach_command(spec),
         "host": spec["host"],
         "owner": spec["owner"],
         "why": spec["why"],
@@ -226,6 +229,12 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     }
 
 
+def _attach_command(spec: dict) -> str | None:
+    from vigil import agent
+
+    return agent.attach_command(spec) if agent.kept(spec) else None
+
+
 def _undone_words(spec: dict) -> str | None:
     """A job `vigil undo` held, in one short phrase for its status line: "undone by you, Sun 14:03"; None else."""
     from vigil.apply import undone_reason
@@ -238,7 +247,7 @@ def _undone_words(spec: dict) -> str | None:
 
 
 _FIELDS = (
-    "undone", "project", "job", "label", "kind", "schedule", "schedule_text", "host", "owner", "why", "root", "file", "state", "loaded",
+    "undone", "project", "job", "label", "kind", "schedule", "schedule_text", "keepalive", "attach", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "result_text", "took_text",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
@@ -540,6 +549,10 @@ def _session_words(agent_state: str | None) -> str | None:
     """Claude's status/state pair in words: working, idle after its turn, blocked on a prompt."""
     if not agent_state:
         return None
+    if agent_state == "kept":
+        return "held open; join it with vigil attach"
+    if agent_state == "kept-waiting":
+        return "waiting after failed starts"
     status, _, st = agent_state.partition("/")
     if status == "waiting" or st == "blocked":
         return "blocked on a prompt"

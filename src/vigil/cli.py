@@ -1282,6 +1282,40 @@ def cmd_undo(args) -> int:
     return 0
 
 
+def cmd_attach(args) -> int:
+    """Join a kept session's terminal; the one interface other programs use. 0 on a detach, 3 when the session ended
+    while attached; 1 with one line on stderr when there is no such job, it is not a kept session, or it is not held."""
+    from vigil import agent, holder
+
+    ref = args.job
+    if "/" in ref:
+        project, _, job = ref.partition("/")
+        spec = state.read_spec(project, job) if is_job_ref(project, job) else None
+    else:
+        found = [s for s in state.installed_specs() if s.get("job") == ref]
+        if len(found) > 1:
+            raise SystemExit(f"vigil: {ref}: more than one installed job has this name; name it as "
+                             + " or ".join(f"{s['project']}/{s['job']}" for s in found))
+        spec = found[0] if found else None
+    if not spec:
+        raise SystemExit(f"vigil: {ref}: no such job installed on this machine")
+    name = f"{spec['project']}/{spec['job']}"
+    if not agent.kept(spec):
+        raise SystemExit(f"vigil: {name} is not a kept session (an agent job with keepalive = true)")
+    try:
+        conn = holder.connect(holder.socket_path(spec["project"], spec["job"]))
+    except OSError:
+        raise SystemExit(f"vigil: {name} is not running; `vigil status {name}` says why") from None
+    if not (os.isatty(0) and os.isatty(1)):
+        conn.close()
+        raise SystemExit(f"vigil: {name}: attach needs a terminal")
+    print(f"vigil: attached to {name}; detach with {holder.DETACH_WORDS}", file=sys.stderr)
+    code = holder.attach(conn)
+    print(f"\r\nvigil: {'detached from' if code == holder.EXIT_DETACHED else 'the session ended:'} {name}",
+          file=sys.stderr)
+    return code
+
+
 def cmd_stop(args) -> int:
     spec = _resolve_spec(args.job, args.file)
     print(f"{spec['project']}/{spec['job']}: {runner.stop_job(spec)}")
@@ -1451,6 +1485,12 @@ def main(argv: list[str] | None = None) -> int:
                                               "or launchd would restart it; vigil apply brings it back)"))
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_stop)
+    p = sub.add_parser("attach", help="join a kept session (an agent job with keepalive = true) on this terminal; "
+                                      "Ctrl-\\ detaches and leaves it running",
+                       description="Exits 0 on a detach and 3 when the session ended while attached; 1, with one line "
+                                   "on stderr, when there is no such job, it is not a kept session, or it is not running.")
+    p.add_argument("job", help="project/job, or a job name that only one installed project has")
+    p.set_defaults(fn=cmd_attach)
     p = with_file(sub.add_parser("undo", help="by the person, on a terminal: stop a job and hold it (\"undone by the "
                                               "person\"), so the tick does not load it again; the repository is not "
                                               "touched; a terminal `vigil apply` in its folder lifts it"))

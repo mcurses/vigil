@@ -9223,6 +9223,33 @@ class KeptSessionRunTests(unittest.TestCase):
         self.assertNotIn("--session-id", again)
         self.assertFalse((state.job_dir("demo", "desk") / "session.sock").exists())
 
+    def test_status_json_marks_a_kept_session_and_names_its_attach_command(self):
+        spec = self.kept_spec()
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertIs(row["keepalive"], True)
+        self.assertEqual(row["attach"], "vigil attach demo/desk")
+        other = statusmod.job_status(self.spec(), {"vigil.demo.daily": None}, state.now())
+        self.assertEqual((other["keepalive"], other["attach"]), (False, None))
+
+    def test_vigil_attach_says_in_one_line_why_it_cannot_join(self):
+        from vigil import cli
+
+        def attach(ref):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                cli.main(["attach", ref])
+            return cm.exception.code
+
+        self.assertEqual(attach("demo/none"), "vigil: demo/none: no such job installed on this machine")
+        self.assertEqual(attach("none"), "vigil: none: no such job installed on this machine")
+        state.write_spec(self.spec())
+        self.assertEqual(attach("daily"), "vigil: demo/daily is not a kept session (an agent job with keepalive = true)")
+        state.write_spec(self.kept_spec())
+        self.assertEqual(attach("desk"), "vigil: demo/desk is not running; `vigil status demo/desk` says why")
+        state.write_spec(dict(self.kept_spec(), project="shop", label="vigil.shop.desk"))
+        self.assertIn("more than one installed job has this name; name it as demo/desk or shop/desk", attach("desk"))
+        self.assertEqual(attach("shop/desk"), "vigil: shop/desk is not running; `vigil status shop/desk` says why")
+
     def test_remote_adds_remote_control_with_the_sessions_name(self):
         spec = self.kept_spec(remote=True)
         state.write_spec(spec)
