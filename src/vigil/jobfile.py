@@ -26,9 +26,9 @@ _KNOWN_FIELDS = {
     "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "run_at_load", "restart_delay", "precheck", "protected",
     # agent jobs
-    "brief", "profile", "model", "permission", "role", "max_usage", "linger",
+    "brief", "profile", "model", "permission", "role", "max_usage", "linger", "remote",
 }
-_AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage", "linger")
+_AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage", "linger", "remote")
 # retired fields: no job used them, and they carried most of the security risk; a file that names one is refused with the reason, so
 # it can be brought back with a use
 # Kept on purpose: an old job file gets a refusal that says what to write instead, rather than a bare "unknown field" and a
@@ -1200,7 +1200,17 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
     if not raw.get("brief"):
         raise JobFileError("agent jobs need a brief: a file in the repository the session reads")
     if schedule.keepalive:
-        raise JobFileError("agent jobs cannot be keepalive yet")
+        # a kept session (holder.py): one interactive session, resumed after each exit, that a person joins with
+        # `vigil attach`; it never ends a turn into a close, and no usage gate stands between its restarts
+        for k in ("linger", "max_usage"):
+            if k in raw:
+                raise JobFileError(f"a kept session (keepalive = true) takes no {k}: it stays open until it exits, "
+                                   "and vigil starts it again")
+    if "remote" in raw:
+        if not schedule.keepalive:
+            raise JobFileError("remote is for a kept session: an agent job with keepalive = true")
+        if not isinstance(raw["remote"], bool):
+            raise JobFileError("remote must be true or false")
     account = raw.get("profile", "default")  # the spec and the code keep the older name, account
     if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", account) or account in (".", ".."):
         raise JobFileError(f"profile must be a profile name ('default' or the name in ~/.claude-<name>), got {account!r}")
@@ -1242,4 +1252,6 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         agent["linger_s"] = 0 if lv in (0, "0", "0s") else parse_duration(lv)
     if "max_usage" in raw:
         agent["max_usage"] = _max_usage(raw["max_usage"])
+    if raw.get("remote"):  # Remote Control: the session is also reachable from claude.ai and the Claude app
+        agent["remote"] = True
     return agent

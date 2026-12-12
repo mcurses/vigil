@@ -2582,6 +2582,39 @@ class AgentJobFileTests(unittest.TestCase):
                                    "folder_settings": {"tree": None}})
         self.assertIsNone(j.run)
 
+    def kept(self, extra: str = ""):
+        (self.tmp / "vigil" / "jobs.toml").write_text(textwrap.dedent("""
+            [job.desk]
+            kind = "agent"
+            keepalive = true
+            host = "any"
+            owner = "role:maintainer"
+            why = "a desk a person joins"
+            brief = "docs/OWNER.md"
+            permission = "acceptEdits"
+        """) + textwrap.dedent(extra))
+        return load(self.tmp / "vigil" / "jobs.toml").jobs[0]
+
+    def test_a_kept_session_is_an_agent_job_with_keepalive_and_remote_is_its_own_line(self):
+        """Stage 2 of the keep-alive design: kind = "agent" with keepalive = true is one interactive session vigil
+        keeps; `remote = true` adds Remote Control and is taken only there."""
+        j = self.kept()
+        self.assertTrue(j.schedule.keepalive)
+        self.assertNotIn("remote", j.agent)
+        self.assertTrue(agent.kept({"kind": "agent", "schedule": {"keepalive": True}}))
+        self.assertFalse(agent.kept({"kind": "agent", "schedule": {"calendar": []}}))
+        self.assertFalse(agent.kept({"kind": "script", "schedule": {"keepalive": True}}))
+        self.assertTrue(self.kept("remote = true\n").agent["remote"])
+        self.assertNotIn("remote", self.kept("remote = false\n").agent)
+        with self.assertRaisesRegex(JobFileError, "remote must be true or false"):
+            self.kept('remote = "yes"\n')
+        for line in ('linger = "5m"\n', "max_usage = 80\n"):
+            with self.subTest(line=line):
+                with self.assertRaisesRegex(JobFileError, "a kept session .* takes no"):
+                    self.kept(line)
+        with self.assertRaisesRegex(JobFileError, "remote is for a kept session"):
+            self.load('brief = "docs/OWNER.md"\nremote = true\n')
+
     def test_role_profile_and_model_are_plain_names(self):
         """(H) Finding 7: they reach the session's prompt and command line; only a plain name passes."""
         for key in ("role", "profile", "model"):

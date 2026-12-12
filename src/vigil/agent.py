@@ -108,9 +108,10 @@ def folder_settings_changed(spec: dict) -> str | None:
     return "; ".join(parts) or None
 
 
-def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
+def build_prompt(spec: dict, trigger: str, axos: bool = True, kept: bool = False) -> str:
     """The session's instructions. The AXOS lines (claim a role, questions through AXOS, an inbox) are written only
-    when the profile has the plugin; without it they would send the session to tools it does not have."""
+    when the profile has the plugin; without it they would send the session to tools it does not have. A kept
+    session's (`kept`) last line says it stays open and a person may join it, instead of when vigil closes it."""
     a = spec["agent"]
     lines = [
         f'{FRAMING[0]} "{spec["project"]}/{spec["job"]}", started by vigil ({trigger}) at {state.iso(state.now())}.',
@@ -129,6 +130,15 @@ def build_prompt(spec: dict, trigger: str, axos: bool = True) -> str:
         # quoted as a path (JSON's quoting): a file name is the job file's words, not vigil's, so a name that reads as a
         # sentence stays inside the quotes
         lines.append(f"Your brief is the file {json.dumps(where, ensure_ascii=True)}. Read it and do what it asks for this run.")
+    if kept:
+        lines.append(
+            "vigil keeps this session open and resumes it whenever it exits; nobody watches this terminal, but your "
+            f"human may join it at any time with `{attach_command(spec)}`. "
+            + ("Questions for your human go through AXOS. " if axos
+               else "Write your questions here; your human reads them when they join. ")
+            + "When the work in hand is done, end your turn and wait."
+        )
+        return "\n\n".join(lines)
     lines.append(
         "Nobody is watching this terminal. "
         + ("Questions for your human go through AXOS. " if axos else "Your human reads the run log afterwards. ")
@@ -530,6 +540,41 @@ def start_argv(spec: dict, prompt: str) -> list[str]:
         argv += ["--setting-sources", a["setting_sources"]]
     argv.append(prompt)
     return argv
+
+
+def kept(spec: dict | None) -> bool:
+    """A kept session: an agent job with keepalive = true. One interactive session, resumed after every exit and held
+    on a terminal a person joins with `vigil attach` (holder.py), instead of a background session per run."""
+    spec = spec or {}
+    return spec.get("kind") == "agent" and bool((spec.get("schedule") or {}).get("keepalive"))
+
+
+def attach_command(spec: dict) -> str:
+    return f"vigil attach {spec['project']}/{spec['job']}"
+
+
+def kept_argv(spec: dict, session_uuid: str, resume: bool, prompt: str | None) -> list[str]:
+    """The interactive `claude` of a kept session, with the job's options: the first start names the conversation's
+    id (`--session-id`) and gives the prompt, every later one resumes that conversation (`--resume`). `--add-dir`
+    eats every argument up to the next option, so it comes first and `-n` closes it. `remote`: `--remote-control`
+    with the session's name given, so the option never takes the next word as its value."""
+    a = spec["agent"]
+    name = f"vigil {spec['project']}/{spec['job']}"
+    argv = [claude_bin(spec)]
+    for d in a.get("add_dirs") or []:
+        argv += ["--add-dir", d]
+    argv += ["-n", name]
+    if a.get("model"):
+        argv += ["--model", a["model"]]
+    if a.get("permission"):
+        argv += ["--permission-mode", a["permission"]]
+    if a.get("setting_sources"):
+        argv += ["--setting-sources", a["setting_sources"]]
+    if a.get("remote"):
+        argv += ["--remote-control", name]
+    if resume:
+        return argv + ["--resume", session_uuid]
+    return argv + ["--session-id", session_uuid] + ([prompt] if prompt else [])
 
 
 def start(spec: dict, env: dict, log, trigger: str) -> dict:
