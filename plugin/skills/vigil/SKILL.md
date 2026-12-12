@@ -48,6 +48,13 @@ short form.
 
    `kind`, `host`, `owner` and `why` are required: a job without a reason and an owner is refused.
 
+   A Claude session that should always be open, for a person to join, is a kept session: `kind = "agent"` with
+   `keepalive = true` (and its `brief`, `permission`), plus `remote = true` for Remote Control. vigil resumes the same
+   conversation after every exit; `vigil attach <project>/<job>` joins it (Ctrl-\ detaches; exit 0 on a detach, 1 with
+   one stderr line when there is no such job, it is not kept, or it is not running). It loads only on the person's yes
+   for that one job at a terminal `vigil apply`: `--yes` and the tick never load it, so name the command to them. Never
+   point a terminal app's own session at the kept session's conversation.
+
 2. `vigil diff` shows what apply would do; `vigil apply` installs it. Apply prints the plan first and, on a
    terminal, asks before loading a job that would run new code. Installing a job is persistence on the person's
    machine: your Bash tool has no terminal, so apply refuses a new or changed job until you say what it installs and
@@ -76,6 +83,8 @@ interpreters): do not run it for them; name it.
 - `vigil run <project>/<job>` runs one by hand now; `vigil logs <project>/<job>` shows the last run's output.
 - `vigil cost` sums the tokens the agent runs used; `vigil board` shows the jobs board in vinea.
 - `vigil stop <project>/<job>` stops a running one; `vigil apply` after removing the entry uninstalls it.
+- `vigil attach <project>/<job>` joins a kept session; `vigil status --json` gives such a job `"keepalive": true`
+  and its `"attach"` command.
 
 ## The guard
 

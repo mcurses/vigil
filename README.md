@@ -229,6 +229,50 @@ The job's folder must be trusted by that profile: run `claude` there once and ac
 fails with that reason. What vigil relies on in the Claude CLI is written down in
 `docs/claude-background-sessions.md`.
 
+### Kept sessions
+
+An agent job with `keepalive = true` is a kept session: one interactive Claude Code session, with the job's profile,
+model, permission mode and folder settings (so its own hooks), that vigil keeps open and that a person joins.
+
+```toml
+[job.desk]
+kind = "agent"
+keepalive = true
+brief = "docs/desk.md"
+profile = "work"
+permission = "acceptEdits"
+remote = true                     # optional: also Remote Control (claude.ai and the Claude app)
+host = "mac"
+owner = "role:ann"
+why = "a desk that is always open for the team's questions"
+```
+
+- **One conversation.** The first start gives the session its id (`claude --session-id <uuid>`, chosen by vigil and
+  kept in the job's state folder) and the prompt; every later start resumes that conversation (`claude --resume
+  <uuid>`). The session is named `vigil <project>/<job>`.
+- **Held, not watched.** vigil runs it on a terminal of its own (a pseudo-terminal held by the job's wrapper, see
+  `src/vigil/holder.py`) and starts it again when it exits, like any keepalive job. vigil never types into it, never
+  sends it keys and never reads its screen: what it decides comes from data only, the process's exit and the
+  conversation's transcript.
+- **Joining it.** `vigil attach <project>/<job>` (a bare `<job>` when only one installed project has that name) joins
+  this terminal to the session; Ctrl-\ detaches and leaves it running. A newer attach takes the session over from the
+  one before. Only your own user can attach: the socket is `0600` in the job's `0700` state folder and the holder
+  checks the connecting process's user. `vigil attach` is the one interface for other programs: it exits 0 on a
+  detach, 3 when the session ended while attached, and 1 with one line on stderr when there is no such job, the job
+  is not a kept session, or it is not running.
+- **One starter.** A vigil-kept session and a terminal app's own sessions must not point at the same session: do not
+  `claude --resume` the kept session's id elsewhere, and do not give a terminal app's session this conversation.
+  Two programs writing one conversation corrupt it.
+- **Failed starts.** A start that exits non-zero, or exits with nothing new in its conversation (an empty start),
+  counts as failed; a life longer than the restart delay (at least a minute) clears the count. After five failed or
+  empty starts in a row, the next start waits until 30 minutes have passed since the last one (`vigil run` does not
+  wait).
+- **Its own yes.** A kept session loads only on your yes for that one job, which `vigil apply` on a terminal asks
+  before the folder's plan; `remote = true` is a second question of its own. `--yes`, the tick and `vigil trust` never
+  give either, also in a trusted folder; removing the job forgets the yes. A run without a recorded yes does not start.
+- `linger` and `max_usage` are refused for a kept session; `remote` is refused for any other job.
+- `vigil status --json` marks such a job `"keepalive": true` with `"attach": "vigil attach <project>/<job>"`.
+
 ## vigil's board in vinea
 
 vigil can show itself on a vinea board; the board feature requires vinea, and the fleet feed also needs the `claude` command. axos and meum are optional: without them the board only loses its Tell and Open in terminal buttons. The board shows what needs a look; the week as a calendar grid (runs to come
@@ -600,6 +644,7 @@ so which jobs a change touched cannot be told.
 | `vigil trust --widen` | on a terminal only; one screen with every `--scripts` folder, its jobs and who can push to it, one question; the yes moves each folder into trusted_roots and out of follow_scripts and follow_pulls |
 | `vigil undo <job>` or `vigil undo <folder>` | on a terminal only; a folder (a path) undoes every job installed from it and holds the folder until a terminal `vigil apply` in it. A job: takes the job out of launchd, stops its run and holds it "undone by the person: <change>", so neither the tick nor a fire runs it; the repository is not touched and no older version runs; a terminal `vigil apply` in its folder lifts it (see Three kinds of consent) |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session. It signals the heartbeat's pid only while that process started at the recorded time and its command line is an interpreter whose first script argument is exactly this job's launcher (or the `vigil` command given `run` and the job), and passes `claude stop` only a plain session id. A keepalive job is taken out of launchd as well, which would otherwise start it again within its restart delay; `vigil apply` loads it again. A stopped run counts as neither ok nor failed. |
+| `vigil attach <project>/<job>` | joins a kept session (an agent job with `keepalive = true`) on this terminal; Ctrl-\ detaches and leaves it running. Exit 0 on a detach, 3 when the session ended, 1 with one line on stderr when there is no such job, it is not a kept session, or it is not running (see Kept sessions) |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.
@@ -717,5 +762,4 @@ In this order: what only vigil does comes first, sessions on a timer after.
 - A skip reason for each run that did not happen (asleep, still running, held), and one catch-up after sleep.
 - Reading Claude's own report of a session's state where it gives one (docs/design/claude-state.md).
 - A reviewable list of what each job may do without asking, revocable per job.
-- Keepalive agent jobs, such as a role that should always have a session.
 - Choosing the account with the most usage left.
