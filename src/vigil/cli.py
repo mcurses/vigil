@@ -1110,6 +1110,22 @@ def _fail_long(what: str, e: Exception) -> None:
         print(rest, file=sys.stderr)
 
 
+def cmd_paths(args) -> int:
+    """`vigil paths <folder>`: the files a folder's jobs run, read-only."""
+    from vigil import paths as pathsmod
+
+    try:
+        found = pathsmod.folder_paths(Path(args.folder))
+    except (pathsmod.PathsError, config.ConfigError) as e:
+        print(f"vigil: paths {config.short(Path(config.expand(args.folder)).resolve())}: {e}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(found))
+    else:
+        pathsmod.screen(found).show()
+    return 0
+
+
 def cmd_setup(args) -> int:
     """`vigil setup`: once per machine, the person's command."""
     from vigil import setup as setupmod
@@ -1615,6 +1631,12 @@ def main(argv: list[str] | None = None) -> int:
                                                           "script jobs only; agent jobs wait for a terminal apply, and none "
                                                           "may act without a prompt (written to follow_scripts)")
     p.set_defaults(fn=cmd_trust)
+    p = sub.add_parser("paths", help="the files a folder's jobs run (their programs, briefs and the Claude files a session "
+                                     "loads), for a tool that syncs the folder; reads the job file, needs no consent, writes nothing")
+    p.add_argument("folder", help="the folder that holds vigil/jobs.toml")
+    p.add_argument("--json", action="store_true", help="one JSON object: folder, globs, paths (relative to the folder), "
+                                                      "outside (absolute), unlisted, jobs, vigil")
+    p.set_defaults(fn=cmd_paths)
     p = sub.add_parser("protect", help="by the person, with sudo: a managed-settings drop-in that denies sessions' edits to "
                                        "vigil's config, and with --claude-settings Claude's settings too; `off` removes it, --print shows both")
     p.add_argument("protect_cmd", nargs="?", choices=["off"])

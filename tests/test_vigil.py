@@ -10603,6 +10603,131 @@ class SetupTests(unittest.TestCase):
             self.assertEqual(1, cli.main(["trust", "--list", str(a)]))
         self.assertIn("takes no folder", err.getvalue())
 
+    def paths(self, folder, *extra):
+        """(exit code, stdout, stderr) of `vigil paths`, and the tree of everything vigil keeps (state, config, agents)
+        before and after: a read writes none of it."""
+        from vigil import cli
+
+        def tree():
+            return sorted(str(p) for p in self.tmp.rglob("*") if self.code not in p.parents and p != self.code)
+
+        before, cfg = tree(), self.cfg.read_text()
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            code = cli.main(["paths", str(folder), *extra])
+        self.assertEqual((before, cfg), (tree(), self.cfg.read_text()))
+        return code, out.getvalue(), err.getvalue()
+
+    SHELL = textwrap.dedent("""\
+        project = "{name}"
+        [job.tick]
+        kind = "script"
+        host = "any"
+        run = ["/bin/sh", "tick.sh"]
+        precheck = ["/bin/sh", "scripts/check.sh"]
+        every = "1m"
+        owner = "role:dev"
+        why = "w"
+        [job.far]
+        kind = "script"
+        host = "ann-linux-box"
+        run = ["/bin/sh", "far.sh"]
+        every = "1m"
+        owner = "role:dev"
+        why = "w"
+    """)
+    SESSION = textwrap.dedent("""\
+        project = "{name}"
+        [job.bot]
+        kind = "agent"
+        brief = "brief.md"
+        permission = "acceptEdits"
+        at = "02:00"
+        host = "any"
+        owner = "role:dev"
+        why = "w"
+    """)
+
+    def test_paths_lists_the_files_a_script_job_runs_and_skips_a_job_for_another_host(self):
+        d = self.repo("shop", self.SHELL, git=False)
+        (d / "scripts").mkdir()
+        (d / "scripts" / "check.sh").write_text("exit 0\n")
+        (d / "far.sh").write_text("echo far\n")
+        code, out, err = self.paths(d, "--json")
+        found = json.loads(out)
+        self.assertEqual((0, ""), (code, err))
+        self.assertEqual(["folder", "globs", "paths", "outside", "unlisted", "jobs", "vigil"], list(found))
+        self.assertEqual(
+            {"folder": str(d), "globs": ["vigil/**"], "paths": ["scripts/check.sh", "tick.sh"], "outside": [],
+             "unlisted": "files a script sources or imports are not listed: vigil does not record them", "jobs": 1},
+            {k: v for k, v in found.items() if k != "vigil"})
+        from vigil import __version__
+        self.assertEqual(__version__, found["vigil"])
+
+    def test_paths_lists_an_agent_jobs_brief_and_the_claude_files_its_session_loads_without_trust(self):
+        from vigil import config
+
+        d = self.repo("demo", self.SESSION, git=False)
+        (d / ".claude" / "hooks").mkdir(parents=True)
+        (d / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": ".claude/hooks/done.sh"}]}]}}))
+        (d / ".claude" / "hooks" / "done.sh").write_text("echo done\n")
+        (d / "CLAUDE.md").write_text("rules\n")
+        self.assertFalse(config.consented(d))
+        code, out, err = self.paths(d, "--json")
+        self.assertEqual(0, code, err)
+        found = json.loads(out)
+        self.assertEqual([".claude/hooks/done.sh", ".claude/settings.json", "CLAUDE.md", "brief.md"], found["paths"])
+        self.assertEqual(1, found["jobs"])
+        self.assertNotIn("vigil/jobs.toml", found["paths"])
+        # an unattended mode loads no job here, and is no reason to refuse the read
+        u = self.repo("cid", self.UNATTENDED, git=False)
+        code, out, err = self.paths(u, "--json")
+        self.assertEqual((0, ["brief.md"]), (code, json.loads(out)["paths"]))
+        self.assertFalse(config.consented(u))
+
+    def test_paths_names_a_program_outside_the_folder_apart_by_its_absolute_path(self):
+        ext = self.tmp / "elsewhere"
+        ext.mkdir()
+        (ext / "tool.py").write_text("print(1)\n")
+        body = self.JOB.replace('run = ["/bin/sh", "tick.sh"]', f'run = ["/usr/bin/env", "python3", "{ext / "tool.py"}"]')
+        d = self.repo("bob", body, git=False)
+        code, out, err = self.paths(d, "--json")
+        found = json.loads(out)
+        self.assertEqual((0, [], [str(ext / "tool.py")]), (code, found["paths"], found["outside"]))
+
+    def test_paths_of_a_folder_without_a_job_file_is_empty(self):
+        d = self.code / "plain"
+        d.mkdir()
+        code, out, err = self.paths(d, "--json")
+        found = json.loads(out)
+        self.assertEqual((0, ""), (code, err))
+        self.assertEqual(([], [], 0), (found["paths"], found["outside"], found["jobs"]))
+        self.assertEqual(["folder", "globs", "paths", "outside", "unlisted", "jobs", "vigil"], list(found))
+
+    def test_paths_refuses_with_one_line_for_a_job_file_that_does_not_load_or_a_missing_folder(self):
+        d = self.repo("ann", 'project = "ann"\n[job.x\n', git=False)
+        code, out, err = self.paths(d, "--json")
+        self.assertEqual((1, ""), (code, out))
+        self.assertEqual(1, len(err.splitlines()))
+        self.assertTrue(err.startswith("vigil: paths "), err)
+        code, out, err = self.paths(self.code / "gone", "--json")
+        self.assertEqual((1, ""), (code, out))
+        self.assertEqual(["vigil: paths " + str(self.code / "gone") + ": not a folder"], err.splitlines())
+
+    def test_paths_without_json_is_a_short_screen(self):
+        d = self.repo("shop", self.JOB, git=False)
+        code, out, err = self.paths(d)
+        self.assertEqual(0, code)
+        self.assertIn(f"vigil  paths {d}", out)
+        self.assertIn("tick.sh", out)
+        self.assertIn("Files a script sources or imports are not listed", out)
+
+    def test_paths_does_not_move_what_vigil_keeps(self):
+        d = self.repo("shop", self.JOB)
+        self.paths(d)
+        self.paths(d, "--json")
+        self.assertFalse((self.tmp / "state").exists())
+
     def test_trust_refuses_what_is_the_persons(self):
         from vigil import config, setup as setupmod
 

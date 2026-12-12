@@ -600,6 +600,43 @@ def protected_shape(argv: list[str] | None, cwd: str, root: str | Path) -> str |
     return f"{os.path.basename(prog)} with no script"
 
 
+def program_files(run: list[str] | None, precheck: list[str] | None, cwd: str,
+                  root: str | Path) -> tuple[list[str], list[str], list[str]]:
+    """What the run and the precheck start from, by real path: (`keep`, the script of each argv that lies inside the
+    root: the program itself when it is a file of the folder, else the first file after the interpreter or wrapper;
+    `more`, every other file of the argv inside the root, which `program_shas` keeps only when git tracks it;
+    `outside`, the script of each argv that lies outside the root: the program when it is a file there and not under a
+    system folder, else the first file after the interpreter, `/usr/bin/env python3 /abs/x.py` giving `/abs/x.py`).
+    `vigil paths` lists the three; apply records the first two."""
+    top = os.path.realpath(root)
+
+    def inside(f) -> str | None:
+        real = os.path.realpath(f)
+        return real if (real == top or real.startswith(top.rstrip(os.sep) + os.sep)) and os.path.isfile(real) else None
+
+    keep, more, outside = [], [], []
+    for argv in (run, precheck):
+        argv = resolve_program(argv) or []
+        if not argv:
+            continue
+        paths = _script_of(argv, cwd)
+        files = [inside(f) for f in paths]
+        rest = [f for f in files[1:] if f]
+        if files[0]:  # the program is the folder's script: every file after it is an argument
+            keep.append(files[0])
+        elif rest:  # an interpreter or wrapper: the first file after it is the script
+            keep.append(rest.pop(0))
+        else:
+            reals = [os.path.realpath(f) for f in paths]
+            beyond = [r for f, r in zip(files[1:], reals[1:]) if not f and os.path.isfile(r)]
+            if beyond:
+                outside.append(beyond[0])
+            elif os.path.isfile(reals[0]) and not reals[0].startswith(_SYSTEM_DIRS):
+                outside.append(reals[0])
+        more += rest
+    return keep, more, outside
+
+
 def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, root: str | Path) -> dict[str, str]:
     """The files the run and the precheck start from that lie inside the job's root, by their real path, with their
     sha: the script (the program itself when it is a file of the folder, else the first file after the interpreter
@@ -608,25 +645,8 @@ def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, ro
     ignored file is data the run may rewrite (`--out report.json`, `--state cache.db`) and is left out, as is every
     file but the script outside a repository. Files the
     script imports or reads are not covered."""
-    top = os.path.realpath(root)
-
-    def inside(f) -> str | None:
-        real = os.path.realpath(f)
-        return real if (real == top or real.startswith(top.rstrip(os.sep) + os.sep)) and os.path.isfile(real) else None
-
-    keep, more = [], []
-    for argv in (run, precheck):
-        argv = resolve_program(argv) or []
-        if not argv:
-            continue
-        files = [inside(f) for f in _script_of(argv, cwd)]
-        rest = [f for f in files[1:] if f]
-        if files[0]:  # the program is the folder's script: every file after it is an argument
-            keep.append(files[0])
-        elif rest:  # an interpreter or wrapper: the first file after it is the script
-            keep.append(rest.pop(0))
-        more += rest
-    keep += [f for f in _tracked(top, more) if f not in keep]
+    keep, more, _ = program_files(run, precheck, cwd, root)
+    keep += [f for f in _tracked(os.path.realpath(root), more) if f not in keep]
     return {f: _sha(_file_bytes(Path(f))) for f in sorted(set(keep))}
 
 
