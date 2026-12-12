@@ -6,6 +6,7 @@ and keeps the heartbeat file current: running while it runs, then the result.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import fcntl
 import os
@@ -378,7 +379,7 @@ def _reap_orphan(spec: dict) -> None:
     if wpid and wpid != os.getpid() and _same_process(wpid, hb.get("wrapper_start")):
         return  # that wrapper is alive; the lock would have told, but be safe
     if spec["kind"] == "agent":
-        what = _stop_agent_leftovers(spec, hb)
+        what = _stop_kept_leftover(spec, hb) if _kept(spec) else _stop_agent_leftovers(spec, hb)
         if what:
             state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
                                    last_error=f"wrapper had died; {what}")
@@ -640,79 +641,82 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             if unconsented(spec):  # an unreadable config raises here, inside the run that records it
                 hold = "consent"
                 raise agent.AgentError("consent was withdrawn as the run started", needs="trust")
-            info = agent.start(run_spec, env, log, trigger)
-            log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
-            log.flush()
-            state.update_heartbeat(
-                project, job, state="running", pid=None, pid_start=None,
-                wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
-                current_start=state.iso(start),
-                session_id=info["claude_id"], session_uuid=None, transcript=None,
-                profile=info["profile"], role=info.get("role"), agent_state="starting",
-            )
-            extra["role"] = info.get("role")  # the role the session was asked to claim; AXOS says who claimed what
-            result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
-            extra["work_s"] = info.get("work_s")  # start to the first done; None when the session never got there
-            extra["turns"] = info.get("turns", 0)
-            if result == "timeout":
-                log.write(f"# vigil: timeout after {timeout}s, stopping the session\n")
-            elif result == "stopped":
-                log.write(f"# vigil: stopped by signal {stop_flag[0]}, stopping the session\n")
-            if error and error.startswith("blocked on a prompt"):
-                log.write("# vigil: the session sits on a prompt nobody can answer here, stopping it\n")
-            elif error and error.startswith("stalled"):
-                log.write("# vigil: the session has gone quiet while listed as working, stopping it\n")
-            elif error and error.startswith("the session could not reach the API"):
-                log.write("# vigil: the session's last reply is an API connection error and it has gone quiet, "
-                          "stopping it\n")
-            stopped, said = agent.stop_session(info["claude_id"], env, spec)
-            if stopped == 0:
-                log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
+            if agent.kept(spec):  # one interactive session held for `vigil attach` (holder.py)
+                result, code, error = _hold_kept(run_spec, env, log, trigger, start, stop_flag, extra)
             else:
-                log.write(f"# vigil: could not stop session {info['claude_id']}: {said or 'exit ' + str(stopped)}; "
-                          "the next run tries again\n")
-                extra["session_unstopped"] = True
-            extra["session_id"] = info["claude_id"]
-            if info.get("session_uuid"):
-                tpath = claudefiles.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
-                state.update_heartbeat(project, job, transcript=str(tpath))  # the session may have moved (worktree)
-                extra["session_uuid"] = info["session_uuid"]
-                if run_spec is not spec and result != "ok":  # the changed local file was left out of this run
-                    blocked = bool(error and error.startswith("blocked on a prompt"))
-                    rules = agent.local_allows(spec["cwd"], claudefiles.denied_tools(tpath), blocked)
-                    if rules:
-                        # a rule may hold a credential or line breaks and the reason reaches the board and Tell: count them
-                        note = (f"it may have needed the folder's unapproved local settings, which allow {len(rules)} "
-                                f"rule{'s' if len(rules) != 1 else ''}; `vigil apply` in {spec['root']} shows and approves them")
-                        error = f"{error}; {note}" if error else note
-                        needs = "apply"
-                        log.write(f"# vigil: {note}\n")
-                if result == "failed" and claudefiles.api_unreachable(tpath) == claudefiles.SLEPT:
-                    # the Mac slept mid-reply: Claude Code's own API error entry, matched only; the run may have
-                    # ended on what followed (a prompt it lists as blocked), but this is why
-                    error, extra["cause"] = CAUSES["sleep"], "sleep"
-                    log.write(f"# vigil: {error}\n")
-                reply = claudefiles.last_reply(tpath)
-                if reply:
-                    log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
-                shape = claudefiles.transcript_note(tpath)
-                if shape:
-                    extra["claude_shape"] = shape
-                    log.write(f"# vigil: {shape}\n")
-                counted = claudefiles.transcript_tokens(tpath)
-                if counted["messages"] and sum(counted["total"].values()) > 0:
-                    extra["tokens"] = counted
-                    t = counted["total"]
-                    log.write(f"# tokens: input {t['input']}, output {t['output']}, cache read {t['cache_read']}, "
-                              f"cache write {t['cache_write']} ({counted['messages']} messages)\n")
+                info = agent.start(run_spec, env, log, trigger)
+                log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
+                log.flush()
+                state.update_heartbeat(
+                    project, job, state="running", pid=None, pid_start=None,
+                    wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
+                    current_start=state.iso(start),
+                    session_id=info["claude_id"], session_uuid=None, transcript=None,
+                    profile=info["profile"], role=info.get("role"), agent_state="starting",
+                )
+                extra["role"] = info.get("role")  # the role the session was asked to claim; AXOS says who claimed what
+                result, code, error = agent.wait(spec, info, env, timeout, log, lambda: bool(stop_flag))
+                extra["work_s"] = info.get("work_s")  # start to the first done; None when the session never got there
+                extra["turns"] = info.get("turns", 0)
+                if result == "timeout":
+                    log.write(f"# vigil: timeout after {timeout}s, stopping the session\n")
+                elif result == "stopped":
+                    log.write(f"# vigil: stopped by signal {stop_flag[0]}, stopping the session\n")
+                if error and error.startswith("blocked on a prompt"):
+                    log.write("# vigil: the session sits on a prompt nobody can answer here, stopping it\n")
+                elif error and error.startswith("stalled"):
+                    log.write("# vigil: the session has gone quiet while listed as working, stopping it\n")
+                elif error and error.startswith("the session could not reach the API"):
+                    log.write("# vigil: the session's last reply is an API connection error and it has gone quiet, "
+                              "stopping it\n")
+                stopped, said = agent.stop_session(info["claude_id"], env, spec)
+                if stopped == 0:
+                    log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
                 else:
-                    # a session that ran has cost something: a count of zero is not a count but a missing or
-                    # reshaped transcript, and is recorded as unknown, never as free
-                    extra["tokens"] = None
-                    extra["tokens_error"] = (f"transcript not found: {tpath}" if not tpath.is_file()
-                                             else f"no usage figures in {counted['messages']} messages of {tpath}"
-                                             if counted["messages"] else f"no token counts in {tpath}")
-                    log.write(f"# tokens: unknown ({extra['tokens_error']})\n")
+                    log.write(f"# vigil: could not stop session {info['claude_id']}: {said or 'exit ' + str(stopped)}; "
+                              "the next run tries again\n")
+                    extra["session_unstopped"] = True
+                extra["session_id"] = info["claude_id"]
+                if info.get("session_uuid"):
+                    tpath = claudefiles.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
+                    state.update_heartbeat(project, job, transcript=str(tpath))  # the session may have moved (worktree)
+                    extra["session_uuid"] = info["session_uuid"]
+                    if run_spec is not spec and result != "ok":  # the changed local file was left out of this run
+                        blocked = bool(error and error.startswith("blocked on a prompt"))
+                        rules = agent.local_allows(spec["cwd"], claudefiles.denied_tools(tpath), blocked)
+                        if rules:
+                            # a rule may hold a credential or line breaks and the reason reaches the board and Tell: count them
+                            note = (f"it may have needed the folder's unapproved local settings, which allow {len(rules)} "
+                                    f"rule{'s' if len(rules) != 1 else ''}; `vigil apply` in {spec['root']} shows and approves them")
+                            error = f"{error}; {note}" if error else note
+                            needs = "apply"
+                            log.write(f"# vigil: {note}\n")
+                    if result == "failed" and claudefiles.api_unreachable(tpath) == claudefiles.SLEPT:
+                        # the Mac slept mid-reply: Claude Code's own API error entry, matched only; the run may have
+                        # ended on what followed (a prompt it lists as blocked), but this is why
+                        error, extra["cause"] = CAUSES["sleep"], "sleep"
+                        log.write(f"# vigil: {error}\n")
+                    reply = claudefiles.last_reply(tpath)
+                    if reply:
+                        log.write("# last reply:\n" + "".join(f"#   {l}\n" for l in reply.splitlines()))
+                    shape = claudefiles.transcript_note(tpath)
+                    if shape:
+                        extra["claude_shape"] = shape
+                        log.write(f"# vigil: {shape}\n")
+                    counted = claudefiles.transcript_tokens(tpath)
+                    if counted["messages"] and sum(counted["total"].values()) > 0:
+                        extra["tokens"] = counted
+                        t = counted["total"]
+                        log.write(f"# tokens: input {t['input']}, output {t['output']}, cache read {t['cache_read']}, "
+                                  f"cache write {t['cache_write']} ({counted['messages']} messages)\n")
+                    else:
+                        # a session that ran has cost something: a count of zero is not a count but a missing or
+                        # reshaped transcript, and is recorded as unknown, never as free
+                        extra["tokens"] = None
+                        extra["tokens_error"] = (f"transcript not found: {tpath}" if not tpath.is_file()
+                                                 else f"no usage figures in {counted['messages']} messages of {tpath}"
+                                                 if counted["messages"] else f"no token counts in {tpath}")
+                        log.write(f"# tokens: unknown ({extra['tokens_error']})\n")
         except _Skip as e:
             error = str(e)
         except (agent.AgentError, config.ConfigError) as e:
@@ -729,7 +733,112 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     if result == "failed" and "cause" not in extra:
         extra["cause"] = cause_of(error)
     return _finish(project, job, start, log_path, result, code, trigger, error=error, extra=extra, needs=needs,
-                   hold=hold if result == "failed" else None)
+                   hold=hold if result == "failed" else None, healthy_after_s=healthy_life_s(spec))
+
+
+# a kept session that failed to start, or started and left nothing in its conversation, this many times in a row waits
+# KEPT_BACKOFF_S after the last such start before it starts again; a start that worked never counts
+KEPT_START_CAP = 5
+KEPT_BACKOFF_S = 30 * 60
+KEPT_FILE = "kept.json"
+
+
+def kept_session_uuid(project: str, job: str, create: bool = False) -> str | None:
+    """The id of the one conversation a kept session resumes, chosen by vigil at its first start and kept in the job's
+    state; a value that is not a uuid (edited by hand) is never passed to claude."""
+    import uuid
+
+    path = state.job_dir(project, job) / KEPT_FILE
+    sid = (state.read_json(path) or {}).get("session_uuid")
+    try:
+        sid = str(uuid.UUID(sid)) if isinstance(sid, str) else None
+    except ValueError:
+        sid = None
+    if sid is None and create:
+        sid = str(uuid.uuid4())
+        state.write_json(path, {"session_uuid": sid, "created": state.iso(state.now())})
+    return sid
+
+
+def _kept_backoff(spec: dict, trigger: str, stop_flag: list) -> bool:
+    """After KEPT_START_CAP failed or empty starts in a row, wait until KEPT_BACKOFF_S has passed since the last one;
+    False when a stop came while waiting. A manual `vigil run` does not wait."""
+    project, job = spec["project"], spec["job"]
+    hb = state.read_heartbeat(project, job)
+    last = state.parse_iso(hb.get("last_end"))
+    if trigger == "manual" or _int_or_zero(hb.get("consecutive_failures")) < KEPT_START_CAP or last is None:
+        return True
+    until = last + dt.timedelta(seconds=KEPT_BACKOFF_S)
+    if state.now() >= until:
+        return True
+    state.update_heartbeat(project, job, state="running", pid=None, pid_start=None, wrapper_pid=os.getpid(),
+                           wrapper_start=_proc_start(os.getpid()), agent_state="kept-waiting")
+    while state.now() < until:
+        if stop_flag:
+            return False
+        time.sleep(min(1.0, max(0.0, (until - state.now()).total_seconds())))
+    return not stop_flag
+
+
+def _hold_kept(spec: dict, env: dict, log, trigger: str, start, stop_flag: list, extra: dict) -> tuple[str, int, str | None]:
+    """One life of a kept session: resume its conversation (or start it, the first time), hold it on a terminal until
+    it exits or the wrapper is stopped, and say how it went from data only: its exit code and whether its transcript
+    grew. A start that failed (a non-zero exit) or was empty (the transcript did not grow) counts toward the start cap."""
+    from vigil import agent, holder
+
+    project, job = spec["project"], spec["job"]
+    account = spec["agent"].get("account", "default")
+    problem = agent.check_profile(account)
+    if problem:
+        raise agent.AgentError(problem, needs="login" if "never logged in" in problem else None)
+    if not _kept_backoff(spec, trigger, stop_flag):
+        return "stopped", EXIT_STOPPED, None
+    sid = kept_session_uuid(project, job, create=True)
+    tpath = claudefiles.transcript_path(account, spec["cwd"], sid)
+    resume = tpath.is_file()
+    before = tpath.stat().st_size if resume else 0
+    prompt = None
+    if not resume:
+        axos, note = claudefiles.axos_installed(account)
+        if note:
+            log.write(f"# vigil: {note}\n")
+        prompt = agent.build_prompt(spec, trigger, axos, kept=True)
+        log.write("# prompt:\n" + "".join(f"#   {line}\n" for line in prompt.splitlines()))
+    argv = agent.kept_argv(spec, sid, resume, prompt)
+    env = dict(env)
+    env.setdefault("TERM", "xterm-256color")  # launchd gives none, and the session draws a full screen
+    log.write(f"# profile={account} session {sid} {'resumed' if resume else 'started'}"
+              + ("; Remote Control on" if spec["agent"].get("remote") else "")
+              + f"; join it with: {agent.attach_command(spec)}\n")
+    log.flush()
+
+    def on_start(pid: int) -> None:
+        state.update_heartbeat(project, job, state="running", pid=pid, pid_start=_proc_start(pid),
+                               wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
+                               current_start=state.iso(start), session_id=None, session_uuid=sid,
+                               transcript=str(tpath), profile=account, role=spec["agent"].get("role"),
+                               agent_state="kept")
+
+    sock = holder.socket_path(project, job)
+    with contextlib.suppress(OSError):  # a job folder an older vigil made readable: the socket's folder is 0700
+        if sock.parent.stat().st_uid == os.getuid():
+            sock.parent.chmod(0o700)
+    try:
+        code = holder.serve(argv, spec["cwd"], env, sock, lambda: bool(stop_flag), on_start, log)
+    except (holder.HolderError, OSError) as e:
+        raise agent.AgentError(f"the kept session could not be held: {e}") from None
+    extra["session_uuid"] = sid
+    now_path = claudefiles.transcript_path(account, spec["cwd"], sid)  # it may have moved into a worktree
+    grew = now_path.is_file() and now_path.stat().st_size > (before if now_path == tpath else 0)
+    log.write(f"# session {sid} exited {code}" + ("" if grew else "; its conversation did not grow") + "\n")
+    if stop_flag:
+        log.write(f"# vigil: stopped by signal {stop_flag[0]}\n")
+        return "stopped", EXIT_STOPPED, None
+    if code != 0:
+        return "failed", code, f"the kept session exited {code}"
+    if not grew:
+        return "failed", 1, "the kept session ended with nothing new in its conversation (an empty start)"
+    return "ok", 0, None
 
 
 KEEPALIVE_HEALTHY_FLOOR_S = 60
@@ -744,6 +853,12 @@ def healthy_life_s(spec: dict) -> float | None:
     if not (spec.get("schedule") or {}).get("keepalive"):
         return None
     return max(float(spec.get("restart_delay_s") or 0), KEEPALIVE_HEALTHY_FLOOR_S)
+
+
+def _kept(spec: dict) -> bool:
+    from vigil import agent
+
+    return agent.kept(spec)
 
 
 def _int_or_zero(value) -> int:
@@ -867,6 +982,38 @@ def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
         return f"could not stop its session {session}: {e}"
 
 
+def _stop_kept_leftover(spec: dict, hb: dict) -> str | None:
+    """A kept session's holder died (kill -9): its `claude` loses its terminal and normally ends with it, but one that
+    did not is stopped here. Only the recorded pid, and only while it is that process, leads its own group, has the dead
+    holder or launchd as its parent, and its command line names this job's conversation id. None: nothing recorded."""
+    from vigil import backend
+
+    pid, wpid = hb.get("pid"), hb.get("wrapper_pid")
+    sid = kept_session_uuid(spec["project"], spec["job"])
+    if not pid or not sid:
+        return None
+    if not _same_process(pid, hb.get("pid_start")) or not _leads_group(pid):
+        return "its kept session had ended with it"
+    try:
+        res = subprocess.run([backend.system_tool("ps"), "-ww", "-o", "ppid=,command=", "-p", str(pid)],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return f"could not check its kept session's process {pid}"
+    ppid, _, cmd = res.stdout.strip().partition(" ")
+    words = cmd.split()
+    if not ppid.isdigit() or int(ppid) not in (1, wpid) or not any(
+            a in ("--session-id", "--resume") and b == sid for a, b in zip(words, words[1:])):
+        return f"left process {pid} alone: it is not this job's kept session"
+    _kill_group(pid, signal.SIGTERM)
+    for _ in range(int(KILL_GRACE_S / 0.2)):
+        if not _alive(pid):
+            break
+        time.sleep(0.2)
+    else:
+        _kill_group(pid, signal.SIGKILL)
+    return f"stopped its kept session's process {pid}"
+
+
 def _stop_wrapper(spec: dict) -> str:
     hb = state.read_heartbeat(spec["project"], spec["job"])
     wpid, pid = hb.get("wrapper_pid"), hb.get("pid")
@@ -878,7 +1025,7 @@ def _stop_wrapper(spec: dict) -> str:
                 f"{state.job_dir(spec['project'], spec['job'])} by hand")
     if not _same_process(wpid, hb.get("wrapper_start")):
         if spec["kind"] == "agent":
-            what = _stop_agent_leftovers(spec, hb)
+            what = _stop_kept_leftover(spec, hb) if _kept(spec) else _stop_agent_leftovers(spec, hb)
             if what:
                 state.update_heartbeat(spec["project"], spec["job"], state="failed", pid=None, wrapper_pid=None,
                                        last_error=f"wrapper had died; {what}")

@@ -9147,6 +9147,161 @@ class AgentRunTests(unittest.TestCase):
         self.assertIn("does not exist", state.read_heartbeat("demo", "daily")["last_error"])
 
 
+KEPT_CLAUDE = r'''#!{python}
+"""Stands in for an interactive claude in a kept session: records its argv and whether it has a terminal, adds a line
+to its conversation's transcript, then does what the file `mode` beside it says: "exit" ends at once (0), "fail" exits
+2 before writing anything, "empty" exits 0 without writing, "hold" waits for its terminal's input to say "bye"."""
+import json, os, sys, pathlib
+d = pathlib.Path({dir!r})
+args = sys.argv[1:]
+with open(d / "kept-calls.log", "a") as f:
+    f.write(json.dumps({{"argv": args, "tty": os.isatty(0), "TERM": os.environ.get("TERM"),
+                        "CLAUDE_CONFIG_DIR": os.environ.get("CLAUDE_CONFIG_DIR"), "cwd": os.getcwd()}}) + "\n")
+mode = (d / "mode").read_text() if (d / "mode").exists() else "exit"
+if mode == "fail":
+    print("could not start", flush=True)
+    sys.exit(2)
+sid = args[args.index("--session-id" if "--session-id" in args else "--resume") + 1]
+if mode != "empty":
+    t = pathlib.Path((d / "projdir").read_text()) / (sid + ".jsonl")
+    t.parent.mkdir(parents=True, exist_ok=True)
+    with open(t, "a") as f:
+        f.write(json.dumps({{"type": "user", "message": {{"role": "user", "content": "hi"}}}}) + "\n")
+if mode == "hold":
+    print("ready", flush=True)
+    for line in sys.stdin:
+        if line.strip() == "bye":
+            break
+'''
+
+
+class KeptSessionRunTests(unittest.TestCase):
+    """A kept session (an agent job with keepalive = true): one interactive claude on vigil's own terminal (holder.py),
+    its conversation id chosen once and resumed after every exit, its run judged from its exit code and its transcript
+    alone. A Python script stands in for claude; no real claude starts."""
+
+    spec, mode, tearDown = AgentRunTests.spec, AgentRunTests.mode, AgentRunTests.tearDown
+
+    def setUp(self):
+        AgentRunTests.setUp(self)
+        from vigil import claudefiles
+
+        fake = self.tmp / "claude"
+        fake.write_text(KEPT_CLAUDE.format(python=sys.executable, dir=str(self.tmp)))
+        (self.tmp / "projdir").write_text(str(claudefiles.transcript_path("alpha", str(self.repo), "x").parent))
+
+    def kept_spec(self, **agent_fields):
+        s = self.spec(**agent_fields)
+        s["agent"].pop("linger_s", None)
+        s.update(job="desk", label="vigil.demo.desk", schedule={"keepalive": True}, restart_delay_s=10)
+        return s
+
+    def kept_calls(self):
+        return [json.loads(l) for l in (self.tmp / "kept-calls.log").read_text().splitlines()]
+
+    def test_the_first_start_names_the_conversation_and_every_later_one_resumes_it(self):
+        spec = self.kept_spec(add_dirs=["/tmp/x"])
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        sid = runner.kept_session_uuid("demo", "desk")
+        first = self.kept_calls()[0]
+        self.assertTrue(first["tty"])  # a terminal of its own, as an interactive claude needs
+        self.assertTrue(first["TERM"])
+        self.assertTrue(first["CLAUDE_CONFIG_DIR"].endswith(".claude-alpha"))
+        argv = first["argv"]
+        self.assertEqual(argv[:4], ["--add-dir", "/tmp/x", "-n", "vigil demo/desk"])  # -n closes --add-dir
+        self.assertEqual(argv[argv.index("--session-id") + 1], sid)
+        self.assertIn("vigil attach demo/desk", argv[-1])  # the prompt, last
+        self.assertNotIn("--bg", argv)
+        self.assertNotIn("--remote-control", argv)
+        hb = state.read_heartbeat("demo", "desk")
+        self.assertEqual(hb["last_result"], "ok")
+        self.assertEqual(hb["session_uuid"], sid)
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        again = self.kept_calls()[1]["argv"]
+        self.assertEqual(again[-2:], ["--resume", sid])  # the same conversation, no prompt again
+        self.assertNotIn("--session-id", again)
+        self.assertFalse((state.job_dir("demo", "desk") / "session.sock").exists())
+
+    def test_remote_adds_remote_control_with_the_sessions_name(self):
+        spec = self.kept_spec(remote=True)
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        argv = self.kept_calls()[0]["argv"]
+        self.assertEqual(argv[argv.index("--remote-control") + 1], "vigil demo/desk")
+
+    def test_failed_and_empty_starts_count_and_a_life_that_worked_does_not(self):
+        spec = self.kept_spec()
+        state.write_spec(spec)
+        self.mode("fail")
+        self.assertEqual(runner.run_job(spec, "launchd"), 2)
+        hb = state.read_heartbeat("demo", "desk")
+        self.assertEqual((hb["last_result"], hb["consecutive_failures"]), ("failed", 1))
+        self.assertIn("exited 2", hb["last_error"])
+        self.mode("empty")
+        self.assertEqual(runner.run_job(spec, "launchd"), 1)
+        hb = state.read_heartbeat("demo", "desk")
+        self.assertEqual(hb["consecutive_failures"], 2)
+        self.assertIn("empty start", hb["last_error"])
+        self.mode("exit")
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        self.assertEqual(state.read_heartbeat("demo", "desk")["consecutive_failures"], 0)
+
+    def test_after_the_start_cap_a_scheduled_start_waits_and_a_stop_ends_the_wait(self):
+        spec = self.kept_spec()
+        state.write_spec(spec)
+        state.update_heartbeat("demo", "desk", consecutive_failures=runner.KEPT_START_CAP,
+                               last_end=state.iso(state.now()))
+        with mock.patch.object(runner, "_kept_backoff", return_value=False) as waited:
+            self.assertEqual(runner.run_job(spec, "launchd"), runner.EXIT_STOPPED)
+        waited.assert_called_once()
+        self.assertFalse((self.tmp / "kept-calls.log").exists())  # nothing started
+        stop = [15]
+        self.assertFalse(runner._kept_backoff(spec, "launchd", stop))
+        self.assertTrue(runner._kept_backoff(spec, "manual", stop))  # a person's `vigil run` does not wait
+        state.update_heartbeat("demo", "desk", last_end=state.iso(state.now() - dt.timedelta(seconds=runner.KEPT_BACKOFF_S + 1)))
+        self.assertTrue(runner._kept_backoff(spec, "launchd", []))
+
+    def test_a_person_attaches_types_and_detaches_and_the_session_stays(self):
+        import threading
+
+        from vigil import holder
+
+        spec = self.kept_spec()
+        state.write_spec(spec)
+        self.mode("hold")
+        sock = holder.socket_path("demo", "desk")
+        seen = {}
+
+        def person():  # the run holds the main thread (its signal handlers need it); the person comes from another
+            for _ in range(200):
+                if sock.exists() and state.read_heartbeat("demo", "desk").get("pid"):
+                    break
+                time.sleep(0.05)
+            seen["hb"] = state.read_heartbeat("demo", "desk")
+            r, w = os.pipe()
+            r2, w2 = os.pipe()
+            os.write(w, holder.DETACH)
+            seen["first"] = holder.attach(holder.connect(sock), r, w2, raw=False)
+            time.sleep(0.3)
+            seen["still_held"] = sock.exists()
+            conn = holder.connect(sock)
+            os.write(w, b"bye\n")
+            seen["second"] = holder.attach(conn, r, w2, raw=False)
+
+        th = threading.Thread(target=person, daemon=True)
+        th.start()
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        th.join(15)
+        self.assertEqual(seen["hb"]["state"], "running")
+        self.assertEqual(seen["hb"]["wrapper_pid"], os.getpid())
+        self.assertEqual(seen["first"], holder.EXIT_DETACHED)
+        self.assertTrue(seen["still_held"])  # a detach leaves the session running
+        self.assertEqual(seen["second"], holder.EXIT_ENDED)
+        self.assertEqual(state.read_heartbeat("demo", "desk")["last_result"], "ok")
+        self.assertFalse(sock.exists())
+
+
 class NeedsTests(unittest.TestCase):
     """The security critic, 2026-11-18, finding 1: what only the person clears is a field vigil sets where it refuses
     (last_needs), never read back from words in an error or a job's output."""
