@@ -791,6 +791,11 @@ def _hold_kept(spec: dict, env: dict, log, trigger: str, start, stop_flag: list,
     problem = agent.check_profile(account)
     if problem:
         raise agent.AgentError(problem, needs="login" if "never logged in" in problem else None)
+    from vigil.apply import kept_wait
+
+    if kept_wait(spec):  # only a terminal apply's yes for this job loads it; without that record it never starts
+        raise agent.AgentError(f"no yes is recorded for this kept session; `vigil apply` in {spec['root']} on a "
+                               "terminal asks for it", needs="apply")
     if not _kept_backoff(spec, trigger, stop_flag):
         return "stopped", EXIT_STOPPED, None
     sid = kept_session_uuid(project, job, create=True)

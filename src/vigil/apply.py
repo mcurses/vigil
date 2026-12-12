@@ -30,6 +30,7 @@ class Change:
     local: bool = False  # held for the folder's untracked CLAUDE.local.md or local settings only (`_local_held`)
     scope: str = ""  # "folder" when this hold stops every job of the folder, not only this one (sync._one_folder)
     prompt_keys: list = field(default_factory=list)  # runs_new_code for owner and/or why alone: no command, program, tool or schedule
+    kept: str = ""  # held for a kept session's own yes (`kept_wait`): "session" or "remote", asked one job at a time
 
 
 @dataclass
@@ -352,6 +353,10 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
 
             return Change("conflict", job.project, job.name, job.label,
                           f"{key}: no program {spec[key][0]} on the PATH a job runs with ({job_path()}); name it by its path")
+    kept = kept_wait(spec)
+    if kept:  # by hand too: a terminal apply asks this one job's yes before its plan (cli.cmd_apply)
+        what, why = kept
+        return Change("conflict", job.project, job.name, job.label, f"{why}: {KEPT_SUFFIX}", held=why, kept=what)
     if not by_hand:  # --force resolves conflicts; it never stands in for the person's yes
         undone = _undone_hold(old_spec, job.project, job.name, job.label, spec["root"])
         if undone:
@@ -445,6 +450,62 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
 # --yes` and `vigil trust --yes` all hold it
 HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a terminal or with --yes; `vigil apply` on "
                "a terminal does (a `!` command in Claude Code is not a terminal: run it in a terminal tab)")
+
+
+# a kept session (an agent job with keepalive = true) and its Remote Control load only on the person's yes for that one
+# job, asked by a terminal `vigil apply`; the tick, --yes and `vigil trust` never give it, a folder's consent included
+KEPT_SUFFIX = ("a kept session loads only on its own yes, which `vigil apply` on a terminal asks for this job alone; the "
+               "tick, --yes and `vigil trust` never give it")
+KEPT_YES_FILE = "kept-yes.json"
+
+
+def _kept_yes_path() -> Path:
+    return state.state_root() / KEPT_YES_FILE
+
+
+def _kept_yeses() -> dict:
+    return state.read_json(_kept_yes_path()) or {}
+
+
+def kept_wait(spec: dict) -> tuple[str, str] | None:
+    """(what, why) a kept session waits for, or None: "session" until the person said yes to keeping this job's session
+    open from this folder, then "remote" while it has `remote = true` and that yes did not cover Remote Control."""
+    from vigil import agent
+
+    if not agent.kept(spec):
+        return None
+    name = f"{spec['project']}/{spec['job']}"
+    rec = _kept_yeses().get(name)
+    rec = rec if isinstance(rec, dict) and rec.get("root") == spec.get("root") else None
+    if rec is None:
+        a = spec.get("agent") or {}
+        return "session", (f"a kept session: one Claude session as you (profile {a.get('account', 'default')}, "
+                           f"{a.get('permission') or 'default'} mode), started again whenever it exits, "
+                           f"that you join with `{agent.attach_command(spec)}`")
+    if (spec.get("agent") or {}).get("remote") and rec.get("remote") is not True:
+        return "remote", (f"Remote Control for the kept session {name}: it can also be reached and driven from claude.ai "
+                          "and the Claude app, signed in as the profile's account")
+    return None
+
+
+def record_kept_yes(spec: dict, what: str) -> None:
+    """The person's yes to one kept session ("session") or to its Remote Control ("remote"), for this folder only."""
+    data = _kept_yeses()
+    name = f"{spec['project']}/{spec['job']}"
+    old = data.get(name)
+    rec = dict(old) if isinstance(old, dict) and old.get("root") == spec.get("root") else {"root": spec.get("root"),
+                                                                                          "remote": False}
+    if what == "remote":
+        rec["remote"] = True
+    rec["at"] = state.iso(state.now())
+    data[name] = rec
+    state.write_json(_kept_yes_path(), data)
+
+
+def forget_kept_yes(project: str, job: str) -> None:
+    data = _kept_yeses()
+    if data.pop(f"{project}/{job}", None) is not None:
+        state.write_json(_kept_yes_path(), data)
 
 
 def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
@@ -795,6 +856,7 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
                 if path.exists():
                     path.unlink()
             state.remove_spec(c.project, c.job)
+            forget_kept_yes(c.project, c.job)  # a job of the name added again is asked again
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
     return done
 

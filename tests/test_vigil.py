@@ -9194,6 +9194,9 @@ class KeptSessionRunTests(unittest.TestCase):
         s = self.spec(**agent_fields)
         s["agent"].pop("linger_s", None)
         s.update(job="desk", label="vigil.demo.desk", schedule={"keepalive": True}, restart_delay_s=10)
+        applymod.record_kept_yes(s, "session")  # the person's yes for this one job, as a terminal apply records it
+        if agent_fields.get("remote"):
+            applymod.record_kept_yes(s, "remote")
         return s
 
     def kept_calls(self):
@@ -9222,6 +9225,89 @@ class KeptSessionRunTests(unittest.TestCase):
         self.assertEqual(again[-2:], ["--resume", sid])  # the same conversation, no prompt again
         self.assertNotIn("--session-id", again)
         self.assertFalse((state.job_dir("demo", "desk") / "session.sock").exists())
+
+    def kept_project(self, extra: str = ""):
+        (self.repo / "vigil").mkdir(exist_ok=True)
+        (self.repo / "docs").mkdir(exist_ok=True)
+        (self.repo / "docs" / "round.md").write_text("keep the desk\n")
+        (self.repo / "vigil" / "jobs.toml").write_text(textwrap.dedent("""\
+            project = "demo"
+
+            [job.desk]
+            kind = "agent"
+            keepalive = true
+            host = "any"
+            owner = "role:maintainer"
+            why = "a desk a person joins"
+            brief = "docs/round.md"
+            profile = "alpha"
+            permission = "acceptEdits"
+        """) + textwrap.dedent(extra))
+        return load(self.repo / "vigil" / "jobs.toml")
+
+    def test_a_kept_session_waits_for_its_own_yes_and_remote_for_another(self):
+        """The tick, --yes and a folder's trust never load a kept session: only the person's yes for that one job,
+        which a terminal `vigil apply` asks, and Remote Control is a second yes of its own."""
+        project = self.kept_project("remote = true\n")
+        for by_hand in (False, True):
+            with self.subTest(by_hand=by_hand):
+                c = next(c for c in applymod.plan(project, by_hand=by_hand).changes if c.job == "desk")
+                self.assertEqual((c.action, c.kept), ("conflict", "session"))
+                self.assertIn("a kept session: one Claude session as you (profile alpha, acceptEdits mode)", c.held)
+                self.assertIn("vigil attach demo/desk", c.held)
+                self.assertIn("--yes", c.detail)
+        spec = project.jobs[0].to_spec()
+        applymod.record_kept_yes(spec, "session")
+        c = next(c for c in applymod.plan(project, by_hand=False).changes if c.job == "desk")
+        self.assertEqual((c.action, c.kept), ("conflict", "remote"))
+        self.assertIn("Remote Control for the kept session demo/desk", c.held)
+        applymod.record_kept_yes(spec, "remote")
+        c = next(c for c in applymod.plan(project, by_hand=True).changes if c.job == "desk")
+        self.assertEqual(c.action, "add")
+        self.assertIsNone(applymod.kept_wait(spec))
+        # the yes is this folder's: the same name from another folder asks again; a removal forgets it
+        self.assertEqual(applymod.kept_wait(dict(spec, root=str(self.tmp / "other")))[0], "session")
+        applymod.forget_kept_yes("demo", "desk")
+        self.assertEqual(applymod.kept_wait(spec)[0], "session")
+
+    def test_a_terminal_apply_asks_each_kept_session_then_the_plan(self):
+        from vigil import cli, config
+
+        self.kept_project("remote = true\n")
+        answers = iter(["y", "n", "y"])  # the session yes, Remote Control no, then the folder's plan
+        out = io.StringIO()
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+        with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                mock.patch("builtins.input", lambda _p="": next(answers)), \
+                mock.patch.object(backend, "checkout_of", return_value=None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = cli.main(["apply"])
+        text = out.getvalue()
+        self.assertIn("Keep this session open?", text)
+        self.assertIn("Allow Remote Control for this session?", text)
+        self.assertEqual(code, 1)  # Remote Control said no: the job still waits, nothing applied
+        self.assertEqual(applymod.kept_wait(self.kept_project("remote = true\n").jobs[0].to_spec())[0], "remote")
+        self.assertIsNone(state.read_spec("demo", "desk"))
+        answers = iter(["y", "y"])  # now Remote Control yes, then the folder's plan
+        with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                mock.patch("builtins.input", lambda _p="": next(answers)), \
+                mock.patch.object(backend, "checkout_of", return_value=None), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["apply"]), 0)
+        self.assertTrue(state.read_spec("demo", "desk")["agent"]["remote"])
+        with mock.patch.object(config, "person_at_terminal", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["apply", "--yes"]), 0)  # recorded: --yes has nothing of it to ask
+
+    def test_a_kept_session_without_a_recorded_yes_never_starts(self):
+        spec = self.kept_spec()
+        applymod.forget_kept_yes("demo", "desk")
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "launchd"), 1)
+        self.assertFalse((self.tmp / "kept-calls.log").exists())
+        self.assertIn("no yes is recorded for this kept session", state.read_heartbeat("demo", "desk")["last_error"])
 
     def test_status_json_marks_a_kept_session_and_names_its_attach_command(self):
         spec = self.kept_spec()

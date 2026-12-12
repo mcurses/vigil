@@ -293,6 +293,37 @@ def _apply_marks(changes, folders: list[str], command: str) -> list[dict]:
     return consent.marks(views, reaches_protected=bool(views) and bool(interp.binary("granted")), command=command)
 
 
+def _ask_kept(project, plan, where: str) -> bool:
+    """A kept session's own yes, one job and one question at a time (then its Remote Control, a question of its own),
+    before the folder's plan is asked; True when any yes was recorded, so the plan is made again."""
+    from vigil import consent
+
+    said_yes = False
+    specs = {j.name: j.to_spec() for j in project.jobs}
+    for c in [c for c in plan.conflicts if c.kept and c.job in specs]:
+        spec = specs[c.job]
+        while (wait := applymod.kept_wait(spec)) is not None:
+            what, why = wait
+
+            def build(v: bool, what=what, why=why) -> consent.Screen:
+                s = consent.Screen()
+                s.title("vigil", f"apply {where}")
+                s.heading(f"{c.project}/{c.job}", "Remote Control" if what == "remote" else "kept session")
+                s.note(consent.plain_text(why, 300))
+                if what == "session":
+                    s.note("Only this job: a yes for the folder, --yes and the tick never start a kept session. "
+                           "Point no terminal app's own session at it: one conversation, one starter.")
+                s.line()
+                s.ask("Allow Remote Control for this session?" if what == "remote" else "Keep this session open?")
+                return s
+
+            if not _ask_screen(build, "apply", str(project.root), 1):
+                break
+            applymod.record_kept_yes(spec, what)
+            said_yes = True
+    return said_yes
+
+
 def _ask_screen(build, command: str, folder: str | None, jobs: int) -> bool:
     """Show a plan and ask; `v` shows every detail and asks again. The question is asked, and its answer logged, by
     `setup._asked`, the one place."""
@@ -365,6 +396,8 @@ def cmd_apply(args) -> int:
         return 1
     judged = syncmod.heads_now([project.root]) if tty and not yes else None  # the commit read first: the plan and the pull are judged after it
     plan = applymod.plan(project, force=args.force, by_hand=tty and not yes, check_owner=True)
+    if tty and not yes and any(c.kept for c in plan.conflicts) and _ask_kept(project, plan, where):
+        plan = applymod.plan(project, force=args.force, by_hand=True, check_owner=True)
     note = backend.source_note(backend.package_root())
 
     def screen(v: bool, asking: str | None = None) -> consent.Screen:
