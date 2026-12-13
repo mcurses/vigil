@@ -6804,6 +6804,110 @@ class AddDirTests(unittest.TestCase):
         self.assertIn("agent add_dirs: - -> also works in", applymod.changed_fields(old, new))
 
 
+class AroundAndConfinementTests(unittest.TestCase):
+    """`vigil status --around <time>`: which jobs ran in a minute (a privacy dialog of "vigil jobs" names no job);
+    `status -v`: whether an agent job's session is held to its folder, said only as far as vigil can tell."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.env = {"VIGIL_STATE_DIR": str(self.tmp / "state"), "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+                    "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp))}
+        self._old = {k: os.environ.get(k) for k in self.env}
+        os.environ.update(self.env)
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def _spec(self, job, kind="script", **kw):
+        spec = {"project": "shop", "job": job, "label": f"vigil.shop.{job}", "kind": kind, "schedule": {"every_s": 60},
+                "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/echo", "x"],
+                "cwd": str(self.tmp), "timeout_s": None, "run_at_load": False, "restart_delay_s": 10,
+                "precheck": None, "agent": {}, "protected": False, "programs": {}}
+        spec.update(kw)
+        state.write_spec(spec)
+        return spec
+
+    def _run(self, job, start, end, result="ok", trigger="schedule"):
+        with (state.job_dir("shop", job) / "runs.jsonl").open("a") as f:
+            f.write(json.dumps({"start": start, "end": end, "result": result, "trigger": trigger}) + "\n")
+
+    def test_around_lists_the_runs_of_that_minute_and_marks_agents_and_kept_sessions(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        self._spec("feed")
+        self._spec("round", kind="agent", agent={"permission": "acceptEdits"})
+        self._spec("desk", kind="agent", agent={"permission": "auto"}, schedule={"keepalive": True})
+        self._spec("idle")
+        self._run("feed", "2026-12-13T14:04:10+01:00", "2026-12-13T14:05:20+01:00")
+        self._run("feed", "2026-12-13T14:20:00+01:00", "2026-12-13T14:20:05+01:00")  # later: not in the minute
+        self._run("round", "2026-12-13T13:50:00+01:00", "2026-12-13T14:05:00+01:00", trigger="manual")
+        self._run("idle", "2026-12-13T14:03:00+01:00", "2026-12-13T14:04:59+01:00")  # ended before it
+        state.update_heartbeat("shop", "desk", state="running", current_start="2026-12-13T09:00:00+01:00",
+                               wrapper_pid=os.getpid(), wrapper_start=None)
+        when = statusmod.parse_around("2026-12-13T14:05:30+01:00")
+        self.assertEqual(state.iso(when), "2026-12-13T14:05:00+01:00")
+        with mock.patch.object(statusmod, "_same_process", return_value=True):
+            data = statusmod.around(when)
+            self.assertEqual([(r["job"], r["what"]) for r in data["jobs"]],
+                             [("desk", "kept session"), ("round", "agent"), ("feed", "script")])
+            self.assertIsNone(data["jobs"][0]["end"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["status", "-v", "--around", "2026-12-13T14:05+01:00"]), 0)
+            text = out.getvalue()
+            self.assertIn("running at 2026-12-13 14:05:", text)
+            self.assertIn("shop/feed  14:04:10-14:05:20, ok, schedule\n", text)
+            self.assertIn("shop/round  13:50:00-14:05:00, ok, manual  [agent]", text)
+            self.assertIn("shop/desk  09:00:00-still running  [kept session]", text)
+            self.assertNotIn("shop/idle", text)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(main(["status", "--json", "--around", "2026-12-13T14:05+01:00"]), 0)
+            js = json.loads(out.getvalue())
+            self.assertEqual((js["schema"], js["around"], js["until"]),
+                             (1, "2026-12-13T14:05:00+01:00", "2026-12-13T14:06:00+01:00"))
+            self.assertEqual({r["job"]: r["what"] for r in js["jobs"]},
+                             {"feed": "script", "round": "agent", "desk": "kept session"})
+        # HH:MM is today; nothing ran then; a time it cannot read is refused
+        now = dt.datetime(2026, 12, 13, 22, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(statusmod.parse_around("7:05", now), dt.datetime(2026, 12, 13, 7, 5, tzinfo=dt.timezone.utc))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["status", "--around", "2026-12-12T03:00+01:00"]), 0)
+        self.assertIn("no job of vigil's ran then", out.getvalue())
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(main(["status", "--around", "teatime"]), 2)
+        self.assertIn("HH:MM", err.getvalue())
+
+    def test_status_v_says_whether_an_agent_is_confined_to_its_folder_only_as_far_as_vigil_can_tell(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        self.assertIsNone(statusmod.confinement(self._spec("feed")))
+        bypass = statusmod.confinement(self._spec("wide", kind="agent", agent={"permission": "bypassPermissions"}))
+        self.assertIs(bypass["confined"], False)
+        self.assertTrue(bypass["words"].startswith("no: "))
+        self._spec("round", kind="agent", agent={"permission": "acceptEdits"})
+        row = next(j for j in statusmod.collect()["jobs"] if j["job"] == "round")
+        self.assertIsNone(row["confinement"]["confined"])
+        self.assertEqual(row["confinement"]["passes"], ["--permission-mode acceptEdits"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertIn("  confined to its folder: not known: vigil passes no allowed or denied tools", out.getvalue())
+        self.assertIn("  confined to its folder: no: bypassPermissions", out.getvalue())
+
+
 class InterpTests(unittest.TestCase):
     """vigil's two interpreters: the programs macOS sees running the jobs, and which job runs on which."""
 
@@ -6863,9 +6967,29 @@ class InterpTests(unittest.TestCase):
         self.assertTrue(lines[0].startswith("plain: ") and "signed as org.vigil.jobs" in lines[0], lines)
         self.assertIn("Full Disk Access", lines[-1])
         signed = [json.loads(l) for l in (self.tmp / "codesign.log").read_text().splitlines()]
-        self.assertEqual([a[:4] for a in signed], [["-s", "-", "-f", "--identifier"]] * 2)
-        # a plain job runs on the plain copy, a protected one on the granted copy; the launcher says so
-        self.assertEqual(interp.interpreter_for(script), str(interp.binary("plain")))
+        self.assertEqual([a[:4] for a in signed], [["-s", "-", "-f", "--identifier"]] * 3)
+        # the third: the app bundle the plain copy's program sits in, signed as a whole (built beside, then moved)
+        self.assertEqual(signed[2][4], "org.vigil.jobs")
+        self.assertTrue(signed[2][-1].endswith(".vigil-jobs.app.tmp"), signed[2])
+        app = self.tmp / "state" / "python" / "vigil-jobs.app"
+        self.assertEqual(interp.binary("jobs"), app / "Contents" / "MacOS" / "vigil-jobs")
+        self.assertTrue(os.access(interp.binary("jobs"), os.X_OK))
+        self.assertTrue((app / "Contents" / "lib").is_dir())
+        self.assertFalse((app / "Contents" / "lib").is_symlink())
+        plist = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual((plist["CFBundleIdentifier"], plist["CFBundleName"], plist["CFBundleExecutable"]),
+                         ("org.vigil.jobs", "vigil jobs", "vigil-jobs"))
+        self.assertTrue(plist["LSUIElement"] and plist["LSBackgroundOnly"])
+        for k in ("NSNetworkVolumesUsageDescription", "NSDocumentsFolderUsageDescription",
+                  "NSDesktopFolderUsageDescription", "NSDownloadsFolderUsageDescription",
+                  "NSRemovableVolumesUsageDescription"):
+            self.assertIn("vigil status -v --around", plist[k])
+        self.assertNotIn("demo", json.dumps(plist))  # general reasons: no job named
+        self.assertTrue(any(l.startswith("jobs: ") and "vigil-jobs.app" in l for l in lines), lines)
+        # a plain job runs on the jobs app, a protected one on the granted copy; the launcher says so
+        self.assertEqual(interp.interpreter_for(script), str(interp.binary("jobs")))
+        self.assertEqual(interp.kind_of(str(interp.binary("jobs"))), "jobs")
+        self.assertTrue(backend.launcher_script(script).startswith(f"#!{interp.binary('jobs')} -I -S\n"))
         self.assertEqual(interp.interpreter_for(dict(script, protected=True)), str(interp.binary("granted")))
         self.assertTrue(backend.launcher_script(dict(script, protected=True)).startswith(f"#!{interp.binary('granted')} -I -S\n"))
         self.assertEqual(interp.kind_of(str(interp.binary("granted"))), "granted")
@@ -6904,6 +7028,68 @@ class InterpTests(unittest.TestCase):
         self.assertEqual(main(["python", "remove"]), 0)
         self.assertEqual(interp.installed(), {})
         self.assertEqual(interp.interpreter_for(script), sys.executable)
+
+    def test_own_identity_gets_its_own_app_built_on_apply_and_removed_with_the_job(self):
+        """own_identity = true: a script job runs on a bundle of its own (org.vigil.jobs.<project>.<job>), built when
+        apply writes its launcher and removed when the job goes; the field is validated, and a change of it is a
+        visible change on the apply screen."""
+        from vigil import interp
+
+        interp.install()
+        (self.tmp / "vigil").mkdir()
+        f = self.tmp / "vigil" / "jobs.toml"
+        (self.tmp / "cal.sh").write_text("echo x\n")
+        body = ('project = "demo"\n[job.cal]\nkind = "script"\nhost = "any"\nrun = ["/bin/sh", "cal.sh"]\n'
+                'every = "15m"\nowner = "role:dev"\nwhy = "w"\n')
+        f.write_text(body + "own_identity = true\n")
+        job = load(f).jobs[0]
+        spec = job.to_spec()
+        self.assertTrue(job.own_identity and spec["own_identity"])
+        self.assertIn("OWN IDENTITY (runs as org.vigil.jobs.demo.cal", applymod.spec_summary(spec))
+        self.assertIn("own_identity", applymod.changed_keys({k: v for k, v in spec.items() if k != "own_identity"}, spec))
+        f.write_text(body)
+        self.assertNotIn("own_identity", load(f).jobs[0].to_spec())  # off: no key, so an older spec shows no change
+        applymod.execute(applymod.plan(load(f)))
+        self.assertFalse((interp.home() / "own").exists())
+        f.write_text(body + "own_identity = true\n")
+        applymod.execute(applymod.plan(load(f)))
+        app = interp.own_app("demo", "cal")
+        self.assertEqual(app, self.tmp / "state" / "python" / "own" / "demo" / "vigil-demo-cal.app")
+        self.assertTrue((app / "Contents" / "MacOS" / "vigil-jobs").is_file())
+        plist = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+        self.assertEqual(plist["CFBundleIdentifier"], "org.vigil.jobs.demo.cal")
+        self.assertIn("NSDesktopFolderUsageDescription", plist)
+        launcher = backend.launcher_path("demo", "cal").read_text()
+        self.assertTrue(launcher.startswith(f"#!{app / 'Contents' / 'MacOS' / 'vigil-jobs'} -I -S\n"), launcher[:200])
+        self.assertEqual(interp.kind_of(str(interp.own_binary("demo", "cal"))), "own")
+        self.assertEqual(interp.own_apps(), [("demo", "cal", app)])
+        self.assertTrue(any("own identity of demo/cal" in l for l in interp.lines()))
+        # turned off: the launcher goes back to the jobs app, the bundle goes (the job is not running)
+        f.write_text(body)
+        applymod.execute(applymod.plan(load(f)))
+        self.assertTrue(backend.launcher_path("demo", "cal").read_text().startswith(f"#!{interp.binary('jobs')} -I -S\n"))
+        self.assertFalse(app.exists())
+        # on again, then the job removed: its bundle goes with it
+        f.write_text(body + "own_identity = true\n")
+        applymod.execute(applymod.plan(load(f)))
+        self.assertTrue(app.exists())
+        f.write_text('project = "demo"\n')
+        applymod.execute(applymod.plan(load(f)))
+        self.assertFalse(app.exists())
+        # validated like the other fields
+        for extra, why in (('own_identity = "yes"\n', "own_identity"),
+                           ("own_identity = true\nprotected = true\n", "own_identity = true and protected = true")):
+            f.write_text(body + extra)
+            with self.assertRaisesRegex(JobFileError, why):
+                load(f)
+        f.write_text(body.replace("[job.cal]", "[job.cal_x]") + "own_identity = true\n")
+        with self.assertRaisesRegex(JobFileError, "without '_'"):
+            load(f)
+        (self.tmp / "b.md").write_text("x\n")
+        f.write_text('project = "demo"\n[job.c]\nkind = "agent"\nhost = "any"\nbrief = "b.md"\npermission = "acceptEdits"\n'
+                     'every = "1h"\nowner = "role:dev"\nwhy = "w"\nown_identity = true\n')
+        with self.assertRaisesRegex(JobFileError, "own_identity = true is for a script job"):
+            load(f)
 
     def test_a_run_refuses_a_granted_tree_that_changed_since_install(self):
         """The security critic, 2026-11-17, finding 3: `vigil python install` records one hash over the granted copy's
@@ -11486,7 +11672,7 @@ class SetupTests(unittest.TestCase):
         self.assertIn("gamma: bot would act as you without a prompt (bypassPermissions): that yes is yours", text)
         self.assertEqual(config.code_root(), self.code)
         self.assertIsNotNone(sync.connected())
-        self.assertEqual(sorted(interp.installed()), ["granted", "plain"])
+        self.assertEqual(sorted(interp.installed()), ["granted", "jobs", "plain"])
         self.assertIn("Claude Code plugin: `claude` not found; later: claude plugin marketplace add", text)
         # the tick's pass: alpha applied, gamma reported as new, never loaded
         report = sync.run_once()
