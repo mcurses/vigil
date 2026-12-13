@@ -195,6 +195,9 @@ def write_launcher(spec: dict) -> Path:
         raise CheckoutError(f"this vigil runs from the git working tree {tree}: a launcher written now would import its "
                             "code, uncommitted, at every fire; apply with the installed vigil, or pass --from-checkout "
                             "to `vigil apply` to mean it")
+    from vigil.interp import ensure_own
+
+    ensure_own(spec)  # a job with own_identity = true: its own bundle, before the launcher names it
     path = launcher_path(spec["project"], spec["job"])
     state.ensure_dir(path.parent)
     tmp = path.with_name(path.name + ".tmp")

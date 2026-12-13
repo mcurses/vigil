@@ -686,7 +686,7 @@ def _within(path: str, root: str) -> bool:
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
 # firing at load, is asked about like a new command
 _WHAT_RUNS = {"run", "cwd", "precheck", "wake_check", "agent", "why", "owner", "protected", "schedule", "run_at_load",
-              "timeout_s"}
+              "timeout_s", "own_identity"}
 
 
 def changes_what_runs(old_spec: dict, spec: dict) -> bool:
@@ -869,8 +869,25 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
                     path.unlink()
             state.remove_spec(c.project, c.job)
             forget_kept_yes(c.project, c.job)  # a job of the name added again is asked again
+            from vigil import interp
+
+            interp.remove_own(c.project, c.job)  # unloaded, so nothing runs on its own bundle any more
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
+    _prune_own(p)
     return done
+
+
+def _prune_own(p: Plan) -> None:
+    """A job of this plan that turned own_identity off leaves its bundle behind while it runs; it goes at an apply
+    that finds the job not running."""
+    from vigil import interp
+
+    mine = {(c.project, c.job) for c in p.changes}
+    apps = {(pr, jb) for pr, jb, _a in interp.own_apps()}
+    if not apps & mine:
+        return
+    keep = {pj for pj in apps if pj not in mine or state.read_heartbeat(*pj).get("state") == "running"}
+    interp.prune_own(keep)
 
 
 def version_newer(recorded, running: str = __version__) -> bool:
@@ -940,6 +957,8 @@ def spec_summary(spec: dict) -> str:
     if spec.get("protected"):
         parts.append("PROTECTED DATA (runs on vigil's granted interpreter)" if backend.name() == "launchd" else
                      "protected = true: not needed on Linux (no Full Disk Access to grant; runs like every job)")
+    if spec.get("own_identity"):
+        parts.append(describe(spec, "own_identity"))
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
     else:
@@ -996,6 +1015,14 @@ def describe(spec: dict, key: str) -> str:
         return ", ".join(out)
     if key == "protected":
         return "PROTECTED DATA (runs on vigil's granted interpreter)" if v else "no protected data"
+    if key == "own_identity":
+        if backend.name() != "launchd":
+            return "own identity: not needed on Linux (no privacy prompts; runs like every job)" if v else "no own identity"
+        from vigil import interp
+
+        # a change either way is a new program to macOS: its earlier privacy grants stay with the old one
+        return (f"OWN IDENTITY (runs as {interp.own_identifier(spec['project'], spec['job'])}; macOS asks again for "
+                "each kind of access)" if v else "runs as vigil jobs (org.vigil.jobs)")
     if v is None:
         return "-"
     return str(v)

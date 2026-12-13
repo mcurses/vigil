@@ -814,7 +814,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                          "that hold a vigil/jobs.toml, turn the tick on, make vigil's two interpreters, and offer the Claude Code plugin.")
     # 1. the interpreters, first: the launchers written below then start them from the beginning
     try:
-        if len(interp.installed()) == len(interp.KINDS):
+        if interp.complete():
             out.append("vigil's interpreters are installed")
         else:
             out += interp.install()

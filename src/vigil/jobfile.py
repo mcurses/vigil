@@ -24,7 +24,7 @@ _NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
-    "timeout", "run_at_load", "restart_delay", "precheck", "protected",
+    "timeout", "run_at_load", "restart_delay", "precheck", "protected", "own_identity",
     # agent jobs
     "brief", "profile", "model", "permission", "role", "max_usage", "linger", "remote",
     # kept sessions: development channels it loads, when it sleeps, and the check that wakes it
@@ -84,6 +84,7 @@ class Job:
     precheck: list[str] | None = None
     wake_check: list[str] | None = None  # a kept session's: exit 0 wakes it while it sleeps (wake.py)
     protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
+    own_identity: bool = False  # a script job's own app bundle, org.vigil.jobs.<project>.<job> (interp.py)
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
@@ -143,6 +144,8 @@ class Job:
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root, self.wake_check),
             "protected": self.protected,
+            # only when set: a spec recorded without the key is no change
+            **({"own_identity": True} if self.own_identity else {}),
             # the commands vigil itself starts for this job, by the path found at apply like run[0]: no lookup on a PATH at each fire
             **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
             **({"builtin": True, "board": self.board} if self.builtin else {}),
@@ -284,7 +287,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
                            + ", ".join(sorted(_KNOWN_FIELDS)) + " (a cron-like schedule is `calendar`)")
     for k in ("kind", "cwd", "permission"):
         _string(raw, k)
-    for k in ("protected", "run_at_load", "keepalive"):
+    for k in ("protected", "run_at_load", "keepalive", "own_identity"):
         _flag(raw, k)
     for k in ("owner", "why", "model", "role", "brief", "profile", "cwd"):
         v = _string(raw, k)
@@ -363,6 +366,15 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
             why = protected_shape(argv, cwd or str(root), root)
             if why:
                 raise JobFileError(f"{key}: a protected job runs one recorded file ({why})")
+    own_identity = _flag(raw, "own_identity")
+    if own_identity and kind != "script":
+        raise JobFileError("own_identity = true is for a script job: an agent job's session runs as vigil jobs")
+    if own_identity and protected:
+        raise JobFileError("own_identity = true and protected = true together: a protected job runs on vigil's granted "
+                           "interpreter, which is its identity; keep one")
+    if own_identity and "_" in name:
+        raise JobFileError("own_identity = true needs a job name without '_': it becomes the app's identifier "
+                           f"org.vigil.jobs.{project}.<job>, which takes letters, digits, '-' and '.' only")
     if kind == "script":
         stray = [k for k in _AGENT_FIELDS if k in raw]
         if stray:
@@ -385,6 +397,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         precheck=precheck,
         wake_check=wake_check,
         protected=protected,
+        own_identity=own_identity,
         warnings=warnings,
     )
 
