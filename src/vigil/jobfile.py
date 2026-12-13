@@ -593,17 +593,31 @@ def _unhashed_argv(argv: list[str] | None, spec: dict, key: str = "run") -> str 
 
 
 def unrecordable(spec: dict, key: str) -> str | None:
-    """Why vigil cannot record what the spec's `run` or `precheck` runs, in plain words, or None: the argv is not the
-    one form `protected_shape` accepts (a program of the folder, or an interpreter with plain flags and then a script
-    of the folder), so a wrapper, `-c`, `-m` or a system program would run code no sha covers. An agent job's run is
-    claude, so only its precheck is looked at; a protected job's shape is refused at apply by the same rule."""
+    """Why vigil cannot record what the spec's `run`, `precheck` or `wake_check` runs, in plain words, or None: the
+    argv is not the one form `protected_shape` accepts (a program of the folder, or an interpreter with plain flags and
+    then a script of the folder), so a wrapper, `-c`, `-m` or a system program would run code no sha covers. A wake
+    check's folder is also the one it runs in, where it is recorded too (`program_files`). An agent job's run is
+    claude, so only its precheck and wake check are looked at; a protected job's shape is refused at apply by the same
+    rule."""
     argv = spec.get(key)
     if not argv or spec.get("protected") or not spec.get("root") or (key == "run" and spec.get("kind") == "agent"):
         return None
-    if protected_shape(argv, spec.get("cwd") or spec["root"], spec["root"]) is None:
+    cwd = spec.get("cwd") or spec["root"]
+    tops = _program_tops(spec["root"], cwd) if key == "wake_check" else [spec["root"]]
+    if any(protected_shape(argv, cwd, top) is None for top in tops):
         return None
-    return (f"its {key} starts {argv[0]}; a script in this folder as the first word, or an interpreter with plain "
+    return (f"its {key.replace('_', ' ')} starts {argv[0]}; a script in this folder as the first word, or an interpreter with plain "
             "flags and then a script in this folder, is what vigil can record")
+
+
+def plain_program(argv: list[str] | None) -> bool:
+    """Whether the argv starts a program by its path that is no interpreter and no wrapper that runs the next word
+    (env, nice, uv, ...): another tool's command with arguments, `othertool watch --once`, whose own file vigil does
+    not record but whose arguments run no code of their own."""
+    if not argv or "/" not in argv[0]:
+        return False
+    names = {os.path.basename(argv[0]), os.path.basename(os.path.realpath(argv[0]))}
+    return not any(_family(n) or n in _PASS_ON or n == "uv" for n in names)
 
 
 # the flags a protected job's interpreter may take before its script: single letters that take no value and run no

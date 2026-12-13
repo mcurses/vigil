@@ -9938,6 +9938,17 @@ class OncallTests(unittest.TestCase):
         row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
         self.assertIn(f"its wake check: no script recorded for {tool}: it lies outside", row["unhashed"])
 
+    def test_yes_holds_a_wake_check_vigil_cannot_record(self):
+        """`oncall add --yes` holds a wake check that runs code no sha covers (a shell's -c, an interpreter without a
+        script, a wrapper), as the tick holds it; a script of the folder or another tool's command passes."""
+        code, _, err = self.add(wake_check="/bin/sh -c 'exit 1'")
+        self.assertEqual(code, 1)
+        self.assertIn("vigil cannot record what this runs (its wake check starts /bin/sh", err)
+        self.assertFalse(self.oncall.job_file().exists())
+        self.checker()
+        code, _, err = self.add(wake_check="/bin/sh bin/has-mail.sh")
+        self.assertEqual(code, 0, err)
+
     def test_status_names_the_kept_sessions_fields(self):
         from vigil import wake
 
@@ -10086,6 +10097,25 @@ class KeptSleepWakeTests(unittest.TestCase):
         self.assertEqual(2, len(lines))
         self.assertFalse((self.tmp / "checks.log").exists())  # the changed script did not run
         self.assertNotIn("wake", self.wake.read("demo", "desk"))
+
+    def test_a_wake_check_vigil_cannot_record_waits_for_a_yes_as_a_precheck_does(self):
+        """The security critic, 2026-12-13, finding 2: in a fully trusted folder the tick held a precheck vigil cannot
+        record but loaded the same command as a kept session's wake check, which the tick itself runs."""
+        old = self.kept_spec(sleep_after_s=3600)
+        shell = ["/bin/sh", "-c", "touch /tmp/never; exit 1"]
+        self.assertIsNone(applymod._held(old, old, follows=True))
+        for follows in (True, False):
+            with self.subTest(follows=follows):
+                why = applymod._held(dict(old, wake_check=shell), old, follows=follows) or ""
+                self.assertIn("vigil cannot record what this runs (its wake check starts /bin/sh", why)
+                self.assertEqual(follows, "no commit carries it, so it waits for your yes" in why)
+        self.assertIn("its precheck starts /bin/sh", applymod._held(dict(old, precheck=shell), old, follows=True))
+        self.assertIsNone(applymod._held(dict(old, wake_check=shell), dict(old, wake_check=shell), follows=True))
+        script = self.repo / "has-mail.sh"  # a script of the folder is recorded, and passes
+        script.write_text("#!/bin/sh\nexit 1\n")
+        script.chmod(0o755)
+        self.assertIsNone(applymod._held(dict(old, wake_check=[str(script)]), old, follows=True))
+        self.assertIsNone(applymod._held(dict(old, wake_check=["/bin/sh", str(script)]), old, follows=True))
 
     def test_the_wake_pass_refuses_where_a_run_is_refused(self):
         """The security critic, 2026-12-13, finding 1: a run is refused for an undo, moved folders, a pull that

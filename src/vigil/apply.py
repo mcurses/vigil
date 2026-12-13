@@ -514,13 +514,19 @@ def forget_kept_yes(project: str, job: str) -> None:
 
 
 def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
-    """The first reason vigil cannot record what the job's run or precheck runs, when the job is new or that argv
-    differs from the installed one's; None when each such argv is recordable or unchanged."""
-    from vigil.jobfile import unrecordable
+    """The first reason vigil cannot record what the job's run, precheck or wake check runs, when the job is new or
+    that argv differs from the installed one's; None when each such argv is recordable or unchanged. The tick runs a
+    kept session's wake check itself while the session sleeps, so it waits as a precheck does. One exception: an
+    on-call job's wake check that starts another tool's command by its path (`othertool watch --once`, no interpreter
+    or wrapper) is the person's own words in `vigil oncall add`, and is named there and in status instead."""
+    from vigil import oncall
+    from vigil.jobfile import plain_program, unrecordable
 
     old = _resolved(old_spec) if old_spec else None
-    for key in ("run", "precheck"):
+    for key in ("run", "precheck", "wake_check"):
         if old is not None and old.get(key) == spec.get(key):
+            continue
+        if key == "wake_check" and oncall.is_root(spec.get("root")) and plain_program(spec.get(key)):
             continue
         why = unrecordable(spec, key)
         if why:
@@ -531,7 +537,7 @@ def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
 def _held(spec: dict, old_spec: dict | None, follows: bool = False) -> str | None:
     """Why only the person's yes on a terminal loads a job, or None: a job that turns protected (it would run on the
     Full Disk Access interpreter), an agent turning unattended, an installed agent turning bypassPermissions from any
-    other mode, an installed unattended agent changing its profile, a new or changed run or precheck that vigil cannot
+    other mode, an installed unattended agent changing its profile, a new or changed run, precheck or wake check that vigil cannot
     record (anything but a program of the folder, or an interpreter with plain flags and then a script of the folder),
     and a folder's Claude files that run commands (hooks, `also` keys, MCP servers) when they are new or changed. A
     terminal `vigil apply` without --yes loads them: the person reads the plan there. A job already protected, or
