@@ -957,6 +957,9 @@ def cmd_status(args) -> int:
                           "gives vigil interpreters of its own, so a grant never goes to this shared one")
                 else:
                     print(f"  runs as {ip['real']}{via}")
+            if j.get("priority") == "standard":
+                print("  priority standard: launchd runs it at full CPU and disk speed on the performance cores "
+                      "(the default, background, throttles it)")
             if j.get("launcher_source"):
                 print(f"  its launcher {j['launcher_source']}")
             if j.get("unhashed"):

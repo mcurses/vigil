@@ -50,6 +50,7 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
         row["interpreter"] = interpreter(project, job)
         row["add_dirs"] = (spec.get("agent") or {}).get("add_dirs") if isinstance(spec.get("agent"), dict) else None
         row["confinement"] = confinement(spec)
+        row["priority"] = spec.get("priority") or "background"
         return row
     except Exception as e:  # one spec of a shape vigil cannot read must not take the other jobs down
         from vigil.runner import spec_unreadable
@@ -292,7 +293,7 @@ _FIELDS = (
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
-    "done_at", "error", "interpreter", "add_dirs", "confinement",
+    "done_at", "error", "interpreter", "add_dirs", "confinement", "priority",
 )
 
 

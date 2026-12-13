@@ -6907,6 +6907,21 @@ class AroundAndConfinementTests(unittest.TestCase):
         self.assertIn("  confined to its folder: not known: vigil passes no allowed or denied tools", out.getvalue())
         self.assertIn("  confined to its folder: no: bypassPermissions", out.getvalue())
 
+    def test_status_shows_a_standard_priority_in_v_and_json_and_background_otherwise(self):
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        self._spec("feed")
+        self._spec("build", priority="standard")
+        rows = {j["job"]: j for j in statusmod.collect()["jobs"]}
+        self.assertEqual((rows["feed"]["priority"], rows["build"]["priority"]), ("background", "standard"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertEqual(out.getvalue().count("  priority standard: launchd runs it at full CPU"), 1)
+
 
 class InterpTests(unittest.TestCase):
     """vigil's two interpreters: the programs macOS sees running the jobs, and which job runs on which."""
@@ -7028,6 +7043,48 @@ class InterpTests(unittest.TestCase):
         self.assertEqual(main(["python", "remove"]), 0)
         self.assertEqual(interp.installed(), {})
         self.assertEqual(interp.interpreter_for(script), sys.executable)
+
+    def test_priority_standard_writes_process_type_standard_and_shows_in_the_diff_and_the_summary(self):
+        """priority = "background" (default) | "standard": the default plist is as it always was, standard writes
+        ProcessType=Standard, a bad value is refused, and the change shows as a field change and a plist diff."""
+        from vigil import launchd
+
+        (self.tmp / "vigil").mkdir()
+        f = self.tmp / "vigil" / "jobs.toml"
+        (self.tmp / "cal.sh").write_text("echo x\n")
+        body = ('project = "demo"\n[job.cal]\nkind = "script"\nhost = "any"\nrun = ["/bin/sh", "cal.sh"]\n'
+                'every = "15m"\nowner = "role:dev"\nwhy = "w"\n')
+        f.write_text(body)
+        plain = load(f).jobs[0].to_spec()
+        self.assertNotIn("priority", plain)  # an existing job's spec is no change
+        f.write_text(body + 'priority = "background"\n')
+        self.assertEqual(load(f).jobs[0].to_spec(), plain)
+        old = launchd.render(plain)
+        self.assertEqual(plistlib.loads(old)["ProcessType"], "Background")
+        f.write_text(body + 'priority = "standard"\n')
+        spec = load(f).jobs[0].to_spec()
+        self.assertEqual(spec["priority"], "standard")
+        new = launchd.render(spec)
+        self.assertEqual(plistlib.loads(new)["ProcessType"], "Standard")
+        self.assertEqual(plistlib.loads(old) | {"ProcessType": "Standard"}, plistlib.loads(new))
+        self.assertEqual(applymod.changed_keys(plain, spec), ["priority"])
+        self.assertIn("priority: background priority (the default) -> STANDARD PRIORITY", applymod.changed_fields(plain, spec))
+        self.assertIn("STANDARD PRIORITY", applymod.spec_summary(spec))
+        self.assertNotIn("PRIORITY", applymod.spec_summary(plain))
+        diff = applymod._diff(old, new, "demo.plist")
+        self.assertIn("-\t<string>Background</string>", diff)
+        self.assertIn("+\t<string>Standard</string>", diff)
+        for bad in ('priority = "interactive"\n', 'priority = "Standard"\n', 'priority = true\n', 'priority = ""\n'):
+            f.write_text(body + bad)
+            with self.assertRaises(JobFileError):
+                load(f)
+        f.write_text(body + 'priority = "interactive"\n')
+        with self.assertRaisesRegex(JobFileError, "'background', 'standard'"):
+            load(f)
+        (self.tmp / "b.md").write_text("x\n")
+        f.write_text('project = "demo"\n[job.c]\nkind = "agent"\nhost = "any"\nbrief = "b.md"\npermission = "acceptEdits"\n'
+                     'every = "1h"\nowner = "role:dev"\nwhy = "w"\npriority = "standard"\n')
+        self.assertEqual(load(f).jobs[0].to_spec()["priority"], "standard")
 
     def test_own_identity_gets_its_own_app_built_on_apply_and_removed_with_the_job(self):
         """own_identity = true: a script job runs on a bundle of its own (org.vigil.jobs.<project>.<job>), built when

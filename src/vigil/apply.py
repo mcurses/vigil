@@ -959,6 +959,8 @@ def spec_summary(spec: dict) -> str:
                      "protected = true: not needed on Linux (no Full Disk Access to grant; runs like every job)")
     if spec.get("own_identity"):
         parts.append(describe(spec, "own_identity"))
+    if spec.get("priority") == "standard":
+        parts.append(describe(spec, "priority"))
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
     else:
@@ -1023,6 +1025,11 @@ def describe(spec: dict, key: str) -> str:
         # a change either way is a new program to macOS: its earlier privacy grants stay with the old one
         return (f"OWN IDENTITY (runs as {interp.own_identifier(spec['project'], spec['job'])}; macOS asks again for "
                 "each kind of access)" if v else "runs as vigil jobs (org.vigil.jobs)")
+    if key == "priority":
+        if v == "standard":
+            return ("STANDARD PRIORITY (full CPU and disk speed, performance cores)" if backend.name() == "launchd"
+                    else "priority standard (the units set no background priority either way)")
+        return "background priority (the default)"
     if v is None:
         return "-"
     return str(v)

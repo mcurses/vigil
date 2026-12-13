@@ -96,7 +96,7 @@ def render(spec: dict) -> bytes:
         "EnvironmentVariables": fire_env(),
         "StandardOutPath": str(jdir / "launchd.log"),
         "StandardErrorPath": str(jdir / "launchd.log"),
-        "ProcessType": "Background",
+        "ProcessType": "Standard" if spec.get("priority") == "standard" else "Background",
     }
     if sched.get("every_s"):
         plist["StartInterval"] = int(sched["every_s"])

@@ -32,6 +32,7 @@ TEMPLATE = '''\
 # precheck = "bin/changed-since-last-run.sh src"  # the run goes ahead only if this exits 0 ($VIGIL_LAST_RAN
 #                                 # holds the last run's start); a command with $(...), a pipe or && goes in a script
 # run_at_load = false             # also run when the agent is loaded
+# priority = "background"         # "standard" for a job that builds or computes: full speed, performance cores
 # restart_delay = "10s"           # keepalive jobs: launchd's minimum time between restarts
 
 # ---- an agent job: a run is a Claude Code background session -------------------------------------------------
