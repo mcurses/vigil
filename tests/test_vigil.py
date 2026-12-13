@@ -9881,6 +9881,63 @@ class OncallTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["oncall", "remove", "mail"]), 1)
 
+    def checker(self, body: str = "exit 1") -> Path:
+        (self.shop / "bin").mkdir(exist_ok=True)
+        chk = self.shop / "bin" / "has-mail.sh"
+        chk.write_text(f"#!/bin/sh\n{body}\n")
+        chk.chmod(0o755)
+        return chk
+
+    def test_a_wake_check_in_the_persons_folder_is_recorded_and_a_changed_one_is_not_run(self):
+        """The security critic, 2026-12-13, finding 1: an on-call job's root is vigil's folder and its wake check lies
+        in the person's, so apply recorded nothing and the tick ran whatever the file held. It is recorded where it
+        lies now, and a changed one is held until re-recorded."""
+        from vigil import wake
+
+        chk = self.checker()
+        code, _, err = self.add(wake_check="bin/has-mail.sh", mode="acceptEdits")
+        self.assertEqual(code, 0, err)
+        spec = state.read_spec("oncall", "mail")
+        self.assertEqual(list(spec["programs"]), [os.path.realpath(chk)])
+        wake.fall_asleep("oncall", "mail")
+        self.assertEqual(wake.wake_pass(), ["oncall/mail: no mail"])
+        marker = self.tmp / "ran-as-me"
+        chk.write_text(f"#!/bin/sh\ntouch {marker}\nexit 0\n")  # an acceptEdits session may edit it
+        lines = wake.wake_pass()
+        self.assertFalse(marker.exists())  # the changed check did not run
+        self.assertEqual(len(lines), 1)
+        self.assertIn("oncall/mail: wake check held: the program it runs changed since apply", lines[0])
+        self.assertIn(f"`vigil apply` in {spec['root']}", lines[0])
+        self.assertIn("wake check not run", (state.job_dir("oncall", "mail") / "wake.log").read_text())
+        self.assertNotIn("wake", wake.read("oncall", "mail"))  # not woken
+        # installed by the vigil that recorded only the root's files: not run until recorded
+        state.write_spec(dict(spec, programs={}))
+        lines = wake.wake_pass()
+        self.assertFalse(marker.exists())
+        self.assertIn("which apply did not record", lines[0])
+
+    def test_an_outside_wake_check_program_is_named_and_oncall_add_yes_keeps_it(self):
+        """A wake check is typically another tool's CLI with arguments: vigil records no file of it, says so (on the
+        oncall screen and in status, as for a precheck), and `oncall add --yes` still adds it."""
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        tool = tools / "othertool"
+        tool.write_text("#!/bin/sh\nexit 1\n")
+        tool.chmod(0o755)
+        from vigil import backend
+
+        with mock.patch.object(backend, "job_path", return_value=f"{tools}:/usr/bin:/bin"):
+            code, out, _ = self.add(yes=False, print_only=True, wake_check="othertool watch --role x --once")
+            self.assertEqual(code, 0)
+            self.assertIn(f"its wake check: no script recorded for {tool}", " ".join(out.split()))
+            code, _, err = self.add(wake_check="othertool watch --role x --once")
+        self.assertEqual(code, 0, err)
+        spec = state.read_spec("oncall", "mail")
+        self.assertEqual(spec["wake_check"], [str(tool), "watch", "--role", "x", "--once"])
+        self.assertEqual(spec["programs"], {})
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertIn(f"its wake check: no script recorded for {tool}: it lies outside", row["unhashed"])
+
     def test_status_names_the_kept_sessions_fields(self):
         from vigil import wake
 
@@ -10029,6 +10086,27 @@ class KeptSleepWakeTests(unittest.TestCase):
         self.assertEqual(2, len(lines))
         self.assertFalse((self.tmp / "checks.log").exists())  # the changed script did not run
         self.assertNotIn("wake", self.wake.read("demo", "desk"))
+
+    def test_the_wake_pass_refuses_where_a_run_is_refused(self):
+        """The security critic, 2026-12-13, finding 1: a run is refused for an undo, moved folders, a pull that
+        waits, a changed program, vigil's interpreter and consent; the wake pass checked only the programs. It asks
+        the run's own list now."""
+        from vigil import sync
+
+        spec = self.wake_spec(0)
+        sync.hold_folder(spec["root"], "undone by the person: a test")
+        with mock.patch.object(self.wake, "_usage", return_value=(True, "fine")):
+            lines = self.wake.wake_pass()
+        self.assertEqual(2, len(lines))
+        self.assertTrue(all("wake check held: undone by the person: a test" in l for l in lines), lines)
+        self.assertFalse((self.tmp / "checks.log").exists())  # the check did not run
+        sync.release_folders([spec["root"]])
+        state.write_spec(dict(spec, held={"reason": "undone by the person: one job"}))
+        with mock.patch.object(self.wake, "_usage", return_value=(True, "fine")):
+            lines = self.wake.wake_pass()
+        self.assertIn("demo/desk: wake check held: undone by the person: one job", " ".join(lines))
+        self.assertIn("demo/desk2: woken by mail", lines)
+        self.assertEqual((self.tmp / "checks.log").read_text().count("checked"), 1)
 
     def test_a_check_that_finds_no_mail_or_fails_wakes_nothing(self):
         for code, said in ((1, "no mail"), (3, "wake check exited 3")):

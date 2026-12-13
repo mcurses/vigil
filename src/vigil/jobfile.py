@@ -555,31 +555,39 @@ def unhashed_script(spec: dict) -> str | None:
     where apply finds no script of its root behind it to record, or a program outside its root and outside the system
     folders: a change to what it runs is not noticed. A note, not a refusal,
     for a job that is not protected (a protected one is refused this shape at apply, `protected_shape`); None else."""
-    if spec.get("protected") or spec.get("kind") == "agent" or not spec.get("root"):
+    if spec.get("protected") or not spec.get("root"):
         return None
-    for argv in (spec.get("run"), spec.get("precheck")):
-        why = _unhashed_argv(argv, spec)
+    # an agent job's run is claude; its wake check is a command the tick runs while the session sleeps
+    keys = ("wake_check",) if spec.get("kind") == "agent" else ("run", "precheck")
+    for key in keys:
+        why = _unhashed_argv(spec.get(key), spec, key)
         if why:
             return why
     return None
 
 
-def _unhashed_argv(argv: list[str] | None, spec: dict) -> str | None:
-    """`unhashed_script` for one argv of the spec (its run or its precheck)."""
+def _unhashed_argv(argv: list[str] | None, spec: dict, key: str = "run") -> str | None:
+    """`unhashed_script` for one argv of the spec (its run, its precheck or its wake check, whose files may also lie
+    in the folder it runs in)."""
     if not argv:
         return None
+    cwd = spec.get("cwd") or spec["root"]
+    tops = _program_tops(spec["root"], cwd) if key == "wake_check" else [os.path.realpath(spec["root"])]
+    where = " and ".join(dict.fromkeys([spec["root"], *([cwd] if len(tops) > 1 else [])]))
+    said = "its wake check: " if key == "wake_check" else ""
     prog = os.path.basename(argv[0])
     if not (_family(prog) or _family(os.path.basename(os.path.realpath(argv[0]))) or prog in _PASS_ON or prog == "uv"):
-        real, top = os.path.realpath(resolve_program(argv)[0]), os.path.realpath(spec["root"])
-        if not real.startswith(top.rstrip(os.sep) + os.sep) and not real.startswith(_SYSTEM_DIRS):
+        real = os.path.realpath(resolve_program(argv)[0])
+        if not any(real.startswith(t.rstrip(os.sep) + os.sep) for t in tops) and not real.startswith(_SYSTEM_DIRS):
             # a program outside the folder: no sha covers it
-            return (f"no script recorded for {argv[0]}: it lies outside {spec['root']}, so a change to it is not "
+            return (f"{said}no script recorded for {argv[0]}: it lies outside {where}, so a change to it is not "
                     "noticed; a script of the folder as the first word is")
         return None
-    cwd = spec.get("cwd") or spec["root"]
-    found = program_shas(argv, None, cwd, spec["root"])  # by the shape: what apply can record, recorded yet or not
+    # by the shape: what apply can record, recorded yet or not
+    found = (program_shas(None, None, cwd, spec["root"], argv) if key == "wake_check"
+             else program_shas(argv, None, cwd, spec["root"]))
     if not set(found) - {os.path.realpath(resolve_program(argv)[0])}:
-        return (f"no script recorded behind {prog} in `{' '.join(argv)[:80]}`: a change to the file it runs is not "
+        return (f"{said}no script recorded behind {prog} in `{' '.join(argv)[:80]}`: a change to the file it runs is not "
                 "noticed; a script of the folder as the first word (or an interpreter, plain flags, the script) is")
     return None
 
@@ -655,20 +663,23 @@ def program_files(run: list[str] | None, precheck: list[str] | None, cwd: str,
     `more`, every other file of the argv inside the root, which `program_shas` keeps only when git tracks it;
     `outside`, the script of each argv that lies outside the root: the program when it is a file there and not under a
     system folder, else the first file after the interpreter, `/usr/bin/env python3 /abs/x.py` giving `/abs/x.py`).
-    `vigil paths` lists the three; apply records the first two."""
-    top = os.path.realpath(root)
+    `vigil paths` lists the three; apply records the first two. A wake check's files count as inside when they lie in
+    the root or in the folder it runs in (`cwd`): an on-call job's root is vigil's own folder and its check lies in the
+    person's, and the tick runs it with nobody there, so it is recorded wherever it lies."""
+    tops = _program_tops(root, cwd)
 
-    def inside(f) -> str | None:
+    def inside(f, tops) -> str | None:
         real = os.path.realpath(f)
-        return real if (real == top or real.startswith(top.rstrip(os.sep) + os.sep)) and os.path.isfile(real) else None
+        return real if any(real == t or real.startswith(t.rstrip(os.sep) + os.sep) for t in tops) \
+            and os.path.isfile(real) else None
 
     keep, more, outside = [], [], []
-    for argv in (run, precheck, wake_check):
+    for argv, where in ((run, tops[:1]), (precheck, tops[:1]), (wake_check, tops)):
         argv = resolve_program(argv) or []
         if not argv:
             continue
         paths = _script_of(argv, cwd)
-        files = [inside(f) for f in paths]
+        files = [inside(f, where) for f in paths]
         rest = [f for f in files[1:] if f]
         if files[0]:  # the program is the folder's script: every file after it is an argument
             keep.append(files[0])
@@ -695,8 +706,19 @@ def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, ro
     file but the script outside a repository. Files the
     script imports or reads are not covered."""
     keep, more, _ = program_files(run, precheck, cwd, root, wake_check)
-    keep += [f for f in _tracked(os.path.realpath(root), more) if f not in keep]
+    top, *rest = _program_tops(root, cwd)
+    under = [f for f in more if f == top or f.startswith(top.rstrip(os.sep) + os.sep)]
+    tracked = _tracked(top, under) + (_tracked(rest[0], [f for f in more if f not in under]) if rest else [])
+    keep += [f for f in tracked if f not in keep]
     return {f: _sha(_file_bytes(Path(f))) for f in sorted(set(keep))}
+
+
+def _program_tops(root: str | Path, cwd: str | None) -> list[str]:
+    """The folders a job's recorded files may lie in, by real path: the root, and the folder it runs in when that lies
+    outside the root (a wake check's only)."""
+    top = os.path.realpath(root)
+    here = os.path.realpath(cwd) if cwd else top
+    return [top] if here == top or here.startswith(top.rstrip(os.sep) + os.sep) else [top, here]
 
 
 def _tracked(top: str, files: list[str]) -> list[str]:

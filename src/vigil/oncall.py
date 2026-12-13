@@ -219,6 +219,12 @@ def screen(spec: dict, raw: dict, verbose: bool = False, asking: bool = True, pr
                + (f"; `{consent.plain_text(shlex.join(spec['wake_check']), 200)}` tells the tick when mail waits, "
                   "and a wake starts it (at most 6 a day, 10 min apart); the mail itself never passes through vigil."
                   if spec.get("wake_check") else "; `vigil run` wakes it."))
+    if spec.get("wake_check"):
+        from vigil.jobfile import unhashed_script
+
+        unhashed = unhashed_script(spec)  # a program vigil records no file of: named, as a precheck's is
+        if unhashed:
+            s.note(consent.plain_text(unhashed, 400))
     if printing:
         s.note(SHARE_LINE)
     s.line()

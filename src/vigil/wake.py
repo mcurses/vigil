@@ -234,22 +234,42 @@ def _check(argv: list[str], cwd: str, env: dict) -> int:
 
 
 def sleeping(specs: list[dict] | None = None) -> list[dict]:
-    """The installed kept sessions with a wake check that sleep now and that nothing holds (`vigil undo`)."""
+    """The installed kept sessions with a wake check that sleep now; what holds one is `wake_pass`'s to say."""
     from vigil import agent
-    from vigil.apply import undone_reason
 
     out = []
     for spec in state.installed_specs() if specs is None else specs:
-        if agent.kept(spec) and spec.get("wake_check") and not undone_reason(spec) \
-                and asleep_since(spec["project"], spec["job"]):
+        if agent.kept(spec) and spec.get("wake_check") and asleep_since(spec["project"], spec["job"]):
             out.append(spec)
     return out
 
 
+def refusal(spec: dict) -> str | None:
+    """Why the tick may not run this session's wake check now, or None: every reason a run of the job is refused
+    before it starts (`runner._prestart_refusal`: `vigil undo`, moved folders, a pull that waits, a changed program,
+    vigil's interpreter, consent), and a script of the check that apply did not record (installed by a vigil that
+    recorded only the root's files: an on-call job's check lies in the person's folder)."""
+    from vigil.jobfile import program_shas
+    from vigil.runner import _prestart_refusal
+
+    refused, _ = _prestart_refusal(spec)
+    if refused:
+        return refused["error"]
+    recorded = spec.get("programs") or {}
+    missing = [f for f in program_shas(None, None, spec.get("cwd") or spec["root"], spec["root"], spec["wake_check"])
+               if f not in recorded]
+    if missing:
+        from vigil.sync import how_to_record
+
+        return (f"its wake check runs {', '.join(missing)}, which apply did not record; vigil does not run it until "
+                f"it is recorded: {how_to_record(spec['root'])}")
+    return None
+
+
 def wake_pass(now: dt.datetime | None = None) -> list[str]:
     """The tick's look at the sleeping sessions: each distinct wake check runs once, and each session whose check
-    found mail is woken when the gate lets it. Returns one line per job that was checked."""
-    from vigil.jobfile import changed_programs
+    found mail is woken when the gate lets it. A check runs only where a run of its job would start (`refusal`).
+    Returns one line per job that was checked."""
     from vigil.runner import _run_env
 
     now = now or state.now()
@@ -257,10 +277,10 @@ def wake_pass(now: dt.datetime | None = None) -> list[str]:
     lines = []
     for spec in sleeping():
         project, job = spec["project"], spec["job"]
-        changed = changed_programs(spec)  # only what apply saw runs: a changed wake script is held, as a run is
-        if changed:
-            log_line(project, job, f"wake check not run: {changed}")
-            lines.append(f"{project}/{job}: wake check held: {changed}")
+        held = refusal(spec)  # only what apply saw runs, and only where a run would: the same refusals
+        if held:
+            log_line(project, job, f"wake check not run: {held}")
+            lines.append(f"{project}/{job}: wake check held: {held}")
             continue
         key = (tuple(spec["wake_check"]), spec["cwd"])
         if key not in results:
