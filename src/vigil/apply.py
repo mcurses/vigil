@@ -137,11 +137,19 @@ def program_changes(old: dict | None, new: dict | None, root: str | None) -> lis
     return out
 
 
+def channel_words(channels) -> str:
+    """A kept session's development channels in words, for every place a person reads about the job."""
+    return (f"development channels {', '.join(channels)} (servers that send it messages without a prompt)"
+            if channels else "no development channels")
+
+
 def _agent_field(a: dict, sub: str) -> str:
     """One field of the agent table in words: the brief with the sha and length recorded."""
     v = a.get(sub)
-    if v in (None, "", False, {"tree": None}):  # {"tree": None}: a folder without Claude files
+    if v in (None, "", False, {"tree": None}) and sub != "channels":  # {"tree": None}: a folder without Claude files
         return "-"
+    if sub == "channels":
+        return channel_words(v)
     if sub == "brief":
         if a.get("brief_sha"):
             return f"brief {v} (sha {a['brief_sha'][:12]}, {a.get('brief_lines')} lines)"
@@ -486,7 +494,8 @@ def kept_wait(spec: dict) -> tuple[str, str] | None:
         a = spec.get("agent") or {}
         return "session", (f"a kept session: one Claude session as you (profile {a.get('account', 'default')}, "
                            f"{a.get('permission') or 'default'} mode), started again whenever it exits, "
-                           f"that you join with `{agent.attach_command(spec)}`")
+                           f"that you join with `{agent.attach_command(spec)}`"
+                           + (f"; it loads {channel_words(a['channels'])}" if a.get("channels") else ""))
     if (spec.get("agent") or {}).get("remote") and rec.get("remote") is not True:
         return "remote", (f"Remote Control for the kept session {name}: it can also be reached and driven from claude.ai "
                           "and the Claude app, signed in as the profile's account")
@@ -609,7 +618,7 @@ def _arrives(reason: str) -> bool:
 def followed_kinds(spec: dict | None, old_spec: dict | None) -> list[str]:
     """What the tick applied in a fully trusted folder that the tick held before it followed (`_held` without
     `follows`), in words for the look-back: Claude files with new or changed commands, another profile or model, a new
-    agent job in an attended mode. [] for anything else."""
+    agent job in an attended mode, a kept session's new or changed development channels. [] for anything else."""
     if not spec:
         return []
     out = []
@@ -626,6 +635,9 @@ def followed_kinds(spec: dict | None, old_spec: dict | None) -> list[str]:
             out.append(f"another model ({old_agent.get('model') or 'default'} \u2192 {agent.get('model') or 'default'})")
     if old_spec is None and spec.get("kind") == "agent":
         out.append(f"a new agent job ({agent.get('permission') or 'default'} mode)")
+    chans = agent.get("channels") or []
+    if chans and chans != (old_agent.get("channels") or []):  # a server that feeds the session, as the person
+        out.append(f"new {channel_words(chans)}")
     return out
 
 
@@ -1020,6 +1032,14 @@ def describe(spec: dict, key: str) -> str:
         for k in ("model", "role"):
             if a.get(k):
                 out.append(f"{k} {a[k]}")
+        if a.get("channels"):
+            out.append("LOADS " + channel_words(a["channels"]))
+        if a.get("remote"):
+            out.append("Remote Control (reachable from claude.ai and the Claude app)")
+        if a.get("sleep_after_s"):
+            from vigil.schedule import format_duration
+
+            out.append(f"sleeps after {format_duration(a['sleep_after_s'])} without a new turn")
         return ", ".join(out)
     if key == "protected":
         return "PROTECTED DATA (runs on vigil's granted interpreter)" if v else "no protected data"

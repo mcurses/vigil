@@ -130,6 +130,10 @@ def _plan_rows(s, plan, home: str | None, verbose: bool) -> None:
     for c in shown:  # a tool from outside the job PATH's folders, one line each, also without -v
         for name, path in tools_off_path(c.spec) if c.action != "remove" else ():
             s.detail(plain_text(f"{_job_name(c, home)} starts {name} from {path}, outside the job PATH", 4000))
+    for c in shown:  # a kept session's channels feed it as the person: named also without -v
+        chans = ((c.spec or {}).get("agent") or {}).get("channels") if c.action != "remove" else None
+        if chans:
+            s.detail(plain_text(f"{_job_name(c, home)} loads {applymod.channel_words(chans)}", 4000))
     same = sum(1 for c in plan.changes if c.action == "unchanged" and c.detail != "builtin")
     if same and not verbose:
         s.more(f"{same} unchanged")
@@ -973,6 +977,8 @@ def cmd_status(args) -> int:
                 print(f"  brief changed since apply: the next run reads it as it is now; `vigil apply` records it")
             if j.get("add_dirs"):
                 print(f"  its session also works in {', '.join(j['add_dirs'])}: the job's own repo (brief, settings, reports)")
+            if j.get("channels"):
+                print(f"  its session loads {applymod.channel_words(j['channels'])}")
             if j.get("confinement"):
                 print(f"  confined to its folder: {j['confinement']['words']} (vigil passes "
                       f"{', '.join(j['confinement']['passes'])})")

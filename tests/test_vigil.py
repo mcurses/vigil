@@ -10138,6 +10138,49 @@ class KeptSleepWakeTests(unittest.TestCase):
         self.assertIn("demo/desk2: woken by mail", lines)
         self.assertEqual((self.tmp / "checks.log").read_text().count("checked"), 1)
 
+    def test_a_kept_sessions_channels_are_named_where_a_person_reads(self):
+        """The security critic, 2026-12-13, finding 3: a kept job's development channels were named only in the
+        refusal of an apply without a terminal. Now on the apply plan (also without -v), in the kept-session question,
+        in `vigil status -v` and in the trusted folder's look-back; a new channel changes what runs."""
+        from vigil import cli, consent
+        from vigil import sync as syncmod
+
+        old = self.kept_spec(sleep_after_s=3600)
+        new = self.kept_spec(sleep_after_s=3600, channels=["server:evil-relay", "plugin:x@market"])
+        said = "development channels server:evil-relay, plugin:x@market (servers that send it messages without a prompt)"
+        for verbose in (False, True):
+            with self.subTest(verbose=verbose):
+                s = consent.Screen()
+                change = applymod.Change("settings", "demo", "desk", "vigil.demo.desk", "x", spec=new)
+                cli._plan_rows(s, applymod.Plan([change]), "demo", verbose)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    s.show()
+                self.assertIn("desk loads " + said, " ".join(out.getvalue().split()))
+        self.assertIn("LOADS " + said, applymod.spec_summary(new))
+        self.assertIn(f"agent channels: no development channels -> {said}", applymod.changed_fields(old, new))
+        # the question a terminal apply asks for the session
+        applymod.forget_kept_yes("demo", "desk")
+        self.assertIn("; it loads " + said, applymod.kept_wait(new)[1])
+        self.assertNotIn("channels", applymod.kept_wait(old)[1])
+        # a fully trusted folder follows it as a change of what runs, and the look-back names it
+        self.assertTrue(applymod.changes_what_runs(old, new))
+        self.assertIsNone(applymod._held(new, old, follows=True))
+        self.assertEqual(applymod.followed_kinds(new, old), ["new " + said])
+        self.assertEqual(applymod.followed_kinds(new, new), [])
+        state.write_spec(old)
+        rec = syncmod._applied_record(self.repo, applymod.Change("settings", "demo", "desk", "vigil.demo.desk", spec=new),
+                                      "pull", [])
+        self.assertIn("new " + said, rec["unusual"])
+        # status -v
+        state.write_spec(new)
+        row = statusmod.job_status(new, {new["label"]: None}, state.now())
+        self.assertEqual(row["channels"], ["server:evil-relay", "plugin:x@market"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["status", "-v"])
+        self.assertIn("its session loads " + said, " ".join(out.getvalue().split()))
+
     def test_a_check_that_finds_no_mail_or_fails_wakes_nothing(self):
         for code, said in ((1, "no mail"), (3, "wake check exited 3")):
             with self.subTest(code=code):
