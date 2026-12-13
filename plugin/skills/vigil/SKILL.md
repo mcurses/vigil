@@ -53,7 +53,13 @@ short form.
    conversation after every exit; `vigil attach <project>/<job>` joins it (Ctrl-\ detaches; exit 0 on a detach, 1 with
    one stderr line when there is no such job, it is not kept, or it is not running). It loads only on the person's yes
    for that one job at a terminal `vigil apply`: `--yes` and the tick never load it, so name the command to them. Never
-   point a terminal app's own session at the kept session's conversation.
+   point a terminal app's own session at the kept session's conversation. `sleep_after = "3d"` ends it after that
+   long without a new turn, and `wake_check = "CMD"` (exit 0: messages wait) lets the tick wake it again.
+
+   A kept session in a folder the person does not want a job file in is an on-call session: `vigil oncall add
+   <folder> --name N --brief TEXT [--mode default|plan|acceptEdits] [--wake-check CMD] [--channel SPEC]` keeps it in
+   vigil's own job file and writes nothing into the folder. `--print` shows what a yes keeps; `--yes` loads it only
+   where a yes without a terminal may, else it exits 1 and names the terminal command for the person.
 
 2. `vigil diff` shows what apply would do; `vigil apply` installs it. Apply prints the plan first and, on a
    terminal, asks before loading a job that would run new code. Installing a job is persistence on the person's
@@ -84,7 +90,8 @@ interpreters): do not run it for them; name it.
 - `vigil cost` sums the tokens the agent runs used; `vigil board` shows the jobs board in vinea.
 - `vigil stop <project>/<job>` stops a running one; `vigil apply` after removing the entry uninstalls it.
 - `vigil attach <project>/<job>` joins a kept session; `vigil status --json` gives such a job `"keepalive": true`
-  and its `"attach"` command.
+  and its `"attach"` command, plus a `"kept"` object with its state (`running`, `asleep`, `stopped`) and who started
+  it. `vigil oncall list` and `vigil oncall remove <name>` show and remove on-call sessions.
 
 ## The guard
 

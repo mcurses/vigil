@@ -271,7 +271,31 @@ why = "a desk that is always open for the team's questions"
   before the folder's plan; `remote = true` is a second question of its own. `--yes`, the tick and `vigil trust` never
   give either, also in a trusted folder; removing the job forgets the yes. A run without a recorded yes does not start.
 - `linger` and `max_usage` are refused for a kept session; `remote` is refused for any other job.
-- `vigil status --json` marks such a job `"keepalive": true` with `"attach": "vigil attach <project>/<job>"`.
+- `vigil status --json` marks such a job `"keepalive": true` with `"attach": "vigil attach <project>/<job>"`, and
+  gives it a `"kept"` object: `folder`, `host`, `session_id` (its conversation), `transcript`, `state` (`running`,
+  `asleep` or `stopped`), `since` and `started_by` (`keepalive`: launchd's restart, `mail`: its wake check,
+  `person`: `vigil run`). A prompt waiting with nobody attached is not told apart: vigil never reads a held
+  session's terminal.
+- `channels = ["SPEC", ...]` loads each as a development channel (`--dangerously-load-development-channels`).
+- `sleep_after = "3d"` ends the session cleanly once its transcript has not grown for that long (`0` or no line:
+  never). It is then asleep: launchd's restart waits without starting it until a wake. `wake_check = "CMD"` is run by
+  the tick, once per distinct command, while the job sleeps (20 s at most, its output is never read): exit 0 means
+  messages wait and wakes the job into the same conversation, 1 means none, anything else is an error. A wake needs
+  10 minutes since the last one, at most 6 in a day, and the usage below 90%; each check is one line in the job's
+  `wake.log`. `vigil run <job>` wakes it at once.
+
+### On-call agents
+
+`vigil oncall add <folder> --name N --brief TEXT` keeps a session on call in a folder of yours without writing
+anything into it: the job goes into vigil's own job file `~/.config/vigil/oncall/vigil/jobs.toml` (project `oncall`,
+`cwd` your folder), its brief next to it, and the command loads it itself. Your yes to the command is the job's own
+yes; Remote Control is not offered. The folder's Claude files still count as for any agent job: a folder whose
+settings run commands (hooks, a status line) is held for `--yes`, which then exits 1 with the reason and the
+terminal command; on a terminal the command asks. `--mode` is `default`, `plan` or `acceptEdits` (which changes files
+in that folder without asking, also while nobody is attached); unattended modes are refused. `--channel SPEC`
+(repeatable), `--wake-check CMD` and `--sleep-after` (default `3d`) are the fields above. `--print` shows what a yes
+keeps and changes nothing; to share a job, move its entry into the repository's `vigil/jobs.toml` by hand. The tick
+does not follow vigil's on-call folder.
 
 ## vigil's board in vinea
 
@@ -646,6 +670,9 @@ so which jobs a change touched cannot be told.
 | `vigil undo <job>` or `vigil undo <folder>` | on a terminal only; a folder (a path) undoes every job installed from it and holds the folder until a terminal `vigil apply` in it. A job: takes the job out of launchd, stops its run and holds it "undone by the person: <change>", so neither the tick nor a fire runs it; the repository is not touched and no older version runs; a terminal `vigil apply` in its folder lifts it (see Three kinds of consent) |
 | `vigil stop <job>` | stops the current run; for an agent job also its Claude session. It signals the heartbeat's pid only while that process started at the recorded time and its command line is an interpreter whose first script argument is exactly this job's launcher (or the `vigil` command given `run` and the job), and passes `claude stop` only a plain session id. A keepalive job is taken out of launchd as well, which would otherwise start it again within its restart delay; `vigil apply` loads it again. A stopped run counts as neither ok nor failed. |
 | `vigil attach <project>/<job>` | joins a kept session (an agent job with `keepalive = true`) on this terminal; Ctrl-\ detaches and leaves it running. Exit 0 on a detach, 3 when the session ended, 1 with one line on stderr when there is no such job, it is not a kept session, or it is not running (see Kept sessions) |
+| `vigil oncall add <folder> --name N --brief TEXT [--channel SPEC]... [--wake-check CMD] [--mode default\|plan\|acceptEdits] [--profile P] [--sleep-after 3d] [--print \| --yes]` | keeps a session on call in the folder from vigil's own job file and loads it; writes nothing into the folder (see On-call agents). Exit 1 with one stderr line when it may not load without a terminal |
+| `vigil oncall list [--json]` | the on-call sessions, their folder and state |
+| `vigil oncall remove <name>` | unloads an on-call session and deletes its job and brief, without a question |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.
