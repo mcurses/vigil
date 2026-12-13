@@ -7429,6 +7429,33 @@ class HolderTests(unittest.TestCase):
         with self.assertRaises(OSError):
             self.holder.connect(self.sock)
 
+    def test_a_client_that_stops_reading_is_detached_and_the_session_and_its_stop_go_on(self):
+        """The security critic, 2026-12-13, finding 5: a client that connects and never reads blocked the holder in
+        sendall, so the session froze and a stop was not seen. Its writes are bounded now: it is detached."""
+        (self.tmp / "loud.py").write_text("import sys\nwhile True:\n    sys.stdout.write('x' * 4096)\n")
+        with mock.patch.object(self.holder, "_SEND_TIMEOUT_S", 0.5):
+            th, pids = self.serve(self.tmp / "loud.py")
+            stalled = self.holder.connect(self.sock)  # connects, then reads nothing
+            time.sleep(3)
+            self.assertTrue(th.is_alive())  # the session goes on
+            stalled.settimeout(5)
+            got, end = 0, time.monotonic() + 10
+            while time.monotonic() < end:  # what it was sent before the holder let it go, then the end
+                chunk = stalled.recv(1 << 20)
+                if not chunk:
+                    break
+                got += len(chunk)
+            else:
+                self.fail("the stalled client was never detached")
+            stalled.close()
+            self.assertGreater(got, 0)
+            t0 = time.monotonic()
+            self.stop.append(1)
+            th.join(15)
+            self.assertFalse(th.is_alive())  # the stop was seen
+            self.assertLess(time.monotonic() - t0, 12)
+            self.assertFalse(self.sock.exists())
+
 
 class AgentRunTests(unittest.TestCase):
     def setUp(self):

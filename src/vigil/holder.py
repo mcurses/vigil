@@ -45,6 +45,9 @@ EXIT_DETACHED, EXIT_ENDED, EXIT_REFUSED = 0, 3, 1
 SOCKET_NAME = "session.sock"
 _FRAME = struct.Struct(">cH")
 _STOP_GRACE_S = 10
+# the longest one write to the attached client may take: a client that stops reading (Ctrl-Z on `vigil attach`, a hung
+# ssh, a process that connects and never reads) is detached after it, so the session keeps drawing and a stop is seen
+_SEND_TIMEOUT_S = 2.0
 _DEFAULT_SIZE = (40, 120)
 
 
@@ -176,7 +179,10 @@ def serve(argv: list[str], cwd: str, env: dict, sock: Path, should_stop, on_star
                     if client is not None:
                         try:
                             client.sendall(data)
-                        except OSError:
+                        except OSError as e:
+                            if isinstance(e, TimeoutError) and log:
+                                log.write(f"# vigil: detached a terminal that took no output for {_SEND_TIMEOUT_S:g} s\n")
+                                log.flush()
                             client = _drop(client)
                 elif data == b"":
                     master = _close_fd(master)
@@ -260,6 +266,7 @@ def _accept(listener: socket.socket, client, master: int, pid: int, log):
             log.flush()
         _drop(conn)
         return client
+    conn.settimeout(_SEND_TIMEOUT_S)  # every write to it is bounded; reads come only after select says ready
     if client is not None:
         with contextlib.suppress(OSError):
             client.sendall(b"\r\n[vigil: another terminal attached to this session; detached here]\r\n")
