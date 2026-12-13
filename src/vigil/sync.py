@@ -1259,7 +1259,7 @@ def gated_paths(root: Path, project) -> list[Path]:
     file = root / FILE
     paths = [file] + [root / j.agent["brief"] for j in project.jobs if j.kind == "agent" and j.agent.get("brief")]
     for j in project.jobs:
-        paths += [Path(f) for f in program_shas(j.run, j.precheck, j.cwd or j.root, j.root) if Path(f) not in paths]
+        paths += [Path(f) for f in program_shas(j.run, j.precheck, j.cwd or j.root, j.root, j.wake_check) if Path(f) not in paths]
     for j in project.jobs:
         if j.kind != "agent":
             continue
@@ -1390,7 +1390,8 @@ def record_from_commit(spec: dict) -> tuple[bool, str]:
     fix = how_to_record(root)
     from vigil.jobfile import _sha
 
-    files = [Path(f) for f in program_shas(spec.get("run"), spec.get("precheck"), spec.get("cwd") or root, root)]
+    files = [Path(f) for f in program_shas(spec.get("run"), spec.get("precheck"), spec.get("cwd") or root, root,
+                                  spec.get("wake_check"))]
     if not files:
         return False, f"a protected job without a recorded script, and none found in its folder to record: {fix}"
     shas, why, head = {}, [], None

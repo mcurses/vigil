@@ -9738,6 +9738,28 @@ class KeptSleepWakeTests(unittest.TestCase):
             self.wake._update("demo", "desk", lambda d: d.update(wakes=[]))
             self.assertEqual(self.wake.gate(state.read_spec("demo", "desk"), now), "usage 95% of the 5-hour window")
 
+    def test_a_changed_wake_check_script_is_recorded_like_a_precheck_and_held_until_recorded(self):
+        from vigil.jobfile import changed_programs, program_shas
+
+        script = self.tmp / "wake.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        shas = program_shas(["/bin/true"], None, str(self.tmp), self.tmp, [str(script)])
+        self.assertEqual([os.path.realpath(script)], sorted(shas))
+        spec = self.wake_spec(0)
+        spec = dict(spec, root=str(self.tmp), programs=program_shas(None, None, str(self.tmp), self.tmp, spec["wake_check"]))
+        state.write_spec(spec)
+        state.write_spec(dict(spec, job="desk2", label="vigil.demo.desk2"))
+        self.assertIn(os.path.realpath(self.tmp / "check"), spec["programs"])
+        self.assertIsNone(changed_programs(spec))
+        (self.tmp / "check").write_text("#!/bin/sh\necho changed >> " + str(self.tmp / "checks.log") + "\nexit 0\n")
+        with mock.patch.object(self.wake, "_usage", return_value=(True, "fine")):
+            lines = self.wake.wake_pass()
+        self.assertTrue(all("wake check held: the program it runs changed since apply" in l for l in lines), lines)
+        self.assertEqual(2, len(lines))
+        self.assertFalse((self.tmp / "checks.log").exists())  # the changed script did not run
+        self.assertNotIn("wake", self.wake.read("demo", "desk"))
+
     def test_a_check_that_finds_no_mail_or_fails_wakes_nothing(self):
         for code, said in ((1, "no mail"), (3, "wake check exited 3")):
             with self.subTest(code=code):
@@ -11038,6 +11060,20 @@ class SetupTests(unittest.TestCase):
         code, out, err = self.paths(d, "--json")
         found = json.loads(out)
         self.assertEqual((0, [], [str(ext / "tool.py")]), (code, found["paths"], found["outside"]))
+
+    def test_paths_lists_a_kept_sessions_wake_check_like_a_precheck(self):
+        ext = self.tmp / "elsewhere"
+        ext.mkdir()
+        (ext / "wake.py").write_text("print(1)\n")
+        body = self.SESSION.replace('at = "02:00"\n', 'keepalive = true\nwake_check = "scripts/wake.sh"\n')
+        d = self.repo("ann", body, git=False)
+        (d / "scripts").mkdir()
+        (d / "scripts" / "wake.sh").write_text("exit 1\n")
+        code, out, err = self.paths(d, "--json")
+        self.assertEqual((0, "", ["brief.md", "scripts/wake.sh"], []), (code, err, json.loads(out)["paths"], json.loads(out)["outside"]))
+        d2 = self.repo("bob", body.replace('"scripts/wake.sh"', f'["/usr/bin/env", "python3", "{ext / "wake.py"}"]'), git=False)
+        code, out, err = self.paths(d2, "--json")
+        self.assertEqual((0, ["brief.md"], [str(ext / "wake.py")]), (code, json.loads(out)["paths"], json.loads(out)["outside"]))
 
     def test_paths_of_a_folder_without_a_job_file_is_empty(self):
         d = self.code / "plain"

@@ -33,7 +33,7 @@ def _claude_files(folder: Path) -> list[str]:
 def _job_files(job: Job) -> list[str]:
     """Every file one job runs or reads that vigil knows: absolute paths."""
     cwd = job.cwd or job.root
-    keep, more, outside = program_files(job.run, job.precheck, cwd, job.root)
+    keep, more, outside = program_files(job.run, job.precheck, cwd, job.root, job.wake_check)
     files = [*keep, *outside]
     if job.kind == "agent":
         if job.agent.get("brief"):

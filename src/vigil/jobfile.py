@@ -141,7 +141,7 @@ class Job:
             **({"wake_check": resolve_program(self.wake_check)} if self.wake_check else {}),
             # the files the run and precheck start from inside the job's root, each with its sha at apply: the tick gates them by the commit, a protected run refuses
             # a changed one, status shows it for the others
-            "programs": program_shas(self.run, self.precheck, cwd, self.root),
+            "programs": program_shas(self.run, self.precheck, cwd, self.root, self.wake_check),
             "protected": self.protected,
             # the commands vigil itself starts for this job, by the path found at apply like run[0]: no lookup on a PATH at each fire
             **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
@@ -628,8 +628,8 @@ def protected_shape(argv: list[str] | None, cwd: str, root: str | Path) -> str |
 
 
 def program_files(run: list[str] | None, precheck: list[str] | None, cwd: str,
-                  root: str | Path) -> tuple[list[str], list[str], list[str]]:
-    """What the run and the precheck start from, by real path: (`keep`, the script of each argv that lies inside the
+                  root: str | Path, wake_check: list[str] | None = None) -> tuple[list[str], list[str], list[str]]:
+    """What the run, the precheck and a kept session's wake check start from, by real path: (`keep`, the script of each argv that lies inside the
     root: the program itself when it is a file of the folder, else the first file after the interpreter or wrapper;
     `more`, every other file of the argv inside the root, which `program_shas` keeps only when git tracks it;
     `outside`, the script of each argv that lies outside the root: the program when it is a file there and not under a
@@ -642,7 +642,7 @@ def program_files(run: list[str] | None, precheck: list[str] | None, cwd: str,
         return real if (real == top or real.startswith(top.rstrip(os.sep) + os.sep)) and os.path.isfile(real) else None
 
     keep, more, outside = [], [], []
-    for argv in (run, precheck):
+    for argv in (run, precheck, wake_check):
         argv = resolve_program(argv) or []
         if not argv:
             continue
@@ -664,15 +664,16 @@ def program_files(run: list[str] | None, precheck: list[str] | None, cwd: str,
     return keep, more, outside
 
 
-def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, root: str | Path) -> dict[str, str]:
-    """The files the run and the precheck start from that lie inside the job's root, by their real path, with their
+def program_shas(run: list[str] | None, precheck: list[str] | None, cwd: str, root: str | Path,
+                 wake_check: list[str] | None = None) -> dict[str, str]:
+    """The files the run, the precheck and the wake check start from that lie inside the job's root, by their real path, with their
     sha: the script (the program itself when it is a file of the folder, else the first file after the interpreter
     or wrapper), and every other file of the argv that git tracks in the
     folder's repository (`node --require ./trace.js`, `bash --rcfile rc.sh`: code someone committed). An untracked or
     ignored file is data the run may rewrite (`--out report.json`, `--state cache.db`) and is left out, as is every
     file but the script outside a repository. Files the
     script imports or reads are not covered."""
-    keep, more, _ = program_files(run, precheck, cwd, root)
+    keep, more, _ = program_files(run, precheck, cwd, root, wake_check)
     keep += [f for f in _tracked(os.path.realpath(root), more) if f not in keep]
     return {f: _sha(_file_bytes(Path(f))) for f in sorted(set(keep))}
 

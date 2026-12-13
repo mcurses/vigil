@@ -900,9 +900,9 @@ def upgrade_only(old: dict, c: Change) -> list[tuple[str, str, str | None]] | No
     if c.action == "settings":
         if set(changed_keys(_resolved(old), new)) - {"tools"}:
             return None
-        if set(changed_keys(old, new)) - {"run", "precheck", "tools"}:
+        if set(changed_keys(old, new)) - {"run", "precheck", "wake_check", "tools"}:
             return None
-        for k in ("run", "precheck"):
+        for k in ("run", "precheck", "wake_check"):
             o, n = old.get(k) or [], new.get(k) or []
             if o[1:] != n[1:]:
                 return None
@@ -951,6 +951,8 @@ def spec_summary(spec: dict) -> str:
         parts.append(f"in {spec['cwd']}")
     if spec.get("precheck"):
         parts.append("precheck " + describe(spec, "precheck"))
+    if spec.get("wake_check"):
+        parts.append("wake check " + describe(spec, "wake_check"))
     return ", ".join(parts)
 
 
@@ -966,7 +968,7 @@ def describe(spec: dict, key: str) -> str:
         from vigil.schedule import Schedule
 
         return Schedule.from_dict(v).describe() if v else "-"
-    if key in ("run", "precheck"):
+    if key in ("run", "precheck", "wake_check"):
         if not v:
             return "-"
         return shlex.join(v)

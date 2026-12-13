@@ -249,6 +249,7 @@ def sleeping(specs: list[dict] | None = None) -> list[dict]:
 def wake_pass(now: dt.datetime | None = None) -> list[str]:
     """The tick's look at the sleeping sessions: each distinct wake check runs once, and each session whose check
     found mail is woken when the gate lets it. Returns one line per job that was checked."""
+    from vigil.jobfile import changed_programs
     from vigil.runner import _run_env
 
     now = now or state.now()
@@ -256,6 +257,11 @@ def wake_pass(now: dt.datetime | None = None) -> list[str]:
     lines = []
     for spec in sleeping():
         project, job = spec["project"], spec["job"]
+        changed = changed_programs(spec)  # only what apply saw runs: a changed wake script is held, as a run is
+        if changed:
+            log_line(project, job, f"wake check not run: {changed}")
+            lines.append(f"{project}/{job}: wake check held: {changed}")
+            continue
         key = (tuple(spec["wake_check"]), spec["cwd"])
         if key not in results:
             results[key] = _check(list(spec["wake_check"]), spec["cwd"], _run_env(spec, "wake"))
