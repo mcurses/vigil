@@ -96,8 +96,11 @@ def last_report() -> dict | None:
 
 def _roots() -> list[Path]:
     """Every folder whose committed job file the tick applies: trusted_roots, then follow_scripts (`vigil trust
-    --scripts`)."""
-    return list(dict.fromkeys(Path(config.expand(r)).resolve() for r in (config.trusted() + config.follow_scripts())))
+    --scripts`). Never vigil's on-call folder: `vigil oncall add` applies its jobs, the tick does not follow it."""
+    from vigil import oncall
+
+    return [r for r in dict.fromkeys(Path(config.expand(r)).resolve()
+                                     for r in (config.trusted() + config.follow_scripts())) if not oncall.is_root(r)]
 
 
 def consent_of(root) -> str:
@@ -1230,6 +1233,14 @@ def run_once() -> dict:
                                       "trusted_roots; it stays installed until vigil apply or a job-file change by hand"})
     holds.folders_pass(PROJECT, JOB, folders)  # held and conflict folders are holds, in the tick's own folder
     report = {"at": state.iso(state.now()), "folders": folders}
+    from vigil import wake
+
+    try:  # the sleeping kept sessions' wake checks: one line per job checked
+        woke = wake.wake_pass()
+    except Exception as e:  # a wake pass never stops the tick
+        woke = [f"wake pass failed: {type(e).__name__}: {' '.join(str(e).split())}"[:300]]
+    if woke:
+        report["wakes"] = woke
     path = report_path()
     state.ensure_dir(path.parent)
     with state.private_open(path, "w") as f:  # it names folders

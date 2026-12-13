@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -170,6 +171,9 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "keepalive": bool((spec.get("schedule") or {}).get("keepalive")),
         # a kept session (an agent job with keepalive): the one command a person or another program joins it with
         "attach": _attach_command(spec),
+        # a kept session in one object: where it runs, its conversation, and whether it runs, sleeps or stopped
+        "kept": _kept_status(spec, hb, running),
+        "oncall": _is_oncall(spec),  # kept by `vigil oncall add` in vigil's own job file
         "host": spec["host"],
         "owner": spec["owner"],
         "why": spec["why"],
@@ -235,6 +239,40 @@ def _attach_command(spec: dict) -> str | None:
     return agent.attach_command(spec) if agent.kept(spec) else None
 
 
+def _is_oncall(spec: dict) -> bool:
+    from vigil import oncall
+
+    return oncall.is_oncall(spec)
+
+
+def _kept_status(spec: dict, hb: dict, running: bool) -> dict | None:
+    """A kept session's state: running (held open), asleep (ended after its sleep_after, waiting for a wake) or
+    stopped; since when, and who started its life (keepalive: launchd's restart, mail: its wake check, person: a
+    `vigil run`). A prompt waiting with nobody attached is not told apart: a held session's terminal is not read."""
+    from vigil import agent, runner, wake
+
+    if not agent.kept(spec):
+        return None
+    project, job = spec["project"], spec["job"]
+    asleep = wake.asleep_since(project, job)
+    if asleep:
+        st, since = "asleep", asleep
+    elif running and hb.get("agent_state") == "kept":
+        st, since = "running", hb.get("since") or hb.get("current_start")
+    else:
+        st, since = "stopped", hb.get("last_end")
+    sid = runner.kept_session_uuid(project, job)
+    tpath = None
+    if sid:
+        from vigil import claudefiles
+
+        with contextlib.suppress(Exception):
+            tpath = str(claudefiles.transcript_path(spec["agent"].get("account", "default"), spec["cwd"], sid))
+    return {"folder": spec.get("cwd"), "host": spec.get("host"), "session_id": sid,
+            "transcript": hb.get("transcript") or tpath, "state": st, "since": since,
+            "started_by": hb.get("started_by") if hb.get("started_by") in ("keepalive", "mail", "person") else None}
+
+
 def _undone_words(spec: dict) -> str | None:
     """A job `vigil undo` held, in one short phrase for its status line: "undone by you, Sun 14:03"; None else."""
     from vigil.apply import undone_reason
@@ -247,7 +285,7 @@ def _undone_words(spec: dict) -> str | None:
 
 
 _FIELDS = (
-    "undone", "project", "job", "label", "kind", "schedule", "schedule_text", "keepalive", "attach", "host", "owner", "why", "root", "file", "state", "loaded",
+    "undone", "project", "job", "label", "kind", "schedule", "schedule_text", "keepalive", "attach", "kept", "oncall", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "result_text", "took_text",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
@@ -551,6 +589,8 @@ def _session_words(agent_state: str | None) -> str | None:
         return None
     if agent_state == "kept":
         return "held open; join it with vigil attach"
+    if agent_state == "asleep":
+        return "asleep; its wake check or vigil run starts it"
     if agent_state == "kept-waiting":
         return "waiting after failed starts"
     status, _, st = agent_state.partition("/")

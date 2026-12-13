@@ -259,7 +259,8 @@ def view_from_spec(spec: dict) -> dict:
         cwd = Path(spec.get("cwd") or spec["root"])
         folders.append((cwd, False))
         if spec.get("root") and cwd.resolve() != Path(spec["root"]).resolve():
-            folders.append((Path(spec["root"]), True))
+            # the folder the session gets with --add-dir: the root, or an on-call job's brief folder
+            folders += [(Path(d), True) for d in src.get("add_dirs") or [spec["root"]]]
     try:
         when = schedule_words(Schedule.from_dict(spec["schedule"]))
     except Exception:

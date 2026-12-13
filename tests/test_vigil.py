@@ -9456,6 +9456,309 @@ class KeptSessionRunTests(unittest.TestCase):
         self.assertFalse(sock.exists())
 
 
+class OncallTests(unittest.TestCase):
+    """On-call agents: `vigil oncall add` keeps a kept session for a person's folder in vigil's own job file, writes
+    nothing into that folder, and records the job's yes itself; a session sleeps after its sleep_after and its wake
+    check wakes it through the tick, behind a pause, a daily cap and the usage gate."""
+
+    spec, mode, tearDown = AgentRunTests.spec, AgentRunTests.mode, AgentRunTests.tearDown
+    kept_spec, kept_calls = KeptSessionRunTests.kept_spec, KeptSessionRunTests.kept_calls
+
+    def setUp(self):
+        KeptSessionRunTests.setUp(self)
+        from vigil import oncall
+
+        self.oncall = oncall
+        self.shop = self.tmp / "shop"
+        self.shop.mkdir()
+        (self.shop / "README").write_text("the shop\n")
+        for args in (["init", "-q"], ["add", "README"],
+                     ["-c", "user.name=ann", "-c", "user.email=ann@example.invalid", "commit", "-qm", "start"]):
+            subprocess.run(["git", "-C", str(self.shop), *args], check=True, capture_output=True)
+
+    def folder_snapshot(self):
+        files = sorted(str(p.relative_to(self.shop)) for p in self.shop.rglob("*") if ".git" not in p.parts)
+        st = subprocess.run(["git", "-C", str(self.shop), "status", "--porcelain", "--ignored"], capture_output=True,
+                            text=True, check=True).stdout
+        return files, st
+
+    def add(self, *extra, ask=None, tty=False, yes=True, mode="default", **kw):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = self.oncall.add(self.shop, "mail", "answer the shop's mail", mode=mode, profile="alpha",
+                                   yes=yes, tty=tty, ask=ask or (lambda _p="": "n"), **kw)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_print_shows_the_words_and_writes_nothing(self):
+        before = self.folder_snapshot()
+        code, out, _ = self.add(yes=False, print_only=True, mode="acceptEdits")
+        self.assertEqual(code, 0)
+        out = " ".join(out.split())
+        self.assertIn("oncall/mail", out)
+        self.assertIn("changes files in", out)
+        self.assertIn("without asking, also while nobody is attached", out)
+        self.assertIn("move its entry (and its brief) into the repository's vigil/jobs.toml by hand", out)
+        self.assertFalse(self.oncall.root().exists())
+        self.assertIsNone(state.read_spec("oncall", "mail"))
+        self.assertEqual(self.folder_snapshot(), before)
+
+    def test_yes_adds_the_job_to_vigils_own_file_and_nothing_to_the_folder(self):
+        before = self.folder_snapshot()
+        code, out, err = self.add("x", channels=["server:mail"], wake_check="/bin/true", sleep_after="2h")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.oncall.job_file(), self.tmp / "oncall" / "vigil" / "jobs.toml")
+        raw = load(self.oncall.job_file()).jobs[0]
+        self.assertEqual((raw.project, raw.name, raw.cwd), ("oncall", "mail", str(self.shop.resolve())))
+        self.assertEqual((self.tmp / "oncall" / "briefs" / "mail" / "brief.md").read_text(), "answer the shop's mail\n")
+        spec = state.read_spec("oncall", "mail")
+        self.assertEqual(spec["applied_by"], "oncall")
+        self.assertEqual(spec["agent"]["permission"], "manual")
+        self.assertEqual(spec["agent"]["channels"], ["server:mail"])
+        self.assertEqual(spec["agent"]["sleep_after_s"], 7200)
+        self.assertEqual(spec["wake_check"], ["/bin/true"])
+        self.assertEqual(spec["agent"]["add_dirs"], [str((self.tmp / "oncall" / "briefs" / "mail").resolve())])
+        self.assertIsNone(applymod.kept_wait(spec))  # the yes `oncall add --yes` recorded
+        self.assertIn("vigil.oncall.mail", (self.tmp / "sandbox" / "loaded.json").read_text())
+        self.assertIn("vigil attach oncall/mail", out)
+        self.assertEqual(self.folder_snapshot(), before)  # tree and git status unchanged
+        # the tick never follows vigil's own folder, even when someone lists it
+        from vigil import sync
+
+        (self.tmp / "config.toml").write_text(f'trusted_roots = ["{self.tmp / "oncall"}"]\n')
+        self.assertEqual(sync._roots(), [])
+        with self.assertRaises(self.oncall.OncallError) as cm:
+            self.add()
+        self.assertIn("exists; `vigil oncall remove mail` first", str(cm.exception))
+
+    def test_a_terminal_asks_and_a_no_adds_nothing(self):
+        code, out, _ = self.add(yes=False, tty=True, ask=lambda _p="": "n")
+        self.assertEqual(code, 1)
+        self.assertIn("Keep this session on call?", out)
+        self.assertIsNone(state.read_spec("oncall", "mail"))
+        self.assertFalse(self.oncall.job_file().exists())
+        code, out, err = self.add(yes=False, tty=False)  # off a terminal without --yes: nothing is asked
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("no terminal to ask on", err)
+        self.assertFalse(self.oncall.job_file().exists())
+        code, out, err = self.add(yes=False, tty=True, ask=lambda _p="": "y")
+        self.assertEqual(code, 0, err)
+        self.assertIsNotNone(state.read_spec("oncall", "mail"))
+
+    def test_the_job_file_fields_belong_to_kept_sessions_and_the_project_name_to_vigil(self):
+        (self.repo / "vigil").mkdir()
+        (self.repo / "docs").mkdir()
+        (self.repo / "docs" / "b.md").write_text("b\n")
+        head = ('project = "{p}"\n[job.desk]\nkind = "agent"\nhost = "any"\nowner = "role:ann"\nwhy = "w"\n'
+                'brief = "docs/b.md"\nprofile = "alpha"\npermission = "acceptEdits"\n')
+        f = self.repo / "vigil" / "jobs.toml"
+        for extra, said in (('every = "1h"\nchannels = ["server:mail"]\n', "channels"),
+                            ('every = "1h"\nsleep_after = "1d"\n', "sleep_after"),
+                            ('every = "1h"\nwake_check = "/bin/true"\n', "wake_check"),
+                            ('keepalive = true\nchannels = ["a b"]\n', "channel")):
+            with self.subTest(extra=extra):
+                f.write_text(head.format(p="demo") + extra)
+                with self.assertRaises(JobFileError) as cm:
+                    load(f)
+                self.assertIn(said, str(cm.exception))
+        f.write_text(head.format(p="demo") + 'keepalive = true\nchannels = ["server:mail"]\nsleep_after = "0"\n'
+                     'wake_check = "/bin/true"\n')
+        job = load(f).jobs[0]
+        self.assertEqual((job.agent["channels"], job.agent["sleep_after_s"], job.wake_check),
+                         (["server:mail"], 0, ["/bin/true"]))
+        f.write_text(head.format(p="oncall") + 'keepalive = true\n')
+        with self.assertRaises(JobFileError) as cm:
+            load(f)
+        self.assertIn("reserved for the jobs `vigil oncall add` keeps", str(cm.exception))
+
+    def test_unattended_modes_are_refused(self):
+        for mode in ("auto", "bypassPermissions", "dontAsk"):
+            with self.subTest(mode=mode), self.assertRaises(self.oncall.OncallError) as cm:
+                self.add(mode=mode)
+            self.assertIn("default, plan or acceptEdits", str(cm.exception))
+
+    def test_a_folder_whose_claude_files_run_commands_is_held_for_yes(self):
+        (self.shop / ".claude").mkdir()
+        (self.shop / ".claude" / "settings.json").write_text(json.dumps(
+            {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}))
+        before = self.folder_snapshot()
+        code, out, err = self.add()
+        self.assertEqual(code, 1)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+        self.assertIn("held", err)
+        self.assertIn("without --yes", err)
+        self.assertFalse(self.oncall.job_file().exists())
+        self.assertIsNone(state.read_spec("oncall", "mail"))
+        self.assertEqual(self.folder_snapshot(), before)
+        code, out, err = self.add(yes=False, tty=True, ask=lambda _p="": "y")  # the person's terminal yes loads it
+        self.assertEqual(code, 0, err)
+
+    def test_list_and_remove(self):
+        from vigil import cli
+
+        self.add()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["oncall", "list", "--json"]), 0)
+        rows = json.loads(out.getvalue())["jobs"]
+        self.assertEqual([(r["name"], r["folder"], r["mode"]) for r in rows], [("mail", str(self.shop.resolve()), "manual")])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["oncall", "remove", "mail"]), 0)
+        self.assertIsNone(state.read_spec("oncall", "mail"))
+        self.assertNotIn("vigil.oncall.mail", (self.tmp / "sandbox" / "loaded.json").read_text())
+        self.assertEqual(load(self.oncall.job_file()).jobs, [])
+        self.assertFalse((self.tmp / "oncall" / "briefs" / "mail").exists())
+        self.assertIsNone(applymod._kept_yeses().get("oncall/mail"))
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["oncall", "remove", "mail"]), 1)
+
+    def test_status_names_the_kept_sessions_fields(self):
+        from vigil import wake
+
+        self.add()
+        spec = state.read_spec("oncall", "mail")
+        row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
+        self.assertIs(row["oncall"], True)
+        kept = row["kept"]
+        self.assertEqual(set(kept), {"folder", "host", "session_id", "transcript", "state", "since", "started_by"})
+        self.assertEqual((kept["folder"], kept["state"]), (str(self.shop.resolve()), "stopped"))
+        wake.fall_asleep("oncall", "mail")
+        kept = statusmod.job_status(spec, {spec["label"]: None}, state.now())["kept"]
+        self.assertEqual(kept["state"], "asleep")
+        self.assertTrue(kept["since"])
+        other = statusmod.job_status(self.spec(), {"vigil.demo.daily": None}, state.now())
+        self.assertEqual((other["kept"], other["oncall"]), (None, False))
+
+
+class KeptSleepWakeTests(unittest.TestCase):
+    """A kept session with sleep_after ends after that long without a new turn and does not start again by itself;
+    a wake request (its wake check through the tick, or a person's `vigil run`) starts it, resuming the conversation."""
+
+    spec, mode, tearDown = AgentRunTests.spec, AgentRunTests.mode, AgentRunTests.tearDown
+    kept_spec, kept_calls = KeptSessionRunTests.kept_spec, KeptSessionRunTests.kept_calls
+
+    def setUp(self):
+        KeptSessionRunTests.setUp(self)
+        from vigil import wake
+
+        self.wake = wake
+        for k, v in (("IDLE_POLL_S", 0.05), ("ASLEEP_POLL_S", 0.05)):
+            p = mock.patch.object(wake, k, v)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_channels_reach_the_sessions_argv(self):
+        spec = self.kept_spec(channels=["server:mail", "plugin:desk@shop"])
+        state.write_spec(spec)
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        argv = self.kept_calls()[0]["argv"]
+        flags = [argv[i + 1] for i, a in enumerate(argv) if a == "--dangerously-load-development-channels"]
+        self.assertEqual(flags, ["server:mail", "plugin:desk@shop"])
+        self.assertNotIn("--dangerously-load-development-channels", agent.kept_argv(self.kept_spec(), "x", True, None))
+
+    def test_an_idle_session_sleeps_and_waits_for_its_wake(self):
+        import threading
+
+        spec = self.kept_spec(sleep_after_s=1)
+        state.write_spec(spec)
+        self.mode("hold")
+        t0 = time.monotonic()
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        self.assertGreaterEqual(time.monotonic() - t0, 0.9)
+        self.assertTrue(self.wake.asleep_since("demo", "desk"))
+        self.assertIn("asleep", (state.job_dir("demo", "desk") / "wake.log").read_text())
+        self.assertEqual(len(self.kept_calls()), 1)
+        # launchd starts the wrapper again: it waits asleep and starts nothing
+        self.mode("exit")
+        seen = []
+
+        def waker():  # the tick's side: once the wrapper waits asleep, a wake check found mail
+            end = time.monotonic() + 20
+            while time.monotonic() < end:
+                hb = state.read_heartbeat("demo", "desk")
+                if hb.get("agent_state") == "asleep" and hb.get("state") == "running":
+                    seen.append(len(self.kept_calls()))
+                    time.sleep(0.3)
+                    seen.append(len(self.kept_calls()))
+                    seen.append(self.wake.request_wake("demo", "desk", "mail"))
+                    return
+                time.sleep(0.05)
+
+        th = threading.Thread(target=waker)
+        th.start()
+        self.assertEqual(runner.run_job(spec, "launchd"), 0)
+        th.join(10)
+        self.assertEqual(seen, [1, 1, True])  # it waited, starting nothing, until the wake
+        calls = self.kept_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertIn("--resume", calls[1]["argv"])  # the same conversation
+        self.assertIsNone(self.wake.asleep_since("demo", "desk"))
+        self.assertEqual(state.read_heartbeat("demo", "desk")["started_by"], "mail")
+
+    def test_a_manual_run_wakes_a_sleeping_session(self):
+        spec = self.kept_spec(sleep_after_s=3600)
+        state.write_spec(spec)
+        self.wake.fall_asleep("demo", "desk")
+        self.assertEqual(runner.run_job(spec, "manual"), 0)
+        self.assertEqual(len(self.kept_calls()), 1)
+        self.assertEqual(state.read_heartbeat("demo", "desk")["started_by"], "person")
+        self.assertIsNone(self.wake.asleep_since("demo", "desk"))
+
+    def wake_spec(self, check):
+        script = self.tmp / "check"
+        script.write_text(f"#!/bin/sh\necho checked >> {self.tmp / 'checks.log'}\nexit {check}\n")
+        script.chmod(0o755)
+        spec = dict(self.kept_spec(sleep_after_s=3600), wake_check=[str(script)])
+        state.write_spec(spec)
+        state.write_spec(dict(spec, job="desk2", label="vigil.demo.desk2"))  # the same check: run once
+        self.wake.fall_asleep("demo", "desk")
+        self.wake.fall_asleep("demo", "desk2")
+        return spec
+
+    def test_a_wake_check_wakes_a_sleeping_session_and_the_pause_and_cap_hold_the_next(self):
+        self.wake_spec(0)
+        with mock.patch.object(self.wake, "_usage", return_value=(True, "fine")):
+            lines = self.wake.wake_pass()
+        self.assertEqual(sorted(lines), ["demo/desk2: woken by mail", "demo/desk: woken by mail"])
+        self.assertEqual((self.tmp / "checks.log").read_text().count("checked"), 1)  # one check for both
+        self.assertEqual(self.wake.read("demo", "desk")["wake"]["by"], "mail")
+        self.assertEqual(self.wake.take_wake("demo", "desk"), "mail")
+        # asleep again within the pause: mail waits, and it is not woken
+        self.wake.fall_asleep("demo", "desk")
+        with mock.patch.object(self.wake, "_usage", return_value=(True, "fine")):
+            lines = self.wake.wake_pass()
+        self.assertIn("demo/desk: mail waits, not woken: its last wake was 0 min ago (a pause of 10 min)", lines)
+        self.assertNotIn("wake", self.wake.read("demo", "desk"))
+        self.assertIn("not woken", (state.job_dir("demo", "desk") / "wake.log").read_text())
+        # six wakes in the last day, the last an hour ago: the cap holds it
+        now = state.now()
+        self.wake._update("demo", "desk", lambda d: d.update(
+            wakes=[state.iso(now - dt.timedelta(hours=h)) for h in (6, 5, 4, 3, 2, 1)]))
+        self.assertEqual(self.wake.gate(state.read_spec("demo", "desk"), now), "6 wakes in the last day (at most 6)")
+        with mock.patch.object(self.wake, "_usage", return_value=(False, "usage 95% of the 5-hour window")):
+            self.wake._update("demo", "desk", lambda d: d.update(wakes=[]))
+            self.assertEqual(self.wake.gate(state.read_spec("demo", "desk"), now), "usage 95% of the 5-hour window")
+
+    def test_a_check_that_finds_no_mail_or_fails_wakes_nothing(self):
+        for code, said in ((1, "no mail"), (3, "wake check exited 3")):
+            with self.subTest(code=code):
+                self.wake_spec(code)
+                lines = self.wake.wake_pass()
+                self.assertIn(f"demo/desk: {said}", lines)
+                self.assertNotIn("wake", self.wake.read("demo", "desk"))
+
+    def test_vigil_run_on_a_waiting_wrapper_asks_it_to_wake(self):
+        from vigil import cli
+
+        spec = self.kept_spec(sleep_after_s=3600)
+        state.write_spec(spec)
+        self.wake.fall_asleep("demo", "desk")
+        out = io.StringIO()
+        with mock.patch.object(runner, "live_wrapper", return_value=True), contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["run", "demo/desk"]), 0)
+        self.assertIn("woken", out.getvalue())
+        self.assertEqual(self.wake.read("demo", "desk")["wake"]["by"], "person")
+
+
 class NeedsTests(unittest.TestCase):
     """The security critic, 2026-11-18, finding 1: what only the person clears is a field vigil sets where it refuses
     (last_needs), never read back from words in an error or a job's output."""

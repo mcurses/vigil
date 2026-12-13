@@ -756,7 +756,8 @@ def kept_session_uuid(project: str, job: str, create: bool = False) -> str | Non
         sid = None
     if sid is None and create:
         sid = str(uuid.uuid4())
-        state.write_json(path, {"session_uuid": sid, "created": state.iso(state.now())})
+        # its sleep and wake (wake.py) share the file: kept as they are
+        state.write_json(path, {**(state.read_json(path) or {}), "session_uuid": sid, "created": state.iso(state.now())})
     return sid
 
 
@@ -796,6 +797,13 @@ def _hold_kept(spec: dict, env: dict, log, trigger: str, start, stop_flag: list,
     if kept_wait(spec):  # only a terminal apply's yes for this job loads it; without that record it never starts
         raise agent.AgentError(f"no yes is recorded for this kept session; `vigil apply` in {spec['root']} on a "
                                "terminal asks for it", needs="apply")
+    from vigil import wake
+
+    started_by = wake.wait_asleep(spec, trigger, stop_flag, log, _proc_start)  # a sleeping session waits for its wake
+    if started_by is None:
+        log.write(f"# vigil: stopped by signal {stop_flag[0]} while asleep\n")
+        return "stopped", EXIT_STOPPED, None
+    extra["started_by"] = started_by
     if not _kept_backoff(spec, trigger, stop_flag):
         return "stopped", EXIT_STOPPED, None
     sid = kept_session_uuid(project, job, create=True)
@@ -822,20 +830,35 @@ def _hold_kept(spec: dict, env: dict, log, trigger: str, start, stop_flag: list,
                                wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
                                current_start=state.iso(start), session_id=None, session_uuid=sid,
                                transcript=str(tpath), profile=account, role=spec["agent"].get("role"),
-                               agent_state="kept")
+                               agent_state="kept", since=state.iso(state.now()), started_by=started_by)
 
     sock = holder.socket_path(project, job)
     with contextlib.suppress(OSError):  # a job folder an older vigil made readable: the socket's folder is 0700
         if sock.parent.stat().st_uid == os.getuid():
             sock.parent.chmod(0o700)
+    sleepy, slept = wake.idle_watch(spec, sid, time.time()), []
+
+    def should_stop() -> bool:
+        if stop_flag:
+            return True
+        if sleepy():  # no new turn for its sleep_after: ended cleanly, and it sleeps until a wake
+            slept.append(True)
+            return True
+        return False
+
     try:
-        code = holder.serve(argv, spec["cwd"], env, sock, lambda: bool(stop_flag), on_start, log)
+        code = holder.serve(argv, spec["cwd"], env, sock, should_stop, on_start, log)
     except (holder.HolderError, OSError) as e:
         raise agent.AgentError(f"the kept session could not be held: {e}") from None
     extra["session_uuid"] = sid
     now_path = claudefiles.transcript_path(account, spec["cwd"], sid)  # it may have moved into a worktree
     grew = now_path.is_file() and now_path.stat().st_size > (before if now_path == tpath else 0)
     log.write(f"# session {sid} exited {code}" + ("" if grew else "; its conversation did not grow") + "\n")
+    if slept and not stop_flag:
+        wake.fall_asleep(project, job)
+        log.write(f"# vigil: no new turn for {wake.sleep_after_s(spec)}s: the session was ended and sleeps until its "
+                  f"wake check finds mail or `vigil run {project}/{job}`\n")
+        return "ok", 0, None
     if stop_flag:
         log.write(f"# vigil: stopped by signal {stop_flag[0]}\n")
         return "stopped", EXIT_STOPPED, None

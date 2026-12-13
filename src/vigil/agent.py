@@ -557,7 +557,8 @@ def kept_argv(spec: dict, session_uuid: str, resume: bool, prompt: str | None) -
     """The interactive `claude` of a kept session, with the job's options: the first start names the conversation's
     id (`--session-id`) and gives the prompt, every later one resumes that conversation (`--resume`). `--add-dir`
     eats every argument up to the next option, so it comes first and `-n` closes it. `remote`: `--remote-control`
-    with the session's name given, so the option never takes the next word as its value."""
+    with the session's name given, so the option never takes the next word as its value. `channels`: one
+    `--dangerously-load-development-channels` per channel, for a kept session only."""
     a = spec["agent"]
     name = f"vigil {spec['project']}/{spec['job']}"
     argv = [claude_bin(spec)]
@@ -570,6 +571,8 @@ def kept_argv(spec: dict, session_uuid: str, resume: bool, prompt: str | None) -
         argv += ["--permission-mode", a["permission"]]
     if a.get("setting_sources"):
         argv += ["--setting-sources", a["setting_sources"]]
+    for channel in a.get("channels") or []:  # each followed by an option, so none takes a later word as a channel
+        argv += ["--dangerously-load-development-channels", channel]
     if a.get("remote"):
         argv += ["--remote-control", name]
     if resume:

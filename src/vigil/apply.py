@@ -68,7 +68,7 @@ def _resolved(spec: dict) -> dict:
     the path is a quiet settings change, not new code."""
     from vigil.jobfile import resolve_program
 
-    return {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck") if spec.get(k)}}
+    return {**spec, **{k: resolve_program(spec[k]) for k in ("run", "precheck", "wake_check") if spec.get(k)}}
 
 
 def _as_recorded(old, new):
@@ -347,7 +347,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
               owners: dict | None = None, follows: bool = False) -> Change:
     """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
     spec = job.to_spec()
-    for key in ("run", "precheck"):
+    for key in ("run", "precheck", "wake_check"):
         if spec.get(key) and "/" not in spec[key][0]:
             from vigil.backend import job_path
 
@@ -382,7 +382,9 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         # silently take a job over
         return Change("conflict", job.project, job.name, job.label,
                       f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
-    if spec.get("cwd") and not _within(spec["cwd"], spec["root"]) and not force \
+    from vigil import oncall
+
+    if spec.get("cwd") and not _within(spec["cwd"], spec["root"]) and not force and not oncall.is_root(spec["root"]) \
             and (old_spec is None or old_spec.get("cwd") != spec["cwd"]
                  or (old_spec.get("real_dirs") or {}).get(spec["cwd"], spec["real_dirs"][spec["cwd"]]) != spec["real_dirs"][spec["cwd"]]):
         # the session edits and runs under cwd, and acceptEdits auto-accepts edits there; a script's relative run
@@ -453,9 +455,12 @@ HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a 
 
 
 # a kept session (an agent job with keepalive = true) and its Remote Control load only on the person's yes for that one
-# job, asked by a terminal `vigil apply`; the tick, --yes and `vigil trust` never give it, a folder's consent included
+# job, asked by a terminal `vigil apply`; the tick, --yes and `vigil trust` never give it, a folder's consent included.
+# One exception for the session yes: `vigil oncall add --yes` records it for the on-call job it adds, in an attended
+# mode, where --yes may load (oncall.py); Remote Control stays a terminal's second yes
 KEPT_SUFFIX = ("a kept session loads only on its own yes, which `vigil apply` on a terminal asks for this job alone; the "
-               "tick, --yes and `vigil trust` never give it")
+               "tick, --yes and `vigil trust` never give it (only `vigil oncall add --yes` does, for the on-call job it "
+               "adds in an attended mode)")
 KEPT_YES_FILE = "kept-yes.json"
 
 
@@ -552,6 +557,13 @@ def _held(spec: dict, old_spec: dict | None, follows: bool = False) -> str | Non
         # auto and dontAsk keep a classifier or rules between the brief and the act; bypassPermissions has none, and a
         # folder consented for the lesser mode never named it
         return f"would {acts} as you with no check at all (bypassPermissions)"
+    chans = agent.get("channels") or []
+    if not follows and chans and chans != (old_agent.get("channels") or []):
+        from vigil import oncall
+
+        if not oncall.is_root(spec.get("root")):  # an on-call job's channels are the person's own words in `oncall add`
+            return (f"its kept session would load development channels ({', '.join(chans)}), servers that run "
+                    "without a prompt")
     old_account, account = old_agent.get("account"), agent.get("account")
     if (not follows and mode in config.UNATTENDED_MODES and old_spec is not None and old_account
             and account != old_account):
@@ -673,7 +685,7 @@ def _within(path: str, root: str) -> bool:
 
 # what a fire runs, whose word it takes, and when or how often it fires: a weekly job turning into every minute, or
 # firing at load, is asked about like a new command
-_WHAT_RUNS = {"run", "cwd", "precheck", "agent", "why", "owner", "protected", "schedule", "run_at_load",
+_WHAT_RUNS = {"run", "cwd", "precheck", "wake_check", "agent", "why", "owner", "protected", "schedule", "run_at_load",
               "timeout_s"}
 
 

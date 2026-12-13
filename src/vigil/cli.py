@@ -1003,6 +1003,13 @@ def cmd_cost(args) -> int:
 def cmd_run(args) -> int:
     spec = _resolve_spec(args.job, args.file)
     before = state.read_heartbeat(spec["project"], spec["job"])
+    from vigil import agent, wake
+
+    if agent.kept(spec) and runner.live_wrapper(before) and wake.request_wake(spec["project"], spec["job"], "person"):
+        # its wrapper waits asleep and holds the job: it starts the session on this request
+        print(f"{spec['project']}/{spec['job']}: woken; its session starts in a few seconds: "
+              f"{agent.attach_command(spec)}")
+        return 0
     code = runner.run_job(spec, "manual")
     hb = state.read_heartbeat(spec["project"], spec["job"])
     name = f"{spec['project']}/{spec['job']}"
@@ -1354,6 +1361,10 @@ def cmd_attach(args) -> int:
     try:
         conn = holder.connect(holder.socket_path(spec["project"], spec["job"]))
     except OSError:
+        from vigil import wake
+
+        if wake.asleep_since(spec["project"], spec["job"]):
+            raise SystemExit(f"vigil: {name} is asleep; `vigil run {name}` wakes it") from None
         raise SystemExit(f"vigil: {name} is not running; `vigil status {name}` says why") from None
     if not (os.isatty(0) and os.isatty(1)):
         conn.close()
@@ -1363,6 +1374,22 @@ def cmd_attach(args) -> int:
     print(f"\r\nvigil: {'detached from' if code == holder.EXIT_DETACHED else 'the session ended:'} {name}",
           file=sys.stderr)
     return code
+
+
+def cmd_oncall(args) -> int:
+    from vigil import oncall
+
+    if args.oncall_cmd == "list":
+        return oncall.list_jobs(args.json)
+    if args.oncall_cmd == "remove":
+        return oncall.remove(args.name)
+    try:
+        return oncall.add(args.folder, args.name, args.brief, channels=args.channel, wake_check=args.wake_check,
+                          mode=args.mode, profile=args.profile, sleep_after=args.sleep_after,
+                          print_only=args.print_only, yes=args.yes)
+    except oncall.OncallError as e:
+        print(f"vigil: oncall add: {e}", file=sys.stderr)
+        return 1
 
 
 def cmd_stop(args) -> int:
@@ -1540,6 +1567,31 @@ def main(argv: list[str] | None = None) -> int:
                                    "on stderr, when there is no such job, it is not a kept session, or it is not running.")
     p.add_argument("job", help="project/job, or a job name that only one installed project has")
     p.set_defaults(fn=cmd_attach)
+    p = sub.add_parser("oncall", help="kept sessions in a folder of yours that vigil keeps in its own job file: "
+                                      "nothing is written into the folder")
+    osub = p.add_subparsers(dest="oncall_cmd", metavar="add|list|remove", required=True)
+    q = osub.add_parser("add", help="add an on-call session in <folder> and load it")
+    q.add_argument("folder", help="the folder the session works in")
+    q.add_argument("--name", required=True, help="the job's name (lowercase letters, digits, '-' and '_')")
+    q.add_argument("--brief", required=True, help="what the session is on call for (the text, kept in vigil's folder)")
+    q.add_argument("--channel", action="append", default=[], metavar="SPEC",
+                   help="a development channel its session loads (repeatable)")
+    q.add_argument("--wake-check", metavar="CMD", help="a command that exits 0 when messages wait, 1 when none; "
+                                                      "the tick runs it while the session sleeps")
+    q.add_argument("--mode", default="default", help="default, plan or acceptEdits")
+    q.add_argument("--profile", help="the Claude profile it runs as")
+    q.add_argument("--sleep-after", default="3d", metavar="DURATION",
+                   help="end the session after this long without a new turn (0: never); default 3d")
+    how = q.add_mutually_exclusive_group(required=False)
+    how.add_argument("--print", dest="print_only", action="store_true", help="show what a yes keeps; change nothing")
+    how.add_argument("--yes", action="store_true", help="add it without a question, where a yes without a terminal may")
+    q.set_defaults(fn=cmd_oncall)
+    q = osub.add_parser("list", help="the on-call sessions and their state")
+    q.add_argument("--json", action="store_true")
+    q.set_defaults(fn=cmd_oncall)
+    q = osub.add_parser("remove", help="unload an on-call session and delete its job and brief")
+    q.add_argument("name")
+    q.set_defaults(fn=cmd_oncall)
     p = with_file(sub.add_parser("undo", help="by the person, on a terminal: stop a job and hold it (\"undone by the "
                                               "person\"), so the tick does not load it again; the repository is not "
                                               "touched; a terminal `vigil apply` in its folder lifts it"))

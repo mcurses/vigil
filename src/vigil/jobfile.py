@@ -27,8 +27,13 @@ _KNOWN_FIELDS = {
     "timeout", "run_at_load", "restart_delay", "precheck", "protected",
     # agent jobs
     "brief", "profile", "model", "permission", "role", "max_usage", "linger", "remote",
+    # kept sessions: development channels it loads, when it sleeps, and the check that wakes it
+    "channels", "sleep_after", "wake_check",
 }
-_AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage", "linger", "remote")
+_AGENT_FIELDS = ("brief", "profile", "model", "permission", "role", "max_usage", "linger", "remote", "channels",
+                 "sleep_after", "wake_check")
+# a development channel as Claude Code names one (server:name, plugin:name@market): one word, never an option
+_CHANNEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9:@/._-]{0,199}")
 # retired fields: no job used them, and they carried most of the security risk; a file that names one is refused with the reason, so
 # it can be brought back with a use
 # Kept on purpose: an old job file gets a refusal that says what to write instead, rather than a bare "unknown field" and a
@@ -77,6 +82,7 @@ class Job:
     restart_delay: int = 10
     agent: dict = field(default_factory=dict)
     precheck: list[str] | None = None
+    wake_check: list[str] | None = None  # a kept session's: exit 0 wakes it while it sleeps (wake.py)
     protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
@@ -101,7 +107,13 @@ class Job:
         so its Claude files are recorded, counted, drift-checked and gated exactly like the cwd's (`dir_settings`)."""
         if self.kind != "agent" or not self.cwd or self.cwd == self.root:
             return self.agent
-        return dict(self.agent, add_dirs=[self.root], dir_settings={self.root: folder_settings(Path(self.root)) or {"tree": None}})
+        added = self.root
+        from vigil import oncall
+
+        if oncall.is_root(self.root) and self.agent.get("brief"):
+            # an on-call job's root is vigil's own folder of every on-call job: the session gets its brief's folder only
+            added = str(Path(self.root) / Path(self.agent["brief"]).parent)
+        return dict(self.agent, add_dirs=[added], dir_settings={added: folder_settings(Path(added)) or {"tree": None}})
 
     def to_spec(self) -> dict:
         """What the run wrapper needs, stored in the state directory at apply time."""
@@ -126,6 +138,7 @@ class Job:
             "restart_delay_s": self.restart_delay,
             "agent": agent,
             "precheck": resolve_program(self.precheck),
+            **({"wake_check": resolve_program(self.wake_check)} if self.wake_check else {}),
             # the files the run and precheck start from inside the job's root, each with its sha at apply: the tick gates them by the commit, a protected run refuses
             # a changed one, status shows it for the others
             "programs": program_shas(self.run, self.precheck, cwd, self.root),
@@ -200,6 +213,10 @@ def name_of(path: Path, data: dict) -> str:
     if name in INTERNAL_FOLDERS:
         raise JobFileError(f"project {name!r} is reserved: vigil keeps its own {name}/ folder (its "
                            "interpreters) where a project's jobs would live; name the project otherwise")
+    from vigil import oncall
+
+    if name == oncall.PROJECT and not oncall.is_root(root):
+        raise JobFileError(f"project {name!r} is reserved for the jobs `vigil oncall add` keeps; name the project")
     return name
 
 
@@ -327,6 +344,15 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
             raise JobFileError("precheck looks like a shell command ($(...), a pipe, &&, ; or $VAR), and vigil runs "
                                "no shell: it would be one literal argument, and `test -n \"$(...)\"` would always "
                                "pass; put the check in a script file and name that")
+    wake_check = None
+    if "wake_check" in raw:
+        if not (kind == "agent" and schedule.keepalive):
+            raise JobFileError("wake_check is for a kept session (an agent job with keepalive = true): it wakes the "
+                               "session while it sleeps")
+        wake_check = _parse_run(raw["wake_check"], root, raw.get("cwd"))
+        if isinstance(raw["wake_check"], str) and _SHELLISH.search(raw["wake_check"]):
+            raise JobFileError("wake_check looks like a shell command ($(...), a pipe, &&, ; or $VAR), and vigil runs "
+                               "no shell: put the check in a script file and name that")
     agent = _parse_agent(raw, root, schedule, cwd) if kind == "agent" else {}
     protected = _flag(raw, "protected")
     if protected and kind == "agent":
@@ -357,6 +383,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         restart_delay=parse_duration(raw["restart_delay"]) if "restart_delay" in raw else 10,
         agent=agent,
         precheck=precheck,
+        wake_check=wake_check,
         protected=protected,
         warnings=warnings,
     )
@@ -1274,4 +1301,17 @@ def _parse_agent(raw: dict, root: Path, schedule: Schedule, cwd: str | None = No
         agent["max_usage"] = _max_usage(raw["max_usage"])
     if raw.get("remote"):  # Remote Control: the session is also reachable from claude.ai and the Claude app
         agent["remote"] = True
+    for k in ("channels", "sleep_after"):
+        if k in raw and not schedule.keepalive:
+            raise JobFileError(f"{k} is for a kept session: an agent job with keepalive = true")
+    if "channels" in raw:
+        chans = raw["channels"]
+        if not isinstance(chans, list) or not all(isinstance(c, str) and _CHANNEL.fullmatch(c) for c in chans):
+            raise JobFileError("channels must be a list of development channels as Claude Code names them "
+                               "(server:name or plugin:name@marketplace), each one word that does not start with a dash")
+        if chans:
+            agent["channels"] = list(dict.fromkeys(chans))
+    if "sleep_after" in raw:
+        v = raw["sleep_after"]
+        agent["sleep_after_s"] = 0 if v in (0, "0", "0s") else parse_duration(v)
     return agent
