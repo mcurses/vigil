@@ -49,6 +49,7 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
         row = _job_status(spec, loaded, now)
         row["interpreter"] = interpreter(project, job)
         row["add_dirs"] = (spec.get("agent") or {}).get("add_dirs") if isinstance(spec.get("agent"), dict) else None
+        row["confinement"] = confinement(spec)
         return row
     except Exception as e:  # one spec of a shape vigil cannot read must not take the other jobs down
         from vigil.runner import spec_unreadable
@@ -291,7 +292,7 @@ _FIELDS = (
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
-    "done_at", "error", "interpreter", "add_dirs",
+    "done_at", "error", "interpreter", "add_dirs", "confinement",
 )
 
 
@@ -629,3 +630,80 @@ def quiet_lines(jobs: list[dict]) -> list[str]:
         out.append(f"quiet: {config.short(where)}: {kinds}; the jobs run as they are; {fix}")
     out += [f"quiet: this Mac: {w}; the runs go on; `vigil python install` records it" for w in machine]
     return out
+
+
+def confinement(spec: dict) -> dict | None:
+    """Whether an agent job's session is held to its folder by what vigil starts it with, for `vigil status -v`; None
+    for a script job. `confined` is False only when vigil can tell (bypassPermissions lets every tool run on any path
+    without asking) and None ("not known") otherwise: vigil passes Claude no allowed or denied tools and no folder limit
+    of its own, so the mode and the allow and deny rules in the profile's, the folder's and any managed Claude
+    settings decide, and vigil does not read those rules. `passes` is what vigil does pass."""
+    a = spec.get("agent") if spec.get("kind") == "agent" else None
+    if not isinstance(a, dict):
+        return None
+    mode = a.get("permission")
+    passes = [f"--permission-mode {mode}" if mode else "no --permission-mode (the profile's default mode)"]
+    if mode == "bypassPermissions":
+        return {"confined": False, "passes": passes,
+                "words": "no: bypassPermissions runs every tool without asking, on any path"}
+    return {"confined": None, "passes": passes,
+            "words": "not known: vigil passes no allowed or denied tools and no folder limit of its own; the mode and "
+                     "the allow and deny rules in the profile's and the folder's Claude settings decide what the "
+                     "session reaches outside its folder, and vigil does not read those rules"}
+
+
+_HHMM = re.compile(r"(\d{1,2}):(\d{2})")
+
+
+def parse_around(text: str, now: dt.datetime | None = None) -> dt.datetime:
+    """`--around`: HH:MM today, or an ISO time (one without a zone is this Mac's), cut to its minute."""
+    now = now or state.now()
+    m = _HHMM.fullmatch(text.strip())
+    try:
+        if m:
+            t = now.replace(hour=int(m.group(1)), minute=int(m.group(2)))
+        else:
+            t = dt.datetime.fromisoformat(text.strip())
+            t = t if t.tzinfo else t.astimezone()
+    except ValueError:
+        raise ValueError(f"--around {text!r}: say HH:MM (today) or an ISO time such as 2026-12-13T14:05") from None
+    return t.replace(second=0, microsecond=0)
+
+
+def around(when: dt.datetime, project: str | None = None) -> dict:
+    """The jobs that were running during the minute from `when`: each run record whose start and end take in some of
+    that minute, and each job running now that started before its end (a keepalive job or a kept session that is up).
+    An agent job or a kept session is a Claude session: the likeliest of them to search the disk. A job that keeps no
+    record of an ok run (vigil's board and fleet feeds) is named apart, since a run of it cannot be told."""
+    from vigil import agent, cost
+    from vigil.runner import QUIET_OK
+
+    start = when.replace(second=0, microsecond=0)
+    end = start + dt.timedelta(minutes=1)
+    specs = {(s["project"], s["job"]): s for s in state.installed_specs(project)}
+    rows = []
+    for r in cost.read_runs(dt.datetime(1970, 1, 1, tzinfo=dt.timezone.utc), project):
+        try:
+            s, e = state.parse_iso(r.get("start")), state.parse_iso(r.get("end"))
+        except (TypeError, ValueError):
+            continue
+        if s and e and s < end and e >= start:
+            rows.append({"project": r.get("project"), "job": r.get("job"), "start": r.get("start"),
+                         "end": r.get("end"), "result": r.get("result"), "trigger": r.get("trigger")})
+    for (p, j), spec in specs.items():
+        hb = state.read_heartbeat(p, j)
+        try:
+            cur = state.parse_iso(hb.get("current_start"))
+        except (TypeError, ValueError):
+            continue
+        if (hb.get("state") == "running" and cur and cur < end
+                and _same_process(hb.get("wrapper_pid"), hb.get("wrapper_start"))):
+            rows.append({"project": p, "job": j, "start": hb.get("current_start"), "end": None, "result": "running",
+                         "trigger": None})
+    for row in rows:
+        spec = specs.get((row["project"], row["job"])) or {}
+        row["kind"] = spec.get("kind")
+        row["what"] = "kept session" if agent.kept(spec) else "agent" if spec.get("kind") == "agent" else "script"
+    rows.sort(key=lambda x: (x["start"] or "", x["project"] or "", x["job"] or ""))
+    return {"schema": 1, "around": state.iso(start), "until": state.iso(end), "jobs": rows,
+            "unrecorded": sorted(f"{p}/{j}" for p, j in specs if (p, j) in QUIET_OK)}

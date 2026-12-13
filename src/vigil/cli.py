@@ -791,7 +791,43 @@ def _own_code_lines(j: dict) -> list[str]:
                               f"`vigil apply -v` in {where}", "  ", own=True)
 
 
+def cmd_around(args) -> int:
+    """`vigil status --around <time>`: the jobs that were running in that minute, to tell which of them a privacy
+    dialog of "vigil jobs" came from."""
+    try:
+        when = statusmod.parse_around(args.around)
+    except ValueError as e:
+        print(f"vigil: {e}", file=sys.stderr)
+        return 2
+    data = statusmod.around(when, args.project)
+    if args.json:
+        json.dump(data, sys.stdout, indent=2)
+        print()
+        return 0
+    head = f"running at {when.strftime('%Y-%m-%d %H:%M')}"
+    if not data["jobs"]:
+        print(f"{head}: no job of vigil's ran then")
+    else:
+        print(f"{head}:")
+        for r in data["jobs"]:
+            s = state.parse_iso(r["start"])
+            e = state.parse_iso(r["end"]) if r["end"] else None
+            span = f"{s.strftime('%H:%M:%S')}-{e.strftime('%H:%M:%S') if e else 'still running'}"
+            res = "" if not r["end"] else f", {r['result'] or '?'}"
+            trig = f", {r['trigger']}" if r.get("trigger") else ""
+            mark = "" if r["what"] == "script" else f"  [{r['what']}]"
+            print(f"  {r['project']}/{r['job']}  {span}{res}{trig}{mark}")
+        if any(r["what"] != "script" for r in data["jobs"]):
+            print("an agent or a kept session is a Claude session: it reads and searches files as its brief and "
+                  "permissions allow, so it is the likelier source of a folder or volume prompt")
+    if data["unrecorded"]:
+        print(f"not told: {', '.join(data['unrecorded'])} keep no record of a run that went well")
+    return 0
+
+
 def cmd_status(args) -> int:
+    if getattr(args, "around", None):
+        return cmd_around(args)
     data = statusmod.collect(args.project, args.owner)
     if args.json:
         json.dump(data, sys.stdout, indent=2)
@@ -907,6 +943,13 @@ def cmd_status(args) -> int:
                 kind = kind_of(ip["real"])
                 if kind == "granted":
                     print(f"  runs as {ip['real']}: vigil's granted interpreter, the one to allow under {SETTINGS}")
+                elif kind == "jobs":
+                    print(f"  runs as {ip['real']}: vigil's interpreter without grants, in the app \"vigil jobs\" "
+                          "(org.vigil.jobs), the name a privacy dialog shows (protected = true moves a job to the "
+                          "granted one, own_identity = true to an app of its own)")
+                elif kind == "own":
+                    print(f"  runs as {ip['real']}: its own app (own_identity = true), the name a privacy dialog "
+                          "shows; never granted anything by vigil")
                 elif kind == "plain":
                     print(f"  runs as {ip['real']}: vigil's interpreter without grants (protected = true moves a job to the granted one)")
                 elif backend.name() == "launchd":
@@ -927,6 +970,9 @@ def cmd_status(args) -> int:
                 print(f"  brief changed since apply: the next run reads it as it is now; `vigil apply` records it")
             if j.get("add_dirs"):
                 print(f"  its session also works in {', '.join(j['add_dirs'])}: the job's own repo (brief, settings, reports)")
+            if j.get("confinement"):
+                print(f"  confined to its folder: {j['confinement']['words']} (vigil passes "
+                      f"{', '.join(j['confinement']['passes'])})")
             if j["session_id"]:
                 words = j.get("session_text") or j["agent_state"] or "state unknown"
                 if j["state"] == "running":
@@ -1540,6 +1586,9 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("-v", "--verbose", action="store_true",
                        help="per job: why it exists, the job file it comes from, the session and profile, the "
                             "attach command, the last log")
+        p.add_argument("--around", metavar="TIME",
+                       help="the jobs that were running in that minute (HH:MM today, or an ISO time), from their run "
+                            "records and the jobs up now; to tell which one a privacy dialog came from")
         p.set_defaults(fn=cmd_status)
     p = sub.add_parser("cost", help="what the runs cost: runs, time and tokens per job")
     p.add_argument("--week", action="store_true", help="the last 7 days (the default)")
@@ -1643,9 +1692,11 @@ def main(argv: list[str] | None = None) -> int:
     bp.add_argument("--board", help="board id (default: the connected one)")
     p.set_defaults(fn=cmd_fleet)
     p = sub.add_parser("python", help="vigil's own interpreters, the programs macOS sees running the jobs: show, install "
-                                      "(two signed copies: plain for every job, granted for jobs with protected = true), remove")
+                                      "(two signed copies: plain, in the app \"vigil jobs\" every job runs on, and "
+                                      "granted for jobs with protected = true), remove")
     psub = p.add_subparsers(dest="python_cmd")
-    psub.add_parser("install", help="copy the interpreter vigil runs with twice into vigil's state and sign each copy as vigil's")
+    psub.add_parser("install", help="copy the interpreter vigil runs with twice into vigil's state, put the plain one in "
+                                    "the app vigil-jobs.app, and sign each as vigil's (ad-hoc)")
     psub.add_parser("remove", help="remove the copies; the launchers fall back on the next apply")
     p.set_defaults(fn=cmd_python)
     p = sub.add_parser("setup", help="once per machine, by the person: trust the repositories under the code folder that hold "
