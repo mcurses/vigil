@@ -624,6 +624,12 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
     data = statusmod.collect()
     spec = connected(kind)
     down = None  # the server's address once it did not answer: the rest of this run's pushes would only wait it out
+    try:  # the shipped definition, when this vigil's differs from the one applied at connect
+        line = _refresh_definition(board_id, kind, spec)
+        if line:
+            print(line)
+    except (RuntimeError, ValueError, OSError) as e:
+        print(f"vigil: board definition not applied: {e}", file=sys.stderr)
     try:  # the presses on the list since the last run, each acted on once or refused on its item (press.py)
         lines = press.handle(kind, board_id, spec, data, now)
         for line in lines:
@@ -676,6 +682,30 @@ def feed(board_id: str, kind: str = "board") -> list[str]:
     if failed:
         raise RuntimeError(f"{len(failed)} of {len(made)} widgets not pushed: " + "; ".join(failed))
     return out
+
+
+def _refresh_definition(board_id: str, kind: str, spec: dict | None) -> str | None:
+    """Render the shipped definition again with connect's inputs (the installed every_s, the ask_to the definition on
+    disk holds, else the config's) and apply it when it differs from the one on disk. None when nothing changed or
+    when there is no definition on disk (the board was not connected by this vigil)."""
+    from vigil import __version__
+
+    path = definition_path(kind)
+    if not path.is_file():
+        return None
+    try:
+        old = json.loads(path.read_text())
+    except ValueError:
+        old = None
+    every_s = (spec or {}).get("schedule", {}).get("every_s") or KINDS[kind]["every_s"]
+    ask_to = (old.get("ask_to") if isinstance(old, dict) else None) or config.board_ask_to()
+    d = render_definition(board_id, every_s, ask_to, kind)
+    if d == old:
+        return None
+    with state.private_open(path, "w") as f:
+        f.write(json.dumps(d, indent=2) + "\n")
+    _vinea(["apply", str(path)], spec=spec)
+    return f"board definition updated from vigil {__version__}"
 
 
 def _unreachable(e: Exception) -> str | None:

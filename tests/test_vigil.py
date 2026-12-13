@@ -3276,6 +3276,47 @@ class BoardTests(unittest.TestCase):
                          12345678901234567890)
         self.assertEqual(board.fit("abc", {}), "abc")
 
+    def _connected_definition(self):
+        from vigil import board
+        path = board.definition_path()
+        state.ensure_dir(path.parent)
+        d = board.render_definition("ann/mac/vigil", board.DEFAULT_EVERY_S, None)
+        return path, d
+
+    def test_a_stale_definition_is_rewritten_and_applied_once_by_the_feed(self):
+        from vigil import board
+        path, d = self._connected_definition()
+        stale = json.loads(json.dumps(d))
+        stale["ask_to"] = "role:ann/shop/owner"
+        stale["widgets"] = list(stale.get("widgets", [])) + [{"key": "usage", "component": "Metric"}]
+        path.write_text(json.dumps(stale))
+        board.feed("ann/mac/vigil")
+        applies = [c for c in self.calls() if c["argv"][0] == "apply"]
+        self.assertEqual(len(applies), 1, applies)
+        now = json.loads(path.read_text())
+        self.assertNotIn("usage", json.dumps(now.get("widgets")))
+        self.assertEqual(now["ask_to"], "role:ann/shop/owner")  # kept from the file on disk
+        board.feed("ann/mac/vigil")
+        self.assertEqual(len([c for c in self.calls() if c["argv"][0] == "apply"]), 1)
+
+    def test_a_failed_definition_apply_still_pushes_the_widgets(self):
+        from vigil import board
+        path, d = self._connected_definition()
+        path.write_text(json.dumps(dict(d, title="stale")))
+        (self.tmp / "down.txt").write_text("apply")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            board.feed("ann/mac/vigil")
+        self.assertIn("vigil: board definition not applied:", err.getvalue())
+        self.assertTrue([c for c in self.calls() if c["argv"][0] == "push"])
+
+    def test_no_definition_file_means_no_apply_by_the_feed(self):
+        from vigil import board
+        self.assertFalse(board.definition_path().exists())
+        board.feed("ann/mac/vigil")
+        self.assertEqual([c for c in self.calls() if c["argv"][0] == "apply"], [])
+        self.assertTrue([c for c in self.calls() if c["argv"][0] == "push"])
+
     def test_an_unreachable_server_stops_the_feed_after_the_first_failed_push(self):
         from vigil import board
         (self.tmp / "down.txt").write_text("push")  # the events read still answers
