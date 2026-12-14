@@ -1044,14 +1044,19 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
 
 def stop_job(spec: dict) -> str:
     """Stop a running job: signal the wrapper, which stops the process group and records 'stopped'. A keepalive
-    job is also taken out of launchd first, which would otherwise start it again within its restart delay; `vigil
-    apply` loads it again."""
+    job is also taken out of launchd first, which would otherwise start it again within its restart delay, and held
+    with the mark `vigil undo` writes (`apply.hold_stopped`): the tick and every apply without a terminal leave it
+    stopped, and only a terminal `vigil apply` in its folder loads it again. vigil's own jobs are not held: `vigil
+    sync on`, `vigil board connect` or `vigil fleet connect` brings them back."""
     if long_lived(spec["schedule"]):
-        from vigil import backend
+        from vigil import apply as applymod, backend
 
+        held = applymod.hold_stopped(spec)
         gone = backend.unload(spec["label"])
-        return _stop_wrapper(spec) + ("; taken out of launchd, which would restart it: `vigil apply` brings it back"
-                                      if gone else "; launchd still holds it and will restart it")
+        back = (f"held until `vigil apply` in {spec.get('root')} on a terminal brings it back" if held else
+                "`vigil apply` brings it back")
+        return _stop_wrapper(spec) + (f"; taken out of {backend.name()}, which would restart it; {back}"
+                                      if gone else f"; {backend.name()} still holds it and will restart it")
     return _stop_wrapper(spec)
 
 

@@ -1742,8 +1742,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_logs)
     p = with_file(sub.add_parser("stop", help="stop a job's current run and end the processes its runs started "
                                               "(found by their marker; a job that leaves them running lists them); a "
-                                              "keepalive job is also unloaded, or launchd would restart it; vigil "
-                                              "apply brings it back"))
+                                              "keepalive job is also unloaded, or launchd would restart it, and held: "
+                                              "the tick leaves it stopped until `vigil apply` on a terminal"))
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_stop)
     p = sub.add_parser("attach", help="join a kept session (an agent job with keepalive = true) on this terminal; "

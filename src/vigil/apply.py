@@ -423,7 +423,8 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     changed = changed_fields(old_spec, spec) if old_spec else ""
     undone = undone_reason(old_spec)
     if undone:  # only a person at a terminal gets here (see above): their apply lifts the undo
-        changed = (changed + "; " if changed else "") + f"lifts `vigil undo` ({undone})"
+        lifts = "the stop's hold" if stopped_hold(old_spec) else "`vigil undo`"
+        changed = (changed + "; " if changed else "") + f"lifts {lifts} ({undone})"
     also = f"; {changed}" if changed else ""
     runs_new = old_spec is None or changes_what_runs(old_spec, spec)
     if existing is None:
@@ -709,18 +710,45 @@ def _undone_hold(old_spec: dict | None, project: str, job: str, label: str, root
     undone = undone_reason(old_spec)
     if not undone:
         return None
+    if stopped_hold(old_spec):  # a stop holds this job alone
+        return Change("conflict", project, job, label,
+                      f"{undone}: `vigil apply` in {root} on a terminal brings it back", held=undone)
     return Change("conflict", project, job, label,
                   f"{undone}: an undone job's code can run from any job of the folder, so every job waits until your "
                   f"`vigil apply` on a terminal in {root}", held=undone, scope="folder")
 
 
 def undone_reason(spec: dict | None) -> str | None:
-    """The reason `vigil undo` held an installed job with ("undone by the person: …"), or None."""
+    """The reason `vigil undo` or `vigil stop` held an installed job with ("undone by the person: …", "stopped with
+    `vigil stop` …"), or None."""
     held = (spec or {}).get("held")
     if not held:
         return None
     reason = held.get("reason") if isinstance(held, dict) else None
     return reason if isinstance(reason, str) and reason else "undone by the person"
+
+
+def stopped_hold(spec: dict | None) -> bool:
+    """Whether the job's hold is a stop's (`hold_stopped`): the job's own, not its folder's."""
+    held = (spec or {}).get("held")
+    return isinstance(held, dict) and held.get("by") == "stop"
+
+
+def hold_stopped(spec: dict) -> bool:
+    """`vigil stop` of a long-lived job: the person's brake sticks. The spec gets the mark `vigil undo` writes, `held`,
+    so every plan without a terminal holds the job (the tick, an apply without a terminal or with --yes) and no fire
+    runs it, until a terminal `vigil apply` in its folder lifts it. Unlike an undo it holds this job alone: a stop says
+    nothing about the folder's code. False for vigil's own jobs (their commands bring them back) and a job already
+    held."""
+    stored = state.read_spec(spec["project"], spec["job"])
+    if not stored or stored.get("builtin") or undone_reason(stored):
+        return False
+    from vigil import gate
+
+    who = "the person" if gate.at_terminal() else "a session"
+    reason = f"stopped with `vigil stop` by {who}"
+    state.write_spec(dict(stored, held={"reason": reason, "at": state.iso(state.now()), "by": "stop"}))
+    return True
 
 
 def _acting_table(spec: dict | None) -> dict:

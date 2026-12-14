@@ -16162,6 +16162,33 @@ class ConsentGateTests(unittest.TestCase):
         self.assertEqual(self.check("stop", spec=self.spec("scripts")).by, gate.SCRIPTS)
         self.assertTrue(self.check("stop", spec=self.spec("untrusted"), tty=True).person)
 
+    def test_a_stop_holds_a_long_lived_job_against_the_tick_until_a_terminal_apply(self):
+        """Security report 2026-12-14 (8), finding 2: `vigil stop` of a keepalive job lasted one tick: nothing
+        recorded the stop, so the tick saw "installed but not loaded" and loaded it again. The stop now writes undo's
+        mark for this job alone; the tick and every apply without a terminal leave it, a terminal apply lifts it."""
+        from vigil import sync
+
+        sync.run_once()
+        self.assertTrue(self.loaded("vigil.trusted.keep"))
+        code, said = self.main("stop", "trusted/keep")
+        self.assertEqual(code, 0, said)
+        self.assertIn("held until `vigil apply`", said)
+        self.assertFalse(self.loaded("vigil.trusted.keep"))
+        report = sync.run_once()
+        self.assertFalse(self.loaded("vigil.trusted.keep"))  # the tick leaves it stopped
+        entry = next(f for f in report["folders"] if f["root"] == str(self.folders["trusted"]))
+        self.assertIn("trusted/keep", entry.get("held_jobs", []))
+        self.assertTrue(self.loaded("vigil.trusted.backup"))  # the folder's other jobs are not held
+        code, said = self.main("apply", "--yes", "-f", str(self.file("trusted")))  # --yes is no terminal's word
+        self.assertEqual(code, 1, said)
+        self.assertFalse(self.loaded("vigil.trusted.keep"))
+        code, said = self.main("apply", "-f", str(self.file("trusted")), tty=True)
+        self.assertEqual(code, 0, said)
+        self.assertTrue(self.loaded("vigil.trusted.keep"))
+        self.assertIsNone(applymod.undone_reason(state.read_spec("trusted", "keep")))
+        sync.run_once()
+        self.assertTrue(self.loaded("vigil.trusted.keep"))
+
     def test_row_undo(self):
         self.install_by_hand("untrusted")
         self.assertFalse(self.check("undo"))

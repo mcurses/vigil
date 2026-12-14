@@ -330,7 +330,10 @@ def _undone_words(spec: dict) -> str | None:
         return None
     held = spec.get("held")
     t = state.parse_iso(held.get("at")) if isinstance(held, dict) and isinstance(held.get("at"), str) else None
-    return "undone by you" + (f", {t.astimezone().strftime('%a %H:%M')}" if t else "")
+    from vigil.apply import stopped_hold
+
+    return ("stopped, held" if stopped_hold(spec) else "undone by you") + (
+        f", {t.astimezone().strftime('%a %H:%M')}" if t else "")
 
 
 _FIELDS = (
