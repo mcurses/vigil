@@ -9,7 +9,8 @@ are made off a terminal by design, and are named here: scripts-only trust (`vigi
 each record says `terminal: false`. vigil's own jobs (the tick, the board feeds, its interpreters) are vigil's code, not
 a folder's: their commands install them anywhere, but `vigil sync off` and `vigil python remove` are the person's, on a
 terminal. `vigil stop` is a brake (recorded by person or session), and
-`vigil start` and `vigil restart` bring back only the installed job vigil recorded: none grants anything new. docs/consent-gate.md is the table of every path; ConsentGateTests
+`vigil start` and `vigil restart` bring back only the installed job vigil recorded (`approved`, against the record
+store's references, never the state folder's spec): none grants anything new. docs/consent-gate.md is the table of every path; ConsentGateTests
 checks it line by line.
 """
 
@@ -125,18 +126,23 @@ def _oncall_off_terminal(name: str) -> bool:
 
 
 def approved(spec: dict) -> str | None:
-    """Why the installed job is not the one vigil recorded (its launch agent's or launcher's sha differs from the
-    recorded one, or nothing is installed), None when it is: starting it again grants nothing new."""
+    """Why the installed job is not the one vigil recorded, None when it is: starting it again grants nothing new.
+    Every reference is the config folder's record of what vigil wrote (`config.installed_record`), never the spec in
+    the state folder: the spec's own digest, then the launch agent's and the launcher's sha."""
     from vigil import backend
 
+    why = config.spec_unrecorded(spec)
+    if why:
+        return why
+    rec = config.installed_record(f"{spec['project']}/{spec['job']}") or {}
     installed = backend.read_installed(spec.get("label") or "")
     if installed is None:
         return "no launch agent of it is installed"
-    if spec.get("installed_sha") and backend.sha(installed) != spec["installed_sha"]:
+    if not rec.get("installed_sha") or backend.sha(installed) != rec["installed_sha"]:
         return "its launch agent is not the one vigil installed (edited since)"
     launcher = backend.launcher_path(spec["project"], spec["job"])
     try:
-        if spec.get("launcher_sha") and backend.sha(launcher.read_bytes()) != spec["launcher_sha"]:
+        if not rec.get("launcher_sha") or backend.sha(launcher.read_bytes()) != rec["launcher_sha"]:
             return "its launcher is not the one vigil wrote (edited since)"
     except OSError:
         return "its launcher is missing"

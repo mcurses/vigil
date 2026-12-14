@@ -1032,7 +1032,7 @@ def applied_summary(days: int = 1, now=None) -> dict:
             at = None
         if at is None or at < cutoff or at > now:
             continue
-        if rec.get("action") == "stop":  # a session's stop (`stopping.look_back`): named below, no change applied
+        if rec.get("action") == "stop":  # a session's stop, off a terminal: named below, no change applied
             if rec.get("unusual"):
                 u = {k: rec.get(k) for k in ("at", "folder", "job", "action", "arrived", "commit")}
                 u["words"] = unusual_words(rec)

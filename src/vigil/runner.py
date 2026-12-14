@@ -163,6 +163,27 @@ def run_job(spec: dict, trigger: str) -> int:
     return _run_job(spec, trigger)
 
 
+def installed_refusal(spec: dict) -> str | None:
+    """Why a spec read from the state folder does not run, start or restart: it is not the one vigil wrote, by the
+    config folder's record (`config.spec_unrecorded`); with the command that writes it again. None when it is."""
+    why = config.spec_unrecorded(spec)
+    if not why:
+        return None
+    fix = ("`vigil sync on`, `vigil board connect` or `vigil fleet connect` writes it again" if spec.get("builtin")
+           else f"`vigil apply` in {spec.get('root')} writes it again from the job file")
+    return f"{why}: vigil does not run it; {fix}"
+
+
+def run_installed(spec: dict, trigger: str) -> int:
+    """A run of the spec read from the state folder (a fire, `vigil run`): refused when it is not the one vigil wrote
+    (`installed_refusal`), so a session that rewrote spec.json (its command, its programs' or brief's hashes, its
+    folder) starts nothing; else `run_job`."""
+    why = installed_refusal(spec)
+    if why:
+        return _refuse(spec, trigger, why, needs="apply", hold="held_change")
+    return run_job(spec, trigger)
+
+
 def _prestart_refusal(spec: dict) -> tuple[dict | None, dict]:
     """The one list of what a run is refused for before it starts, asked by `_run_job`: a spec this vigil cannot
     read, `vigil undo`, moved folders, the folder hold (an undo hold or a pull that waits), programs that changed

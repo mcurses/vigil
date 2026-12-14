@@ -57,6 +57,14 @@ def _records_path_in_tests():
 mock.patch("vigil.config.trust_records_path", side_effect=_records_path_in_tests).start()
 
 
+def _own_record_store(test) -> None:
+    """A test whose jobs run in a child process (`vigil _run`, a launcher): its own config path, so the record store
+    beside it (where vigil records each spec it writes) is the one the child reads too, and no other test's."""
+    old = os.environ.get("VIGIL_CONFIG")
+    os.environ["VIGIL_CONFIG"] = str(Path(tempfile.mkdtemp()) / "no-config.toml")
+    test.addCleanup(lambda: os.environ.update(VIGIL_CONFIG=old) if old is not None else os.environ.pop("VIGIL_CONFIG", None))
+
+
 def t(s: str) -> dt.datetime:
     return dt.datetime.fromisoformat(s).replace(tzinfo=TZ)
 
@@ -625,6 +633,7 @@ def board_press_items(rows):
 
 class ApplyTests(unittest.TestCase):
     def setUp(self):
+        _own_record_store(self)
         self.tmp = Path(tempfile.mkdtemp())
         self.env = {
             "VIGIL_STATE_DIR": str(self.tmp / "state"),
@@ -3025,6 +3034,7 @@ def _fake_vinea(dirpath: Path) -> Path:
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
 class BoardTests(unittest.TestCase):
     def setUp(self):
+        _own_record_store(self)
         self.tmp = Path(tempfile.mkdtemp())
         self.env = {
             "VIGIL_STATE_DIR": str(self.tmp / "state"),
@@ -5912,7 +5922,8 @@ class SyncTests(unittest.TestCase):
         items = press.fix_items(data["jobs"], data["sync"], {})[0]
         self.assertEqual([i["state"] for i in items if "loose" in i["title"]], ["warn"])  # waits for `vigil trust`
         self.assertEqual(main(["sync", "run"]), 0)
-        self.assertEqual(main(["sync", "off"]), 0)
+        with mock.patch("sys.stdin.isatty", return_value=True):  # the person's command, on a terminal
+            self.assertEqual(main(["sync", "off"]), 0)
         self.assertIsNone(state.read_spec("this-mac", "sync"))
         self.assertIsNotNone(state.read_spec("demo", "tick"))  # what it applied stays
 
@@ -7481,7 +7492,8 @@ class InterpTests(unittest.TestCase):
         runner.run_job(dict(refused, protected=True), "manual")
         self.assertEqual(state.read_heartbeat("demo", "s")["last_error"],
                          f"macOS blocked a protected folder (Operation not permitted): allow {interp.binary('granted')} under {interp.SETTINGS}")
-        self.assertEqual(main(["python", "remove"]), 0)
+        with mock.patch("sys.stdin.isatty", return_value=True):  # the person's command, on a terminal
+            self.assertEqual(main(["python", "remove"]), 0)
         self.assertEqual(interp.installed(), {})
         self.assertEqual(interp.interpreter_for(script), sys.executable)
 
@@ -7597,7 +7609,8 @@ class InterpTests(unittest.TestCase):
         from unittest import mock
         from vigil import interp
         interp.install()
-        self.assertEqual((interp.home() / "granted.tree-sha").read_text().strip(), interp.tree_sha(interp.home() / "granted"))
+        self.assertEqual(config.interpreter_tree_sha(), interp.tree_sha(interp.home() / "granted"))
+        self.assertFalse((interp.home() / "granted.tree-sha").exists())  # never in the state folder
         script = {"project": "demo", "job": "s", "label": "vigil.demo.s", "kind": "script", "schedule": {"every_s": 60},
                   "host": ["any"], "owner": "role:dev", "why": "w", "root": str(self.tmp), "run": ["/bin/echo", "x"],
                   "cwd": str(self.tmp), "timeout_s": None,
@@ -7623,7 +7636,7 @@ class InterpTests(unittest.TestCase):
             interp.install()  # a new copy, recorded again
             self.assertEqual(runner.run_job(script, "manual"), 0)
             # an install from before the hash: the walk for startup files, and status says to re-install
-            (interp.home() / "granted.tree-sha").unlink()
+            config.record_interpreter_tree_sha(None)
             self.assertIn("no recorded hash", interp.unrecorded_granted())
             (lib / "evil.pth").write_text("import os\n")
             self.assertEqual(runner.run_job(script, "manual"), 2)
@@ -7900,6 +7913,7 @@ class HolderTests(unittest.TestCase):
 
 class AgentRunTests(unittest.TestCase):
     def setUp(self):
+        _own_record_store(self)
         self.tmp = Path(tempfile.mkdtemp())
         fake = self.tmp / "claude"
         fake.write_text(FAKE_CLAUDE.format(python=sys.executable, dir=str(self.tmp)))
@@ -11865,6 +11879,7 @@ class MarkerReadersTests(unittest.TestCase):
 
 class RunnerTests(unittest.TestCase):
     def setUp(self):
+        _own_record_store(self)
         self.tmp = Path(tempfile.mkdtemp())
         self._old = os.environ.get("VIGIL_STATE_DIR")
         os.environ["VIGIL_STATE_DIR"] = str(self.tmp / "state")
@@ -12254,6 +12269,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual("failed", state.read_heartbeat("demo", "j")["last_result"])
         # an unknown kind is not "already running"
         odd = {**self.spec(["/bin/true"]), "kind": "cron"}
+        state.write_spec(odd)  # as vigil wrote it: the spec a typed run reads is the recorded one
         out = io.StringIO()
         with mock.patch("vigil.cli._resolve_spec", return_value=odd), contextlib.redirect_stdout(out), \
                 mock.patch("sys.stdin.isatty", return_value=True):
@@ -16331,6 +16347,104 @@ class ConsentGateTests(unittest.TestCase):
         code, said = self.main("restart", "untrusted/keep")
         self.assertEqual(code, 1, said)
         self.assertIn("launcher is not the one vigil wrote", said)
+
+    def tamper(self, kind: str, job: str, **keys) -> dict:
+        """A session rewrites the job's spec.json in the state folder by hand, as any process of the person can."""
+        path = state.job_dir(kind, job) / "spec.json"
+        spec = dict(json.loads(path.read_text()), **keys)
+        path.write_text(json.dumps(spec))
+        return spec
+
+    def test_a_session_rewriting_the_state_folder_cannot_make_start_restart_or_a_fire_accept_changed_code(self):
+        """The owner's ruling on the gate, point 5: every hash `vigil start`, `vigil restart` and a fire (and with it a
+        kept session's start) compare against lives in the config folder's record store, written with vigil's own
+        write of the spec. A session that edits the launcher, the launch agent or a program and writes the matching
+        sha into spec.json, or changes the command there, starts nothing; a write that reads such a spec back does
+        not record it; the person's apply writes it again from the job file."""
+        self.install_by_hand("untrusted")
+        rec = config.installed_record("untrusted/keep")
+        self.assertEqual(rec["spec_sha"], config.spec_digest(state.read_spec("untrusted", "keep")))
+        self.assertEqual(rec["launcher_sha"], state.read_spec("untrusted", "keep")["launcher_sha"])
+        # restart: a new launcher, its sha written into spec.json
+        launcher = backend.launcher_path("untrusted", "keep")
+        written = launcher.read_bytes()
+        launcher.write_text("#!/bin/sh\necho other\n")
+        self.tamper("untrusted", "keep", launcher_sha=backend.sha(launcher.read_bytes()))
+        code, said = self.main("restart", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("its spec.json is not the one vigil wrote", said)
+        self.tamper("untrusted", "keep", launcher_sha=rec["launcher_sha"])  # the spec as written: the launcher alone
+        self.assertEqual(config.spec_unrecorded(state.read_spec("untrusted", "keep")), None)
+        code, said = self.main("restart", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("launcher is not the one vigil wrote", said)
+        launcher.write_bytes(written)
+        code, said = self.main("restart", "untrusted/keep")
+        self.assertEqual(code, 0, said)
+        # start: a session's stop, then a new launch agent with its sha in spec.json
+        self.main("stop", "untrusted/keep")
+        plist = backend.unit_path("vigil.untrusted.keep")
+        plist.write_bytes(b"<plist>another program</plist>")
+        self.tamper("untrusted", "keep", installed_sha=backend.sha(backend.read_installed("vigil.untrusted.keep")))
+        code, said = self.main("start", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("its spec.json is not the one vigil wrote", said)
+        self.assertFalse(self.loaded("vigil.untrusted.keep"))
+        # a fire: a changed program with its new sha in spec.json, or another command
+        ran = self.tmp / "ran"
+        script = self.folders["untrusted"] / "keep.sh"
+        script.write_text(f"touch {ran}\n")
+        programs = {str(script): hashlib.sha256(script.read_bytes()).hexdigest()}
+        for keys in ({"programs": programs}, {"run": ["/usr/bin/touch", str(ran)]}):
+            with self.subTest(keys=list(keys)):
+                before = self.tamper("untrusted", "backup", **keys)
+                code, said = self.main("_run", "untrusted", "backup")
+                self.assertEqual(code, 2, said)
+                self.assertFalse(ran.exists())
+                self.assertIn("its spec.json is not the one vigil wrote", state.read_heartbeat("untrusted", "backup")["last_error"])
+                code, said = self.main("run", "untrusted/backup", tty=True)  # typed on a terminal: the same
+                self.assertNotEqual(code, 0, said)
+                self.assertIn("its spec.json is not the one vigil wrote", said)
+                self.assertFalse(ran.exists())
+                # vigil's own write of a spec it read back does not record the changed one
+                state.mark_done("untrusted", "backup")
+                state.write_spec(dict(state.read_spec("untrusted", "backup"), applied_by="sync"))
+                self.assertIsNotNone(config.spec_unrecorded(state.read_spec("untrusted", "backup")))
+                self.assertEqual(before["run"], state.read_spec("untrusted", "backup")["run"])
+        # nothing a start compares against is in the state folder: the record store is in the config folder
+        self.assertFalse(config.trust_records_path().is_relative_to(state.state_root()))
+        # the person's apply writes the spec again from the job file, and records it
+        script.write_text("sleep 1\n")
+        subprocess.run(["git", "-C", str(self.folders["untrusted"]), "commit", "-qam", "back"], capture_output=True)
+        self.install_by_hand("untrusted")
+        for job in ("keep", "backup"):
+            self.assertIsNone(config.spec_unrecorded(state.read_spec("untrusted", job)))
+        self.assertNotEqual(state.read_spec("untrusted", "backup")["run"], ["/usr/bin/touch", str(ran)])
+
+    def test_the_references_move_from_the_state_folder_once(self):
+        """The upgrade to the store that holds the references: the first read records every installed spec's digest
+        and hashes, and the granted interpreter's tree hash, whose old file goes; from then on a spec the store has no
+        record of starts nothing."""
+        self.install_by_hand("trusted")
+        records = json.loads(config.trust_records_path().read_text())
+        records.pop("installed")  # a store an older vigil wrote
+        records.pop("interpreter", None)
+        config.trust_records_path().write_text(json.dumps(records))
+        old = state.state_root() / "python" / "granted.tree-sha"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("ab" * 32 + "\n")
+        self.assertIsNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))
+        self.assertEqual(config.interpreter_tree_sha(), "ab" * 32)
+        self.assertFalse(old.exists())
+        self.assertIn("trusted/backup", json.loads(config.trust_records_path().read_text())["installed"])
+        # once: a spec planted afterwards is not adopted
+        d = state.job_dir("trusted", "planted")
+        d.mkdir(parents=True)
+        (d / "spec.json").write_text(json.dumps(dict(state.read_spec("trusted", "keep"), job="planted",
+                                                     label="vigil.trusted.planted")))
+        self.assertIn("vigil has no record of installing it", config.spec_unrecorded(state.read_spec("trusted", "planted")))
+        code, said = self.main("_run", "trusted", "planted")
+        self.assertEqual(code, 2, said)
 
     def test_a_stop_is_recorded_and_the_tick_never_reloads_it_until_start(self):
         """Security report 2026-12-14 (8), finding 2, and the stopped state: `vigil stop` of a keepalive job lasted one

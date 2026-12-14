@@ -25,7 +25,8 @@ is no separation against a job: any
 job, and anything else running as the user, can start the granted executable itself or rewrite its tree and the hash
 recorded beside it, so the checks below catch an accident, not a job of the user's. Both copies start with -I -S, so nothing in their
 tree runs at start, and a run refuses a copy whose tree holds a .pth, sitecustomize or usercustomize file. The granted copy is checked whole: `vigil python install`
-records one hash over its file list and bytes beside it, and a run on it refuses when the tree differs.
+records one hash over its file list and bytes in the config folder's record store, and a run on it refuses when the
+tree differs.
 """
 
 from __future__ import annotations
@@ -262,8 +263,11 @@ def install() -> list[str]:
             raise RuntimeError(f"codesign failed for {exe}: {(res.stderr or res.stdout).strip().splitlines()[-1:]}")
         out.append(f"{kind}: {exe} signed as {ident}")
         if kind == "granted":
-            with state.private_open(_tree_sha_path(), "w") as f:  # after the signature, which rewrites the binary
-                f.write(tree_sha(dest) + "\n")
+            from vigil import config
+
+            # after the signature, which rewrites the binary; kept in the config folder's record store, never beside
+            # the tree in the state folder, where a session could write the hash a run compares against
+            config.record_interpreter_tree_sha(tree_sha(dest))
     exe = build_app(app_path(), APP_IDENT, APP_NAME, home() / "plain" / "lib", binary("plain"))
     out.append(f"jobs: {exe} in {APP}, signed as {APP_IDENT} (\"{APP_NAME}\"): every job without protected = true "
                "runs on it; a privacy dialog names it and gives the reason")
@@ -306,6 +310,9 @@ def remove() -> str:
     if not home().exists():
         return "no interpreters of vigil's installed"
     shutil.rmtree(home())
+    from vigil import config
+
+    config.record_interpreter_tree_sha(None)
     return "removed vigil's interpreters; run `vigil apply` in each project so the launchers fall back to the interpreter vigil runs with"
 
 
@@ -350,10 +357,6 @@ def tree_of(executable: str) -> Path | None:
     return home() / kind if kind else None
 
 
-def _tree_sha_path() -> Path:
-    return home() / "granted.tree-sha"  # beside the tree, not in it
-
-
 def tree_sha(tree: Path) -> str:
     """One sha over a tree's file list and bytes: each path, a link by its target, a file by its bytes (about 0.1 s
     for a Python of 2000 files and 60 MB)."""
@@ -381,9 +384,11 @@ def tree_changed(executable: str) -> str | None:
     kind = kind_of(executable)
     if not kind:
         return None
-    rec = _tree_sha_path()
-    if kind == "granted" and rec.is_file():
-        if tree_sha(home() / kind) != rec.read_text().strip():
+    from vigil import config
+
+    rec = config.interpreter_tree_sha() if kind == "granted" else None  # the config folder's record, never state's
+    if rec:
+        if tree_sha(home() / kind) != rec:
             return ("vigil's granted interpreter changed since `vigil python install` (a file in its tree was added, "
                     f"changed or removed under {home() / kind}): vigil does not run a protected job on it; "
                     "`vigil python install` copies it again and re-records it")
@@ -397,7 +402,9 @@ def tree_changed(executable: str) -> str | None:
 
 def unrecorded_granted() -> str | None:
     """A note for status when the granted copy has no recorded hash (installed by an older vigil)."""
-    if "granted" in installed() and not _tree_sha_path().is_file():
+    from vigil import config
+
+    if "granted" in installed() and not config.interpreter_tree_sha():
         return ("vigil's granted interpreter has no recorded hash (an older `vigil python install`): its tree is "
                 "checked by name only; `vigil python install` records it")
     return None

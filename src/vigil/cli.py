@@ -1151,22 +1151,29 @@ def cmd_cost(args) -> int:
 def cmd_run(args) -> int:
     spec = _resolve_spec(args.job, args.file)
     name = f"{spec['project']}/{spec['job']}"
-    verdict = gate.check("run", spec=spec)
-    if not verdict:
-        print(f"vigil: run {name}: not run; {verdict.why}", file=sys.stderr)
-        return 1
-    # typed on a terminal it runs as typed; off one, a session asked for it, and it runs as a fire does: committed
-    # instructions only, its precheck and its time kept
-    trigger, who = ("manual", "person") if verdict.by in (gate.TERMINAL, gate.TERMINAL_YES) else ("session", "session")
     before = state.read_heartbeat(spec["project"], spec["job"])
-    from vigil import agent, wake
+    # before the gate reads its folders: the spec vigil wrote, or nothing runs (`runner.installed_refusal`)
+    unrecorded = runner.installed_refusal(spec)
+    if unrecorded:
+        trigger = "manual" if gate.person() else "session"
+        code = runner._refuse(spec, trigger, unrecorded, needs="apply", hold="held_change")
+    else:
+        verdict = gate.check("run", spec=spec)
+        if not verdict:
+            print(f"vigil: run {name}: not run; {verdict.why}", file=sys.stderr)
+            return 1
+        # typed on a terminal it runs as typed; off one, a session asked for it, and it runs as a fire does: committed
+        # instructions only, its precheck and its time kept
+        trigger, who = (("manual", "person") if verdict.by in (gate.TERMINAL, gate.TERMINAL_YES)
+                        else ("session", "session"))
+        from vigil import agent, wake
 
-    if agent.kept(spec) and runner.live_wrapper(before) and wake.request_wake(spec["project"], spec["job"], who):
-        # its wrapper waits asleep and holds the job: it starts the session on this request
-        print(f"{spec['project']}/{spec['job']}: woken; its session starts in a few seconds: "
-              f"{agent.attach_command(spec)}")
-        return 0
-    code = runner.run_job(spec, trigger)
+        if agent.kept(spec) and runner.live_wrapper(before) and wake.request_wake(spec["project"], spec["job"], who):
+            # its wrapper waits asleep and holds the job: it starts the session on this request
+            print(f"{spec['project']}/{spec['job']}: woken; its session starts in a few seconds: "
+                  f"{agent.attach_command(spec)}")
+            return 0
+        code = runner.run_job(spec, trigger)
     hb = state.read_heartbeat(spec["project"], spec["job"])
     if hb.get("last_log") and hb.get("last_log") != before.get("last_log") and hb.get("last_trigger") == trigger:
         print(f"{name}: {hb.get('last_result')} (exit {hb.get('last_exit')}, "
@@ -1451,7 +1458,7 @@ def cmd_internal_run(args) -> int:
     # instructions only, the precheck too
     # a press of Run now starts the job's own launcher with VIGIL_TRIGGER=board in the environment (an argument would
     # put it on the command line, which `vigil stop` does not take for the job's)
-    return runner.run_job(spec, "board" if os.environ.get("VIGIL_TRIGGER") == "board" else "launchd")
+    return runner.run_installed(spec, "board" if os.environ.get("VIGIL_TRIGGER") == "board" else "launchd")
 
 
 def cmd_logs(args) -> int:

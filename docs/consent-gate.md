@@ -25,6 +25,14 @@ store, so a session cannot pass a person's stop off as its own.
 No path decides by its own flags. The state folder (`~/.local/state/vigil`) holds nothing that grants: heads, holds,
 the undo mark, the applied record. A mark there can only hold a job, never let one through.
 
+Nothing a start compares against is in the state folder either. vigil's own write of a job's spec records, in the same
+config record store, the spec's digest and the shas of its launch agent, launcher and programs; `vigil python install`
+records the granted interpreter's tree hash there. `vigil start` and `vigil restart` check the spec's digest and the
+launch agent's and launcher's shas against that record; a fire (`vigil _run`, and so a kept session's start) and
+`vigil run` refuse a spec whose digest differs, so its command, its programs' shas, its brief's sha and its folders'
+recorded Claude files are the ones vigil wrote. A write that reads a spec back records it only when the file was the one
+recorded; a terminal `vigil apply`, or the tick in a trusted folder, writes a changed one again from the job file.
+
 "Trusted" is a folder in `trusted_roots`; "scripts-only" one in `follow_scripts` (`vigil trust --scripts`, or `vigil
 trust --yes` off a terminal); "untrusted" one in neither. "Held" means the plan shows the job and names the person's
 command that loads it.

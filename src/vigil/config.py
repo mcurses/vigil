@@ -17,6 +17,7 @@ everywhere.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import pwd
@@ -342,7 +343,11 @@ _RECORDED = ("trusted_roots", "follow_scripts")
 # trust` showed (their shas: the tick applies those bytes and no others)
 # and each stop of a long-lived job (`vigil stop`: by person or session, and when), which only `vigil start` or a
 # terminal `vigil apply` ends: kept here so a session cannot rewrite a person's stop as its own
-_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files", "stopped")
+# and the references every start compares against (`installed`, `interpreter`): for each installed job the digest of
+# the spec vigil wrote and the hashes of its launch agent, launcher and programs, and the hash `vigil python install`
+# recorded over the granted interpreter's tree. A session that rewrites a file in the state folder changes what is
+# compared, never what it is compared against.
+_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files", "stopped", "installed", "interpreter")
 RECORDS_FILE = "trust-records.json"
 # where an older vigil kept the records, in the state folder, which `vigil protect` does not cover: read once, at the
 # move (`_move_records`), never again
@@ -404,14 +409,164 @@ def _move_records() -> None:
             pass  # left where it is; it is never read again
 
 
-def _read_records() -> dict:
-    """{list name: {key: record}}; a file that is missing or unreadable reads as no records."""
-    _move_records()
+_lock_depth = [0]
+
+
+@contextlib.contextmanager
+def _records_lock():
+    """The record store's one writer at a time, across processes (a fire records its spec while the tick writes
+    others): an exclusive flock on a file beside the store, held by the outermost caller in this process."""
+    if _lock_depth[0]:
+        _lock_depth[0] += 1
+        try:
+            yield
+        finally:
+            _lock_depth[0] -= 1
+        return
+    import fcntl
+
+    from vigil.state import ensure_dir, private_open
+
+    p = trust_records_path()
+    ensure_dir(p.parent)
+    with private_open(p.with_name("." + p.name + ".lock"), "a") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        _lock_depth[0] = 1
+        try:
+            yield
+        finally:
+            _lock_depth[0] = 0
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _locked(fn):
+    """A writer of the record store: its read, change and write under `_records_lock`."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _records_lock():
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def _load_records() -> dict | None:
     try:
         data = json.loads(trust_records_path().read_text())
     except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _read_records() -> dict:
+    """{list name: {key: record}}; a file that is missing or unreadable reads as no records."""
+    _move_records()
+    data = _load_records()
+    if data is None:
         return {}
-    return {k: v for k, v in data.items() if k in _STORE and isinstance(v, dict)} if isinstance(data, dict) else {}
+    if "installed" not in data:  # once, after the upgrade: the references a start compares against move here
+        with _records_lock():
+            data = _load_records()
+            if data is None:
+                return {}
+            if "installed" not in data:
+                data = _move_references(data)
+    return {k: v for k, v in data.items() if k in _STORE and isinstance(v, dict)}
+
+
+_OLD_TREE_SHA = ("python", "granted.tree-sha")  # where an older vigil kept the granted interpreter's hash
+
+
+def _move_references(records: dict) -> dict:
+    """Once, at the first read of a store that has no `installed` list (the upgrade to the vigil that keeps them
+    here): the references an older vigil kept only in the state folder are recorded in the store, as the yes records
+    were (`_move_records`): each installed job's spec digest and the launch agent, launcher and program hashes its
+    spec names, and the granted interpreter's tree hash, whose old file is deleted. The store is written also when
+    there was nothing to move, so from then on a spec without a record here starts nothing."""
+    from vigil import state
+
+    records = {k: v for k, v in records.items() if isinstance(v, dict)}
+    records["installed"] = {f"{sp['project']}/{sp['job']}": _installed_entry(sp) for sp in state.installed_specs()}
+    old = state.state_root().joinpath(*_OLD_TREE_SHA)
+    try:
+        sha = old.read_text().strip()
+    except OSError:
+        sha = ""
+    if sha and not isinstance(records.get("interpreter"), dict):
+        records["interpreter"] = {"granted_tree_sha": sha}
+    _write_records(records)
+    try:
+        old.unlink()
+    except OSError:
+        pass  # missing, or left where it is: it is never read again
+    return records
+
+
+def spec_digest(spec: dict) -> str:
+    """One sha over a spec as vigil writes it (its JSON, keys sorted): what the store records for it."""
+    import hashlib
+
+    return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
+
+
+def _installed_entry(spec: dict) -> dict:
+    from vigil.state import iso, now
+
+    return {"spec_sha": spec_digest(spec), "installed_sha": spec.get("installed_sha"),
+            "launcher_sha": spec.get("launcher_sha"), "programs": spec.get("programs"), "root": spec.get("root"),
+            "at": iso(now())}
+
+
+@_locked
+def record_installed(spec: dict) -> None:
+    """What vigil wrote for a job: its spec's digest, and the hashes of its launch agent, launcher and programs, which
+    `vigil start`, `vigil restart` and every fire compare against (`installed_record`). Written by vigil's own write
+    of the spec (`state.write_spec`), never from a spec read back that differs from its record."""
+    records = _read_records()
+    records.setdefault("installed", {})[f"{spec['project']}/{spec['job']}"] = _installed_entry(spec)
+    _write_records(records)
+
+
+def installed_record(name: str) -> dict | None:
+    """The record of what vigil wrote for project/job (`record_installed`), or None."""
+    rec = _read_records().get("installed", {}).get(name)
+    return rec if isinstance(rec, dict) else None
+
+
+@_locked
+def drop_installed(name: str) -> None:
+    records = _read_records()
+    if records.get("installed", {}).pop(name, None) is not None:
+        _write_records(records)
+
+
+def spec_unrecorded(spec: dict) -> str | None:
+    """Why a spec read from the state folder is not the one vigil wrote, None when it is: no record of the job in the
+    store, or a spec whose digest differs from the recorded one (a file changed outside vigil)."""
+    rec = installed_record(f"{spec.get('project')}/{spec.get('job')}")
+    if rec is None:
+        return "vigil has no record of installing it (its spec.json was not written by vigil)"
+    if rec.get("spec_sha") != spec_digest(spec):
+        return "its spec.json is not the one vigil wrote (changed outside vigil since)"
+    return None
+
+
+def interpreter_tree_sha() -> str | None:
+    """The hash `vigil python install` recorded over the granted interpreter's tree, or None."""
+    sha = _read_records().get("interpreter", {}).get("granted_tree_sha")
+    return sha if isinstance(sha, str) and sha else None
+
+
+@_locked
+def record_interpreter_tree_sha(sha: str | None) -> None:
+    """`vigil python install` records the granted tree's hash; `vigil python remove` drops it (None)."""
+    records = _read_records()
+    if sha:
+        records["interpreter"] = {"granted_tree_sha": sha}
+    else:
+        records.pop("interpreter", None)
+    _write_records(records)
 
 
 def trust_record(key: str, folder) -> dict | None:
@@ -433,6 +588,7 @@ def _write_records(records: dict) -> None:
     os.replace(tmp, p)
 
 
+@_locked
 def record_trust(key: str, folder, by: str, terminal: bool) -> None:
     """Record how an entry of `trusted_roots` or `follow_scripts` was given: on a terminal or not, when, by which
     command (trust, setup, apply, widen). Full trust is a person's yes on a terminal, so that entry may only say so."""
@@ -447,6 +603,7 @@ def record_trust(key: str, folder, by: str, terminal: bool) -> None:
     _write_records(records)
 
 
+@_locked
 def _drop_record(key: str, folder) -> None:
     records = _read_records()
     if records.get(key, {}).pop(_real(folder), None) is not None:
@@ -516,6 +673,7 @@ def allow_changed(rec: dict) -> bool:
     return any(_program_sha(f.get("real", "")) != f.get("sha") for f in (rec.get("files") or {}).values())
 
 
+@_locked
 def allow_program(argv: list[str], cwd: str | None = None) -> dict:
     """`vigil oncall allow [--in <folder>] <program> [args...]`: a person on a terminal says an on-call wake check
     added off a terminal may run exactly this command in this folder (`cwd`, the current one when None): the program
@@ -551,6 +709,7 @@ def allowed_programs() -> dict:
     return {k: v for k, v in _read_records().get("oncall_allow", {}).items() if isinstance(v, dict)}
 
 
+@_locked
 def remove_allowed(command: str) -> list[str]:
     """Take allowed commands off the list: a program alone takes every command of that program, a whole command (one
     shell line) that one only. The commands taken off, empty when none was there."""
@@ -609,6 +768,7 @@ def wake_allow_verdict(argv: list[str] | None, cwd: str | None = None) -> tuple[
     return None
 
 
+@_locked
 def record_kept_yes_how(name: str, root, what: str, by: str, terminal: bool, channels: list[str] | None = None,
                         given: dict | None = None) -> None:
     """How a kept session's yes (`what`: "session" or "remote") was given: on a terminal or not, when, by which
@@ -642,12 +802,14 @@ def trusted_files(root) -> dict | None:
     return rec if isinstance(rec, dict) else None
 
 
+@_locked
 def record_trusted_files(root, shas: dict) -> None:
     records = _read_records()
     records.setdefault("trusted_files", {})[str(root)] = dict(shas)
     _write_records(records)
 
 
+@_locked
 def record_stopped(name: str, root, by: str, legacy: bool = False) -> dict:
     """`vigil stop` of a long-lived job: who stopped it ("person": the gate's person-at-terminal answer at the stop;
     "session" otherwise) and when. `legacy`: inferred for a job an older vigil's stop left out of launchd."""
@@ -668,6 +830,7 @@ def stopped(name: str) -> dict | None:
     return rec if isinstance(rec, dict) and rec.get("by") in ("person", "session") else None
 
 
+@_locked
 def clear_stopped(name: str) -> bool:
     records = _read_records()
     if records.get("stopped", {}).pop(name, None) is None:
@@ -684,6 +847,7 @@ def kept_yes_given(name: str) -> dict | None:
     return given if isinstance(given, dict) else None
 
 
+@_locked
 def drop_kept_yes_how(name: str) -> None:
     records = _read_records()
     if records.get("kept_yes", {}).pop(name, None) is not None:

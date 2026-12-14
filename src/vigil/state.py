@@ -130,8 +130,26 @@ def read_spec(project: str, job: str) -> dict | None:
     return spec if spec is not None and _spec_is_its_own(spec, project, job) else None
 
 
-def write_spec(spec: dict) -> None:
-    write_json(job_dir(spec["project"], spec["job"]) / "spec.json", spec)
+def write_spec(spec: dict, fresh: bool = False) -> None:
+    """Write a job's spec, and record its digest and hashes in the config folder's record store
+    (`config.record_installed`), which `vigil start`, `vigil restart` and every fire compare against. `fresh`: a spec
+    built from the job file (apply's install, a settings change): recorded always. Any other write changes a spec read
+    from the state folder, and is recorded only when the file there now is the one vigil recorded (or there is no
+    file and no record): a spec changed outside vigil is never recorded by a write that read it back, so the job stays
+    refused until an apply writes it fresh."""
+    from vigil import config
+
+    with config._records_lock():
+        path = job_dir(spec["project"], spec["job"]) / "spec.json"
+        name = f"{spec['project']}/{spec['job']}"
+        ok = fresh
+        if not ok:
+            on_disk = read_json(path)
+            ok = (config.installed_record(name) is None if on_disk is None and not path.exists()
+                  else on_disk is not None and config.spec_unrecorded(on_disk) is None)
+        write_json(path, spec)
+        if ok:
+            config.record_installed(spec)
 
 
 def mark_done(project: str, job: str) -> dict | None:
@@ -145,10 +163,13 @@ def mark_done(project: str, job: str) -> dict | None:
 
 
 def remove_spec(project: str, job: str) -> None:
+    from vigil import config
+
     try:
         (job_dir(project, job) / "spec.json").unlink()
     except FileNotFoundError:
         pass
+    config.drop_installed(f"{project}/{job}")
 
 
 def read_heartbeat(project: str, job: str) -> dict:

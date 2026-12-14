@@ -887,7 +887,7 @@ def install(spec: dict, plist: bytes | None = None) -> None:
     # it names the project's folder and command; the scheduler reads it as this user: private from the first byte
     backend.write_installed(spec["label"], plist)
     state.write_spec(_stamped(spec, installed_sha=backend.sha(plist), launcher_sha=_launcher_sha(spec),
-                              applied_at=state.iso(state.now())))
+                              applied_at=state.iso(state.now())), fresh=True)
     backend.load(spec["label"])
 
 
@@ -954,11 +954,13 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
         elif c.action == "settings":
             backend.write_launcher(c.spec)
             old = state.read_spec(c.project, c.job) or {}
-            spec = _stamped(c.spec, installed_sha=old.get("installed_sha"), launcher_sha=_launcher_sha(c.spec),
+            # the launch agent on disk is the one this plan renders (a settings change leaves it as it is): its sha
+            # is taken from those bytes, never from the spec in the state folder
+            spec = _stamped(c.spec, installed_sha=backend.sha(c.new_plist), launcher_sha=_launcher_sha(c.spec),
                             applied_at=old.get("applied_at") or state.iso(state.now()))
             if old.get("applied_by"):
                 spec["applied_by"] = old["applied_by"]  # a settings change keeps who applied the job
-            state.write_spec(spec)
+            state.write_spec(spec, fresh=True)
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
             # the plist only names the launcher, so launchd sees no change: a process that runs all the time keeps
             # the old command until it is restarted; owner or why alone change words, not the command. The restart
@@ -987,6 +989,16 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
 
             if spec_unreadable(old):
                 full.update(c.spec)
+            if old and config.spec_unrecorded(old):
+                # changed outside vigil, or never recorded in the config folder: written again from the job file, as
+                # the plan judged it, with the hashes of what is installed; only an undo or a one-off's run carries
+                # over, which can only hold the job
+                old = _stamped(c.spec, installed_sha=backend.sha(c.new_plist), launcher_sha=_launcher_sha(c.spec),
+                               applied_at=old.get("applied_at") or state.iso(state.now()),
+                               **{k: old[k] for k in ("held", "done_at", "applied_by") if old.get(k)})
+                backend.write_launcher(c.spec)
+                state.write_spec(old, fresh=True)
+                full = {}
             if full:
                 old = _stamped(old, **full)
                 state.write_spec(old)
