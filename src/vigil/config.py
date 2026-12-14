@@ -449,6 +449,11 @@ def allowed_command(rec: dict) -> str:
     return shlex.join([rec.get("path", "?"), *rec["args"]]) if isinstance(rec.get("args"), list) else rec.get("path", "?")
 
 
+def _allow_line(command: str, cwd: str) -> str:
+    """The command a person types to allow `command` for a wake check that runs in `cwd`."""
+    return f"vigil oncall allow --in {shlex.quote(short(cwd))} {command}"
+
+
 def allow_changed(rec: dict) -> bool:
     """Whether the program or a file named among the arguments of an allow record differs from what was allowed."""
     if _program_sha(rec.get("path", "")) != rec.get("sha"):
@@ -456,23 +461,28 @@ def allow_changed(rec: dict) -> bool:
     return any(_program_sha(f.get("real", "")) != f.get("sha") for f in (rec.get("files") or {}).values())
 
 
-def allow_program(argv: list[str]) -> dict:
-    """`vigil oncall allow <program> [args...]`: a person on a terminal says an on-call wake check added off a terminal
-    may run exactly this command: the program as the file it is now, these arguments in this order, and every file
-    among them as it is now. Another argument, or a changed file, is not covered. The caller has made sure of the
-    terminal; the record says so. Returns the record; raises ConfigError for a program that is not there."""
+def allow_program(argv: list[str], cwd: str | None = None) -> dict:
+    """`vigil oncall allow [--in <folder>] <program> [args...]`: a person on a terminal says an on-call wake check
+    added off a terminal may run exactly this command in this folder (`cwd`, the current one when None): the program
+    as the file it is now, these arguments in this order, and every file among them (a relative one in the folder) as
+    it is now. Another argument, another folder (`python3 -m x` and `make` take their code from it), or a changed file
+    is not covered. The caller has made sure of the terminal; the record says so. Returns the record; raises
+    ConfigError for a program or folder that is not there."""
     program, *args = list(argv) or [""]
-    path = _program_path(program)
+    folder = os.path.realpath(expand(cwd) if cwd else os.getcwd())
+    if not os.path.isdir(folder):
+        raise ConfigError(f"{cwd}: no such folder")
+    path = _program_path(program, folder)
     sha = _program_sha(path) if path else None
     if not path or not sha:
         raise ConfigError(f"{program}: no such program (a path, or a name on the PATH a job runs with)")
     from vigil.state import iso, now
 
     records = _read_records()
-    rec = {"path": path, "real": os.path.realpath(path), "sha": sha, "args": list(args),
-           "files": _arg_files(args, None), "at": iso(now()), "terminal": True, "by": "oncall allow"}
+    rec = {"path": path, "real": os.path.realpath(path), "sha": sha, "args": list(args), "cwd": folder,
+           "files": _arg_files(args, folder), "at": iso(now()), "terminal": True, "by": "oncall allow"}
     have = records.setdefault("oncall_allow", {})
-    key = shlex.join([path, *args])
+    key = f"{shlex.join([path, *args])} (in {folder})"
     if not args and isinstance(have.get(path), dict) and not isinstance(have[path].get("args"), list):
         have.pop(path)  # the program-only record of an earlier vigil is replaced by the one it now covers
     have[key] = rec
@@ -500,7 +510,7 @@ def remove_allowed(command: str) -> list[str]:
     path = _program_path(argv[0]) or os.path.normpath(expand(argv[0]))
     real = os.path.realpath(path)
     gone = [k for k, r in have.items() if isinstance(r, dict) and (r.get("path") == path or r.get("real") == real)
-            and (len(argv) == 1 or r.get("args") == argv[1:])]
+            and (len(argv) == 1 or r.get("args") == argv[1:])]  # in every folder it was allowed for
     gone += [k for k in (command, expand(command)) if k in have and k not in gone]
     for k in gone:
         have.pop(k)
@@ -510,32 +520,37 @@ def remove_allowed(command: str) -> list[str]:
 
 
 def wake_allow_verdict(argv: list[str] | None, cwd: str | None = None) -> tuple[str, str] | None:
-    """Whether a record made on a terminal covers the command a wake check runs: None when `vigil oncall allow` allowed
-    exactly this argv (the program's path, every argument in order) and neither the program's file nor a file among
-    the arguments changed since; else (the command, why) in words."""
+    """Whether a record made on a terminal covers the command a wake check runs in `cwd`: None when `vigil oncall
+    allow` allowed exactly this argv (the program's path, every argument in order) in this folder, and neither the
+    program's file nor a file among the arguments changed since; else (the command, why) in words."""
     if not argv:
         return None
-    path = _program_path(argv[0], cwd) or os.path.normpath(argv[0])
+    folder = os.path.realpath(cwd or os.getcwd())
+    path = _program_path(argv[0], folder) or os.path.normpath(argv[0])
     args = list(argv[1:])
     command = shlex.join([path, *args])
+    again = f"run `{_allow_line(command, folder)}` on a terminal"
     real = os.path.realpath(path)
     mine = [r for r in allowed_programs().values() if r.get("path") == path or r.get("real") == real]
-    rec = next((r for r in mine if r.get("args") == args), None)
+    same = [r for r in mine if r.get("args") == args]
+    rec = next((r for r in same if r.get("cwd") == folder), None)
     if rec is None:
         if any(not isinstance(r.get("args"), list) for r in mine):
-            return command, (f"{path} was allowed as a program alone, which no longer covers a wake check: run "
-                             f"`vigil oncall allow {command}` on a terminal to allow this whole command")
-        return command, (f"its wake command `{command}` was never allowed on a terminal: run "
-                         f"`vigil oncall allow {command}` on a terminal")
+            return command, (f"{path} was allowed as a program alone, which no longer covers a wake check: {again} "
+                             "to allow this whole command")
+        if same:
+            where = ", ".join(sorted(short(r["cwd"]) for r in same if r.get("cwd"))) or "no folder named"
+            return command, (f"its wake command `{command}` was allowed in another folder ({where}), not in "
+                             f"{short(folder)}, where it runs: {again}")
+        return command, f"its wake command `{command}` was never allowed on a terminal: {again}"
     if _program_sha(path) != rec.get("sha"):
-        return command, (f"the wake program changed since it was allowed: run `vigil oncall allow {command}` on a "
-                         "terminal")
-    now_files = _arg_files(args, cwd)
+        return command, f"the wake program changed since it was allowed: {again}"
+    now_files = _arg_files(args, folder)
     then = rec.get("files") or {}
     for i in sorted(set(now_files) | set(then), key=int):
         if now_files.get(i) != then.get(i):
             return command, (f"the wake program changed since it was allowed (its argument {args[int(i)]} is not the "
-                             f"file it was): run `vigil oncall allow {command}` on a terminal in {short(cwd or '.')}")
+                             f"file it was): {again}")
     return None
 
 

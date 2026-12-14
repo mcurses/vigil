@@ -1533,8 +1533,12 @@ def cmd_oncall(args) -> int:
         if (args.list or args.remove) and args.program:
             print("vigil: oncall allow: --list and --remove take no command after them", file=sys.stderr)
             return 2
+        if args.cwd and (args.list or args.remove):
+            print("vigil: oncall allow: --in names the folder of a command to allow; --list and --remove take every "
+                  "folder", file=sys.stderr)
+            return 2
         return oncall.allow(args.program, list_only=args.list, remove_program=args.remove, as_json=args.json,
-                            args=args.args)
+                            args=args.args, cwd=args.cwd)
     try:
         return oncall.add(args.folder, args.name, args.brief, channels=args.channel, wake_check=args.wake_check,
                           mode=args.mode, profile=args.profile, sleep_after=args.sleep_after,
@@ -1767,6 +1771,9 @@ def main(argv: list[str] | None = None) -> int:
     how.add_argument("--remove", metavar="COMMAND",
                      help="take a command off the allowed list (a program alone: every command of it)")
     q.add_argument("--json", action="store_true", help="with --list: as JSON")
+    q.add_argument("--in", dest="cwd", metavar="FOLDER",
+                   help="the folder the wake check runs in (the on-call session's folder); the current one by default. "
+                        "Comes before the program")
     q.set_defaults(fn=cmd_oncall)
     p = with_file(sub.add_parser("undo", help="by the person, on a terminal: stop a job and hold it (\"undone by the "
                                               "person\"), so the tick does not load it again; the repository is not "

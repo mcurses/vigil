@@ -310,10 +310,13 @@ keeps and changes nothing; to share a job, move its entry into the repository's 
 does not follow vigil's on-call folder.
 
 A wake check is a command the tick runs as you. Off a terminal (`--yes` from a session), `oncall add` keeps one only
-when its whole command is one you allowed on a terminal: `vigil oncall allow <program> [args...]` (or `vigil oncall
-allow -- <program> [args...]`) resolves the program (a path, or a name on the PATH a job runs with), hashes its file,
-and records the path and sha, the exact arguments in order, and the sha of every file among the arguments, in
-`trust-records.json` in vigil's state folder. A wake check passes only when its argv equals an allowed one exactly:
+when its whole command is one you allowed on a terminal for its folder: `vigil oncall allow [--in <folder>] <program>
+[args...]` (or `vigil oncall allow [--in <folder>] -- <program> [args...]`) resolves the program (a path, or a name on
+the PATH a job runs with), hashes its file, and records the folder the check runs in (`--in`, the current folder by
+default), the path and sha, the exact arguments in order, and the sha of every file among the arguments, in
+`trust-records.json` in vigil's state folder. A wake check passes only when it runs in that folder and its argv equals
+an allowed one exactly (`python3 -m mailcheck` or `make check` take their code from the folder, so an allow for one
+folder covers no other):
 allowing `python3 ~/bin/has-mail.py` does not allow `python3 -c ...`, and each command with other arguments needs its
 own allow. An allow recorded by the first 0.7.60 builds (the program alone) covers no wake check; `--list` names it
 and says to allow the whole command again. Any other wake check is left out, and the job is added without one: it
@@ -743,7 +746,7 @@ so which jobs a change touched cannot be told.
 | `vigil oncall add <folder> --name N --brief TEXT [--channel SPEC]... [--wake-check CMD] [--mode default\|plan\|acceptEdits] [--profile P] [--sleep-after 3d] [--print \| --yes]` | keeps a session on call in the folder from vigil's own job file and loads it; writes nothing into the folder (see On-call agents). Exit 1 with one stderr line when it may not load without a terminal (`--yes` covers `default` and `plan` only) |
 | `vigil oncall list [--json]` | the on-call sessions, their folder and state |
 | `vigil oncall remove <name>` | unloads an on-call session and deletes its job and brief, without a question |
-| `vigil oncall allow <program> [args...] \| --list [--json] \| --remove <program or command>` | on a terminal only: lets an on-call wake check added off a terminal run exactly this command (path, sha, the arguments in order and the sha of each file among them recorded) while those files stay unchanged; `--list` and `--remove` work anywhere |
+| `vigil oncall allow [--in <folder>] <program> [args...] \| --list [--json] \| --remove <program or command>` | on a terminal only: lets an on-call wake check added off a terminal run exactly this command in this folder (the folder, path, sha, the arguments in order and the sha of each file among them recorded) while those files stay unchanged; `--list` and `--remove` work anywhere |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.

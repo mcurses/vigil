@@ -4,7 +4,7 @@
           [--mode default|plan|acceptEdits] [--profile P] [--sleep-after 3d] (--print | --yes)
     vigil oncall list [--json]
     vigil oncall remove <name>
-    vigil oncall allow <program> [args...] | --list | --remove <program or command>
+    vigil oncall allow [--in <folder>] <program> [args...] | --list | --remove <program or command>
 
 The jobs live in `<config dir>/oncall/vigil/jobs.toml` (project `oncall`), each brief in
 `<config dir>/oncall/briefs/<name>/brief.md`; a job's `cwd` is the person's folder, and nothing is written there or
@@ -198,13 +198,15 @@ def _hold(spec: dict) -> str | None:
     return applymod._held(spec, None) or applymod._local_held(spec, None)
 
 
-def by_hand_words(name: str, unallowed: tuple[str, str]) -> str:
-    """The sheet's words for an on-call session added off a terminal whose wake check no terminal's record covers."""
+def by_hand_words(name: str, unallowed: tuple[str, str], folder: str) -> str:
+    """The sheet's words for an on-call session added off a terminal whose wake check no terminal's record covers;
+    `folder`, the session's, where the check runs."""
     command, why = unallowed
     if why.startswith("the wake program changed"):
         return f"{why}; until then it wakes only by hand (`vigil run {PROJECT}/{name}`)"
-    return (f"it wakes only by hand (`vigil run {PROJECT}/{name}`) until `vigil oncall allow {command}` (the whole "
-            "command, its arguments included) was run once on a terminal and the job added again with its wake check")
+    return (f"it wakes only by hand (`vigil run {PROJECT}/{name}`) until `{config._allow_line(command, folder)}` (the "
+            "whole command, its arguments included, in the folder it runs in) was run once on a terminal and the job "
+            "added again with its wake check")
 
 
 def _look_back(spec: dict) -> None:
@@ -270,7 +272,7 @@ def screen(spec: dict, raw: dict, verbose: bool = False, asking: bool = True, pr
         unallowed = config.wake_allow_verdict(spec["wake_check"], spec.get("cwd")) if printing else None
         if unallowed:
             s.note(consent.plain_text(f"With --yes off a terminal it is added without this wake check: "
-                                      f"{by_hand_words(spec['job'], unallowed)}.", 600))
+                                      f"{by_hand_words(spec['job'], unallowed, spec['cwd'])}.", 600))
     if printing:
         s.note(SHARE_LINE)
     s.line()
@@ -369,17 +371,17 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
         print(line)
     print(f"on call: {PROJECT}/{name} in {config.short(folder)}; join it with `vigil attach {PROJECT}/{name}`")
     if unallowed:
-        print(f"no wake check: {by_hand_words(name, unallowed)}")
+        print(f"no wake check: {by_hand_words(name, unallowed, str(folder))}")
     return 0
 
 
 # --- allow ------------------------------------------------------------------------------------------------------------
 
 def allow(program: str | None = None, list_only: bool = False, remove_program: str | None = None,
-          as_json: bool = False, tty: bool | None = None, args: list[str] | None = None) -> int:
-    """`vigil oncall allow <program> [args...]`, on a terminal only: the one command an on-call wake check added off a
-    terminal may run, exactly: the program as the file it is now (resolved, hashed), these arguments in this order, and
-    every file among them as it is now. `--list` and `--remove <program or command>` work anywhere: one reads, the
+          as_json: bool = False, tty: bool | None = None, args: list[str] | None = None, cwd: str | None = None) -> int:
+    """`vigil oncall allow [--in <folder>] <program> [args...]`, on a terminal only: the one command an on-call wake
+    check added off a terminal may run, exactly: in this folder (`cwd`, the current one by default), the program as
+    the file it is now (resolved, hashed), these arguments in this order, and every file among them as it is now. `--list` and `--remove <program or command>` work anywhere: one reads, the
     other narrows."""
     if list_only:
         have = config.allowed_programs()
@@ -393,7 +395,12 @@ def allow(program: str | None = None, list_only: bool = False, remove_program: s
                 print(f"{command}  allowed {rec.get('at')} as a program alone: covers no wake check now; allow the "
                       "whole command again (`vigil oncall allow <program> [args...]`)")
                 continue
-            print(f"{command}  sha256 {str(rec.get('sha'))[:12]}  allowed {rec.get('at')}"
+            if not rec.get("cwd"):
+                print(f"{command}  allowed {rec.get('at')} with no folder: covers no wake check now; allow it again "
+                      "in the folder its wake check runs in (`vigil oncall allow --in <folder> <program> [args...]`)")
+                continue
+            print(f"{command}  in {visible(config.short(rec['cwd']), one_line=True)}  sha256 {str(rec.get('sha'))[:12]}"
+                  f"  allowed {rec.get('at')}"
                   + ("  (changed since: not allowed until allowed again)" if config.allow_changed(rec) else ""))
         return 0
     if remove_program:
@@ -412,15 +419,16 @@ def allow(program: str | None = None, list_only: bool = False, remove_program: s
               f"({config.NOT_A_TERMINAL})", file=sys.stderr)
         return 1
     try:
-        rec = config.allow_program([program or "", *(args or [])])
+        rec = config.allow_program([program or "", *(args or [])], cwd)
     except config.ConfigError as e:
         print(f"vigil: oncall allow: {visible(e, one_line=True)}", file=sys.stderr)
         return 1
     print(f"allowed `{visible(config.allowed_command(rec), one_line=True)}` (sha256 {rec['sha'][:12]}"
           + (f", and of {len(rec['files'])} file{'s' if len(rec['files']) != 1 else ''} among its arguments"
              if rec["files"] else "")
-          + "): an on-call wake check added off a terminal may run exactly this command, with these arguments, while "
-            "its files stay as they are now; other arguments or a changed file are asked again here")
+          + f") in {visible(config.short(rec['cwd']), one_line=True)}: an on-call wake check added off a terminal may "
+            "run exactly this command, with these arguments, in this folder, while its files stay as they are now; "
+            "other arguments, another folder or a changed file are asked again here")
     return 0
 
 

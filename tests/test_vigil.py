@@ -10455,7 +10455,7 @@ class OncallTests(unittest.TestCase):
     def allow(self, program, *args) -> int:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            return self.oncall.allow(str(program), tty=True, args=list(args))
+            return self.oncall.allow(str(program), tty=True, args=list(args), cwd=str(self.shop))
 
     def test_yes_adds_the_job_to_vigils_own_file_and_nothing_to_the_folder(self):
         before = self.folder_snapshot()
@@ -10642,8 +10642,9 @@ class OncallTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         flat = " ".join(out.split())
         self.assertIn("no wake check: it wakes only by hand (`vigil run oncall/mail`) until "
-                      "`vigil oncall allow /bin/ksh -c", flat)
-        self.assertIn("(the whole command, its arguments included) was run once on a terminal", flat)
+                      f"`vigil oncall allow --in {config.short(str(os.path.realpath(self.shop)))} /bin/ksh -c", flat)
+        self.assertIn("(the whole command, its arguments included, in the folder it runs in) was run once on a "
+                      "terminal", flat)
         spec = state.read_spec("oncall", "mail")
         self.assertIsNone(spec.get("wake_check"))
         self.assertNotIn("wake_check", self.oncall._read()["mail"])
@@ -10668,7 +10669,7 @@ class OncallTests(unittest.TestCase):
         self.assertIn("only a person on a terminal", err.getvalue())
         self.assertEqual(config.allowed_programs(), {})
         self.assertEqual(self.allow(tool, "watch", "--once"), 0)
-        rec = config.allowed_programs()[f"{tool} watch --once"]
+        rec = config.allowed_programs()[f"{tool} watch --once (in {os.path.realpath(self.shop)})"]
         self.assertEqual((rec["terminal"], rec["sha"]), (True, hashlib.sha256(tool.read_bytes()).hexdigest()))
         code, out, err = self.add(wake_check=f"{tool} watch --once")
         self.assertEqual(code, 0, err)
@@ -10749,9 +10750,10 @@ class OncallTests(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(cli.main(["oncall", "allow", "--list"]), 0)
         text = out.getvalue()
-        self.assertIn(f"/bin/sh {script}  sha256", text)
+        shop = config.short(str(os.path.realpath(self.shop)))
+        self.assertIn(f"/bin/sh {script}  in {shop}  sha256", text)
         self.assertIn("changed since", text)
-        self.assertIn("/bin/sh  sha256", text)  # the program alone, no arguments: covers only `/bin/sh` itself
+        self.assertIn(f"/bin/sh  in {shop}  sha256", text)  # the program alone, no arguments: covers only `/bin/sh` itself
         # a record written by the program-only allow (no "args") matches nothing and --list says so
         records = config._read_records()
         records["oncall_allow"] = {"/bin/sh": {"path": "/bin/sh", "real": os.path.realpath("/bin/sh"),
@@ -10777,6 +10779,56 @@ class OncallTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cli.main(["oncall", "allow", "--remove", "/bin/sh"]), 0)
         self.assertEqual(config.allowed_programs(), {})
+
+    def test_an_allow_binds_the_folder_the_wake_check_runs_in(self):
+        """The security critic, 2026-12-14 (seventh), finding 4: an allow bound the words and files of a command but
+        not the folder it runs in, so `python3 -m mailcheck` allowed for one folder ran another folder's mailcheck.py.
+        The allow records the folder (`--in`, the current one by default); a wake check in another folder is not
+        covered, and a record without a folder covers nothing."""
+        from vigil import cli, config, wake
+
+        other = self.tmp / "other"
+        other.mkdir()
+        for d in (self.shop, other):
+            (d / "check.sh").write_text("exit 1\n")
+        self.assertEqual(self.allow("/bin/sh", "check.sh"), 0)  # in the shop
+        self.assertIsNone(config.wake_allow_verdict(["/bin/sh", "check.sh"], str(self.shop)))
+        why = config.wake_allow_verdict(["/bin/sh", "check.sh"], str(other))[1]
+        self.assertIn("was allowed in another folder", why)
+        self.assertIn(f"vigil oncall allow --in {config.short(str(os.path.realpath(other)))} /bin/sh check.sh", why)
+        # an on-call job added off a terminal in the other folder gets no wake check
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            code = self.oncall.add(other, "mail", "answer the mail", mode="default", profile="alpha", yes=True,
+                                   tty=False, ask=lambda _p="": "n", wake_check="/bin/sh check.sh", sleep_after="1s")
+        self.assertEqual(code, 0)
+        self.assertIsNone(state.read_spec("oncall", "mail").get("wake_check"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.oncall.remove("mail"), 0)
+        # in the shop it is kept, and the tick's check holds when the installed spec runs elsewhere
+        code, out, err = self.add(wake_check="/bin/sh check.sh", sleep_after="1s")
+        self.assertEqual(code, 0, err)
+        spec = state.read_spec("oncall", "mail")
+        self.assertEqual(["/bin/sh", "check.sh"], spec["wake_check"])
+        self.assertIsNone(wake.off_terminal_allow(spec))
+        self.assertIn("another folder", wake.off_terminal_allow(dict(spec, cwd=str(other))))
+        # --in names the folder; --list shows it; a record with no folder (an earlier build's) covers nothing
+        with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["oncall", "allow", "--in", str(other), "/bin/sh", "check.sh"]), 0)
+        self.assertIsNone(config.wake_allow_verdict(["/bin/sh", "check.sh"], str(other)))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["oncall", "allow", "--list"]), 0)
+        self.assertIn(f"/bin/sh check.sh  in {config.short(str(os.path.realpath(other)))}  sha256", out.getvalue())
+        records = config._read_records()
+        for rec in records["oncall_allow"].values():
+            rec.pop("cwd")
+        config._write_records(records)
+        self.assertIsNotNone(config.wake_allow_verdict(["/bin/sh", "check.sh"], str(self.shop)))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["oncall", "allow", "--list"]), 0)
+        self.assertIn("with no folder: covers no wake check now", out.getvalue())
 
     def test_channels_under_yes_record_how_the_yes_was_given_and_the_look_back_names_it_once(self):
         """The security critic, 2026-12-14 (fifth), finding 2, as ruled: `--channel` under `--yes` stays allowed in
