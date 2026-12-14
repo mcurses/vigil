@@ -374,6 +374,8 @@ def _after_rows(s, plan, done: list[str], home: str | None) -> int:
             s.result("same", name, f"done: {plain_text(c.detail, 600)}", name_width=width)
         if "restarted" in said:
             s.detail(said["restarted"])
+        if "processes" in said:  # what a removal ended, or what a replaced job's earlier runs keep running
+            s.detail(plain_text(said["processes"], 600))
         loaded += c.action in ("add", "update", "settings", "remove")
     for line in done:
         if line.startswith("launcher"):
@@ -920,7 +922,7 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
         if j.get("cause") and (j["state"] in ("failing", "failed") or statusmod.asleep(j)):
             print(f"cause: {j['project']}/{j['job']}: {j['cause']}")
-    for line in _leftover_lines(data):  # processes earlier runs left running, out of reach of stop and the group kill
+    for line in _leftover_lines(data):  # processes earlier runs left running, out of reach of the group kill (vigil stop ends them)
         print(line)
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
@@ -1492,8 +1494,12 @@ def cmd_oncall(args) -> int:
 
 
 def cmd_stop(args) -> int:
+    from vigil import stopping
+
     spec = _resolve_spec(args.job, args.file)
-    print(f"{spec['project']}/{spec['job']}: {runner.stop_job(spec)}")
+    name = f"{spec['project']}/{spec['job']}"
+    # what it ends is said first, and ended without a question: the person asked for the stop
+    print(f"{name}: {stopping.stop(spec, tell=lambda line: print(f'{name}: {line}', flush=True))}")
     return 0
 
 
@@ -1659,8 +1665,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=1, help="show the last N runs")
     p.add_argument("--list", action="store_true", help="list log files")
     p.set_defaults(fn=cmd_logs)
-    p = with_file(sub.add_parser("stop", help="stop a job's current run (a keepalive job is also unloaded, "
-                                              "or launchd would restart it; vigil apply brings it back)"))
+    p = with_file(sub.add_parser("stop", help="stop a job's current run and end the processes its runs started "
+                                              "(found by their marker; leaves_running = true lists them instead); a "
+                                              "keepalive job is also unloaded, or launchd would restart it; vigil "
+                                              "apply brings it back"))
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_stop)
     p = sub.add_parser("attach", help="join a kept session (an agent job with keepalive = true) on this terminal; "
