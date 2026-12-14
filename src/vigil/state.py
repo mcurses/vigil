@@ -105,13 +105,12 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def read_json(path: Path) -> dict | None:
-    """The JSON object in the file; None when it is missing, unreadable, or JSON that is not an object (a list or a
-    number in a state file would stop every reader that asks it for a key)."""
+    """The JSON object in the file; None when it is missing, unreadable (any OSError, bytes that are not UTF-8, JSON
+    that does not parse: all ValueError), or JSON that is not an object (a list or a number in a state file would stop
+    every reader that asks it for a key). A job's own script can write its heartbeat: no byte in it may stop a reader."""
     try:
-        data = json.loads(path.read_text())
-    except FileNotFoundError:
-        return None
-    except json.JSONDecodeError:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
         return None
     return data if isinstance(data, dict) else None
 
@@ -153,9 +152,20 @@ def remove_spec(project: str, job: str) -> None:
 
 
 def read_heartbeat(project: str, job: str) -> dict:
-    """The job's heartbeat; {} when missing, unreadable, or JSON that is not an object (a list or a number in the file
-    would stop status and both feeds)."""
-    return read_json(job_dir(project, job) / "heartbeat.json") or {}
+    """The job's heartbeat; {} when missing or JSON that is not an object (a list or a number in the file would stop
+    status and both feeds). A file that is there and cannot be read as JSON (a byte that is not UTF-8, say) reads as
+    {"unreadable": why}: status shows that job unreadable and every other job as it is; the next write replaces it."""
+    path = job_dir(project, job) / "heartbeat.json"
+    data = read_json(path)
+    if data is not None:
+        return data
+    try:
+        json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        return {"unreadable": f"its heartbeat {path} cannot be read: {type(e).__name__}"}
+    return {}
 
 
 # heartbeat fields no code reads any more, dropped at the next write: channel and last_usage_delta (retired in
@@ -166,6 +176,7 @@ RETIRED_HEARTBEAT = ("channel", "last_usage_delta", "last_skip", "current_log", 
 
 def update_heartbeat(project: str, job: str, **fields) -> dict:
     hb = read_heartbeat(project, job)
+    hb.pop("unreadable", None)  # a heartbeat that could not be read is replaced, not carried on
     hb.update(fields)
     for k in RETIRED_HEARTBEAT:
         hb.pop(k, None)

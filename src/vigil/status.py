@@ -46,6 +46,9 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
     if spec.get("unreadable"):
         return _blank(project, job, "unreadable", error=spec["unreadable"])
     try:
+        bad = state.read_heartbeat(project, job).get("unreadable")
+        if bad:  # one job's heartbeat, which its own script can write, marks that job and no other
+            return _blank(project, job, "unreadable", label=spec.get("label"), kind=spec.get("kind"), error=bad)
         row = _job_status(spec, loaded, now)
         row["interpreter"] = interpreter(project, job)
         row["add_dirs"] = (spec.get("agent") or {}).get("add_dirs") if isinstance(spec.get("agent"), dict) else None

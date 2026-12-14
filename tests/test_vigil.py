@@ -16449,3 +16449,36 @@ class ConsentGateTests(unittest.TestCase):
                 code, said = self.main(*argv)
                 self.assertIn(code, (0, 1), (argv, said))
                 self.assertNotIn("asked the gate", said, argv)
+
+
+class HeartbeatBytesTests(unittest.TestCase):
+    """Security report 2026-12-14 (8), finding 5: one byte that is not UTF-8 in a heartbeat (which a job's own script
+    can write) stopped `vigil status` for every job, and that job's runs, with a UnicodeDecodeError."""
+
+    setUp = ConsentGateTests.setUp
+    file, install_by_hand, main = ConsentGateTests.file, ConsentGateTests.install_by_hand, ConsentGateTests.main
+    JOBS = ConsentGateTests.JOBS
+
+    def test_a_bad_byte_in_a_heartbeat_marks_that_job_unreadable_and_the_rest_show(self):
+        self.install_by_hand("untrusted")
+        hb = state.job_dir("untrusted", "backup") / "heartbeat.json"
+        hb.parent.mkdir(parents=True, exist_ok=True)
+        hb.write_bytes(b"\xff")
+        self.assertIn("unreadable", state.read_heartbeat("untrusted", "backup"))
+        code, said = self.main("status", "--json")
+        self.assertEqual(code, 0, said)
+        rows = {f"{j['project']}/{j['job']}": j for j in json.loads(said)["jobs"]}
+        self.assertEqual(rows["untrusted/backup"]["state"], "unreadable")
+        self.assertNotEqual(rows["untrusted/keep"]["state"], "unreadable")
+        code, said = self.main("status")
+        self.assertEqual(code, 0, said)
+        self.assertIn("untrusted/keep", said)
+        # the next write replaces it; the bad byte is not carried on
+        state.update_heartbeat("untrusted", "backup", last_result="ok")
+        self.assertEqual(state.read_heartbeat("untrusted", "backup").get("last_result"), "ok")
+        self.assertNotIn("unreadable", state.read_heartbeat("untrusted", "backup"))
+        # the same byte at the start of a spec: that job unreadable, the rest show
+        spec = state.job_dir("untrusted", "keep") / "spec.json"
+        spec.write_bytes(b"\xff" + spec.read_bytes())
+        code, said = self.main("status", "--json")
+        self.assertEqual(code, 0, said)
