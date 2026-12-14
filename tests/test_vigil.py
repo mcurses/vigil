@@ -1299,6 +1299,114 @@ class ApplyTests(unittest.TestCase):
         c = applymod.plan(self.jobs(self.JOB.format(every="1m") + "timeout = \"5m\"\n")).changes[0]
         self.assertTrue(c.runs_new_code)
 
+    def _forced_off_terminal(self, *flags, tty=False, answer="y"):
+        """`vigil apply --force` in this folder, trusted on a terminal, run off a terminal (or on one with `tty`)."""
+        import contextlib
+        import io
+
+        from vigil import config
+        from vigil.cli import main
+
+        if not config.consented(self.proj):
+            config.add_trusted(self.proj, "test", True)
+        err = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=tty), \
+                mock.patch("builtins.input", return_value=answer), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml"), "--force", *flags])
+        return code, err.getvalue()
+
+    def _install_from_another_folder(self) -> Path:
+        """demo/tick installed from another folder, by hand (a person's terminal apply there); that folder has no trust."""
+        other = (self.tmp / "other").resolve()
+        (other / "vigil").mkdir(parents=True)
+        (other / "tick.sh").write_text("echo other\n")
+        (other / "vigil" / "jobs.toml").write_text(textwrap.dedent(self.JOB.format(every="1h")))
+        applymod.execute(applymod.plan(load(other / "vigil" / "jobs.toml")))
+        self.assertEqual(state.read_spec("demo", "tick")["root"], str(other))
+        return other
+
+    def test_force_off_a_terminal_does_not_take_over_a_job_installed_from_another_folder(self):
+        """The security critic, 2026-12-14: `--force` was honoured off a terminal. In a trusted folder a session's
+        `vigil apply --yes --force` took over a job another folder's consent covers (the same project name), and
+        loaded its own command under it. It is refused with one line naming the terminal command; on a terminal the
+        person's --force still takes it over."""
+        other = self._install_from_another_folder()
+        launcher = backend.launcher_path("demo", "tick").read_bytes()
+        self.jobs(self.JOB.format(every="1m"))
+        for flags in ((), ("--yes",)):
+            with self.subTest(flags=flags):
+                code, err = self._forced_off_terminal(*flags)
+                self.assertEqual(code, 1, err)
+                self.assertIn(f"installed from {other}", err)
+                self.assertIn("`vigil apply --force`", err)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)  # one line
+                self.assertIn("on a terminal", err)
+                self.assertEqual(state.read_spec("demo", "tick")["root"], str(other))
+                self.assertEqual(backend.launcher_path("demo", "tick").read_bytes(), launcher)
+        code, err = self._forced_off_terminal(tty=True)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(state.read_spec("demo", "tick")["root"], str(self.proj.resolve()))
+
+    def test_force_off_a_terminal_does_not_remove_a_job_installed_from_another_folder(self):
+        """A removal runs no new code, so it was not even asked about: `vigil apply --force` off a terminal, in a
+        trusted folder whose job file borrows the project name, removed the other folder's job."""
+        other = self._install_from_another_folder()
+        label = state.read_spec("demo", "tick")["label"]
+        self.jobs('project = "demo"\n')
+        code, err = self._forced_off_terminal()
+        self.assertEqual(code, 1, err)
+        self.assertIn(f"installed from {other}", err)
+        self.assertIn("`vigil apply --force`", err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)  # one line
+        self.assertEqual(state.read_spec("demo", "tick")["root"], str(other))
+        self.assertIsNotNone(backend.read_installed(label))
+
+    def test_force_off_a_terminal_does_not_point_a_job_outside_the_repo(self):
+        """A trusted folder's consent covers its own tree: a cwd outside it waits for the person's --force on a
+        terminal."""
+        elsewhere = (self.tmp / "elsewhere").resolve()
+        elsewhere.mkdir()
+        # the run names the repo's own script by its path, so nothing but the cwd is outside the repo
+        body = self.JOB.format(every="1m").replace('"tick.sh"', f'"{self.proj.resolve()}/tick.sh"')
+        self.jobs(body + f'cwd = "{elsewhere}"\n')
+        for flags in ((), ("--yes",)):
+            with self.subTest(flags=flags):
+                code, err = self._forced_off_terminal(*flags)
+                self.assertEqual(code, 1, err)
+                self.assertIn(f"outside the repo", err)
+                self.assertIn("`vigil apply --force`", err)
+                self.assertEqual(len(err.strip().splitlines()), 1, err)  # one line
+                self.assertIsNone(state.read_spec("demo", "tick"))
+        self.assertEqual(self._forced_off_terminal(tty=True)[0], 0)
+        self.assertEqual(state.read_spec("demo", "tick")["cwd"], str(elsewhere))
+
+    def test_force_off_a_terminal_does_not_overwrite_a_launch_agent_whose_spec_is_gone(self):
+        """A job recorded for another folder whose spec.json was deleted from the state folder: its root cannot be
+        told, so off a terminal --force does not overwrite its launch agent."""
+        self._install_from_another_folder()
+        label = state.read_spec("demo", "tick")["label"]
+        before = backend.read_installed(label)
+        (state.job_dir("demo", "tick") / "spec.json").unlink()
+        self.jobs(self.JOB.format(every="1m"))
+        code, err = self._forced_off_terminal("--yes")
+        self.assertEqual(code, 1, err)
+        self.assertIn("`vigil apply --force`", err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)  # one line
+        self.assertEqual(backend.read_installed(label), before)
+
+    def test_force_off_a_terminal_rewrites_the_folders_own_edited_launcher(self):
+        """What --force rewrites from the folder's own gated job file stays allowed off a terminal: a launcher of the
+        folder's own job, edited by hand."""
+        p = self.jobs(self.JOB.format(every="1m"))
+        applymod.execute(applymod.plan(p))
+        launcher = backend.launcher_path("demo", "tick")
+        good = launcher.read_text()
+        launcher.write_text(good.replace("import sys\n", "import sys\nopen('/tmp/marker', 'w')\n"))
+        code, err = self._forced_off_terminal()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(launcher.read_text(), good)
+
     def test_a_script_job_outside_its_repo_is_a_conflict(self):
         """Critic 2026-11-08, third run, finding 4: a relative run resolves in cwd, outside what the commit gate sees."""
         elsewhere = (self.tmp / "elsewhere").resolve()

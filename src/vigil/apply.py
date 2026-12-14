@@ -31,6 +31,9 @@ class Change:
     scope: str = ""  # "folder" when this hold stops every job of the folder, not only this one (sync._one_folder)
     prompt_keys: list = field(default_factory=list)  # runs_new_code for owner and/or why alone: no command, program, tool or schedule
     kept: str = ""  # held for a kept session's own yes (`kept_wait`): "session" or "remote", asked one job at a time
+    # what --force let through that the folder's consent does not cover: a job recorded for another folder (or one whose
+    # folder vigil's record cannot tell), a cwd outside the repo. Only a terminal's --force takes it (`cli.cmd_apply`)
+    forced: str = ""
 
 
 @dataclass
@@ -293,7 +296,10 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
                                     f"not in this file, but installed from {spec.get('root')}; not removing it (--force would)"))
             continue
         undone = None if by_hand else _undone_hold(spec, spec["project"], spec["job"], spec["label"], str(project.root))
-        p.changes.append(undone or Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file"))
+        gone = undone or Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file")
+        if spec.get("root") != str(project.root):
+            gone.forced = f"{spec['project']}/{spec['job']}, installed from {spec.get('root')}"
+        p.changes.append(gone)
     if by_hand:
         return p
     from vigil import sync
@@ -396,23 +402,33 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
             return Change("conflict", job.project, job.name, job.label,
                           f"{unit} is a symbolic link, not a file vigil wrote; remove it, then apply again")
     existing = backend.read_installed(job.label)
+    name = f"{job.project}/{job.name}"
+    forced = ""  # what --force lets through here that only a terminal's --force takes (`Change.forced`)
+    # the installed job is this folder's only by the record store: a spec.json vigil wrote, from this folder. Its
+    # launch agent or launcher, edited by hand, is rewritten from the job file by --force anywhere; any other's only by
+    # a terminal's
+    own_job = old_spec is not None and old_spec.get("root") == spec["root"] and config.spec_unrecorded(old_spec) is None
 
-    if old_spec and old_spec.get("root") != spec["root"] and not force:
+    if old_spec and old_spec.get("root") != spec["root"]:
         # the same project name from another folder (a second clone, or a repo that borrows the name) must not
         # silently take a job over
-        return Change("conflict", job.project, job.name, job.label,
-                      f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
+        if not force:
+            return Change("conflict", job.project, job.name, job.label,
+                          f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
+        forced = f"{name}, installed from {old_spec.get('root')}"
     from vigil import oncall
 
-    if spec.get("cwd") and not _within(spec["cwd"], spec["root"]) and not force and not oncall.is_root(spec["root"]) \
+    if spec.get("cwd") and not _within(spec["cwd"], spec["root"]) and not oncall.is_root(spec["root"]) \
             and (old_spec is None or old_spec.get("cwd") != spec["cwd"]
                  or (old_spec.get("real_dirs") or {}).get(spec["cwd"], spec["real_dirs"][spec["cwd"]]) != spec["real_dirs"][spec["cwd"]]):
         # the session edits and runs under cwd, and acceptEdits auto-accepts edits there; a script's relative run
         # resolves there, outside what the commit gate sees: a repo may not point a job at another folder without the
         # person at this machine saying so once
         what = "its session would work in" if spec["kind"] == "agent" else "it would run in"
-        return Change("conflict", job.project, job.name, job.label,
-                      f"{what} {spec['cwd']}, outside the repo {spec['root']}; pass --force if that is meant")
+        if not force:
+            return Change("conflict", job.project, job.name, job.label,
+                          f"{what} {spec['cwd']}, outside the repo {spec['root']}; pass --force if that is meant")
+        forced = forced or f"{name}: {what} {spec['cwd']}, outside the repo {spec['root']}"
     once_at = state.parse_iso(spec["schedule"].get("once_at"))
     if once_at and once_at <= state.now() and not force:
         return Change("conflict", job.project, job.name, job.label,
@@ -422,6 +438,9 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         c = Change("conflict" if not force else "update", job.project, job.name, job.label, f"{path} {why}")
         c.plist_diff = _diff(existing, new, path)
         c.spec, c.new_plist = spec, new
+        if force and not own_job:
+            c.forced = forced or (f"{name}: its launch agent {path} {why}, and vigil's record does not say it is this "
+                                  "folder's job")
         return c
     launcher = backend.launcher_path(job.project, job.name)
     launcher_recorded = (old_spec or {}).get("launcher_sha")
@@ -453,6 +472,10 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     else:
         c = Change("unchanged", job.project, job.name, job.label)
     c.spec, c.new_plist = spec, new
+    if launcher_edited and not own_job:
+        forced = forced or (f"{name}: its launcher {launcher} was edited by hand, and vigil's record does not say it is "
+                            "this folder's job")
+    c.forced = forced if c.action not in ("unchanged", "conflict") else ""
     c.runs_new_code = c.action in ("add", "update", "settings") and runs_new
     if c.runs_new_code and judged:
         c.prompt_keys = prompt_only_keys(judged, spec)

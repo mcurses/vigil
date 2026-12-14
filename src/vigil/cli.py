@@ -419,6 +419,13 @@ def cmd_apply(args) -> int:
     plan = applymod.plan(project, force=args.force, by_hand=person, check_owner=True)
     if person and any(c.kept for c in plan.conflicts) and _ask_kept(project, plan, where):
         plan = applymod.plan(project, force=args.force, by_hand=True, check_owner=True)
+    beyond = [c.forced for c in plan.changes if c.forced]
+    if beyond and not tty:
+        # off a terminal --force resolves only what the folder's own job file covers: a job recorded for another folder
+        # is that folder's consent, and a cwd outside the repo is beyond this one's; both are the person's --force
+        print(f"vigil: apply {where}: nothing applied; off a terminal --force does not reach {'; '.join(beyond)}: the "
+              f"person runs `vigil apply --force` in {where} on a terminal ({config.NOT_A_TERMINAL})", file=sys.stderr)
+        return 1
     note = backend.source_note(backend.package_root())
 
     def screen(v: bool, asking: str | None = None) -> consent.Screen:
