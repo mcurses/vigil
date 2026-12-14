@@ -305,14 +305,20 @@ keeps and changes nothing; to share a job, move its entry into the repository's 
 does not follow vigil's on-call folder.
 
 A wake check is a command the tick runs as you. Off a terminal (`--yes` from a session), `oncall add` keeps one only
-when its program is one you allowed on a terminal: `vigil oncall allow <program>` resolves it (a path, or a name on
-the PATH a job runs with), hashes its file and records the path and sha in `trust-records.json` in vigil's state
-folder. Any other wake check is left out, and the job is added without one: it wakes only by hand (`vigil run`) until
-`vigil oncall allow <program>` was run once on a terminal and the job added again with its wake check; `--print` and
-the command's last line say so. Before every run of such a job's wake check the tick checks the record again: a
-changed file is not run ("the wake program changed since it was allowed: run `vigil oncall allow <p>` on a terminal").
-`vigil oncall allow` refuses off a terminal; `--list` shows the allowed programs and whether each changed, `--remove
-<program>` takes one off. On a terminal, without `--yes`, `oncall add` keeps the wake check you read on its screen.
+when its whole command is one you allowed on a terminal: `vigil oncall allow <program> [args...]` (or `vigil oncall
+allow -- <program> [args...]`) resolves the program (a path, or a name on the PATH a job runs with), hashes its file,
+and records the path and sha, the exact arguments in order, and the sha of every file among the arguments, in
+`trust-records.json` in vigil's state folder. A wake check passes only when its argv equals an allowed one exactly:
+allowing `python3 ~/bin/has-mail.py` does not allow `python3 -c ...`, and each command with other arguments needs its
+own allow. An allow recorded by the first 0.7.60 builds (the program alone) covers no wake check; `--list` names it
+and says to allow the whole command again. Any other wake check is left out, and the job is added without one: it
+wakes only by hand (`vigil run`) until `vigil oncall allow <the command>` was run once on a terminal and the job added
+again with its wake check; `--print` and the command's last line say so, and the look-back row of an `oncall add
+--yes` names the wake command in full. Before every run of such a job's wake check the tick checks the record again,
+the arguments included: a changed program or argument file is not run ("the wake program changed since it was allowed:
+run `vigil oncall allow <command>` on a terminal"). `vigil oncall allow` refuses off a terminal; `--list` shows the
+allowed commands and whether each changed, `--remove <program>` takes every command of a program off and `--remove
+'<command>'` that one. On a terminal, without `--yes`, `oncall add` keeps the wake check you read on its screen.
 
 `--channel` is allowed under `--yes` in `default` and `plan` mode: one press off a terminal adds a kept session that
 loads those development channels. That yes records how it was given (one press, off a terminal, by `oncall add --yes`,
@@ -732,7 +738,7 @@ so which jobs a change touched cannot be told.
 | `vigil oncall add <folder> --name N --brief TEXT [--channel SPEC]... [--wake-check CMD] [--mode default\|plan\|acceptEdits] [--profile P] [--sleep-after 3d] [--print \| --yes]` | keeps a session on call in the folder from vigil's own job file and loads it; writes nothing into the folder (see On-call agents). Exit 1 with one stderr line when it may not load without a terminal (`--yes` covers `default` and `plan` only) |
 | `vigil oncall list [--json]` | the on-call sessions, their folder and state |
 | `vigil oncall remove <name>` | unloads an on-call session and deletes its job and brief, without a question |
-| `vigil oncall allow <program> \| --list [--json] \| --remove <program>` | on a terminal only: lets an on-call wake check added off a terminal start this program while its file stays unchanged (path and sha recorded); `--list` and `--remove` work anywhere |
+| `vigil oncall allow <program> [args...] \| --list [--json] \| --remove <program or command>` | on a terminal only: lets an on-call wake check added off a terminal run exactly this command (path, sha, the arguments in order and the sha of each file among them recorded) while those files stay unchanged; `--list` and `--remove` work anywhere |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.

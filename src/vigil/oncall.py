@@ -4,7 +4,7 @@
           [--mode default|plan|acceptEdits] [--profile P] [--sleep-after 3d] (--print | --yes)
     vigil oncall list [--json]
     vigil oncall remove <name>
-    vigil oncall allow <program> | --list | --remove <program>
+    vigil oncall allow <program> [args...] | --list | --remove <program or command>
 
 The jobs live in `<config dir>/oncall/vigil/jobs.toml` (project `oncall`), each brief in
 `<config dir>/oncall/briefs/<name>/brief.md`; a job's `cwd` is the person's folder, and nothing is written there or
@@ -14,9 +14,9 @@ A session sleeps after `sleep_after` without a new turn, and its wake check wake
 The consent is the per-job yes `oncall add` records: on a terminal it asks; `--yes` gives it only in default or plan
 mode (acceptEdits changes files without asking: that is the terminal's question) and where a yes without a terminal
 may load (nothing protected, no Claude files in the folder that run commands), and otherwise refuses with the reason.
-Off a terminal a wake check is kept only when its program is one a person allowed on a terminal (`vigil oncall allow`:
-the resolved path and its sha, in vigil's record store) and unchanged since; any other is left out and the session
-wakes by hand. The tick checks that record again before every run of such a job's wake check (wake.py).
+Off a terminal a wake check is kept only when its whole command is one a person allowed on a terminal (`vigil oncall
+allow`: the resolved program's path and sha, the exact arguments, and the sha of each file among them, in vigil's record
+store) and unchanged since; any other is left out and the session wakes by hand. The tick checks that record again before every run of such a job's wake check (wake.py).
 Remote Control is not offered here.
 """
 
@@ -32,6 +32,7 @@ import tomllib
 from pathlib import Path
 
 from vigil import config, state
+from vigil.termlook import visible
 
 PROJECT = "oncall"
 FOLDER = "oncall"
@@ -199,11 +200,11 @@ def _hold(spec: dict) -> str | None:
 
 def by_hand_words(name: str, unallowed: tuple[str, str]) -> str:
     """The sheet's words for an on-call session added off a terminal whose wake check no terminal's record covers."""
-    program, why = unallowed
+    command, why = unallowed
     if why.startswith("the wake program changed"):
         return f"{why}; until then it wakes only by hand (`vigil run {PROJECT}/{name}`)"
-    return (f"it wakes only by hand (`vigil run {PROJECT}/{name}`) until `vigil oncall allow {program}` was run once on "
-            "a terminal and the job added again with its wake check")
+    return (f"it wakes only by hand (`vigil run {PROJECT}/{name}`) until `vigil oncall allow {command}` (the whole "
+            "command, its arguments included) was run once on a terminal and the job added again with its wake check")
 
 
 def _look_back(spec: dict) -> None:
@@ -214,8 +215,10 @@ def _look_back(spec: dict) -> None:
     a = spec.get("agent") or {}
     mode = next((k for k, v in MODES.items() if v == a.get("permission")), a.get("permission"))
     chans = a.get("channels") or []
+    wake = spec.get("wake_check")
     words = (f"a kept session added off a terminal by one `vigil oncall add --yes` ({mode} mode"
-             + (f", loading development channels {', '.join(chans)}" if chans else "") + ")")
+             + (f", loading development channels {', '.join(chans)}" if chans else "")
+             + (f", its wake check running `{visible(shlex.join(wake), one_line=True)}`" if wake else "") + ")")
     sync._append_applied([{"at": state.iso(state.now()), "folder": spec.get("cwd"),
                            "job": f"{PROJECT}/{spec['job']}", "action": "add", "changed": {"new": True},
                            "commit": None, "arrived": "oncall add --yes", "reflog": [], "consent": "one press",
@@ -315,7 +318,7 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
     tty = (config.person_at_terminal() and os.isatty(1)) if tty is None else tty
     unallowed = None
     if yes and not tty and spec.get("wake_check"):
-        # off a terminal a wake check runs only where a terminal's record covers its program (`vigil oncall allow`);
+        # off a terminal a wake check runs only where a terminal's record covers its exact argv (`vigil oncall allow`);
         # any other is left out, and the session wakes by hand until then
         unallowed = config.wake_allow_verdict(spec["wake_check"], spec.get("cwd"))
         if unallowed:
@@ -373,40 +376,51 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
 # --- allow ------------------------------------------------------------------------------------------------------------
 
 def allow(program: str | None = None, list_only: bool = False, remove_program: str | None = None,
-          as_json: bool = False, tty: bool | None = None) -> int:
-    """`vigil oncall allow <program>`, on a terminal only: the program an on-call wake check added off a terminal may
-    start, as the file it is now (resolved, hashed, recorded). `--list` and `--remove <program>` work anywhere: one
-    reads, the other narrows."""
+          as_json: bool = False, tty: bool | None = None, args: list[str] | None = None) -> int:
+    """`vigil oncall allow <program> [args...]`, on a terminal only: the one command an on-call wake check added off a
+    terminal may run, exactly: the program as the file it is now (resolved, hashed), these arguments in this order, and
+    every file among them as it is now. `--list` and `--remove <program or command>` work anywhere: one reads, the
+    other narrows."""
     if list_only:
         have = config.allowed_programs()
         if as_json:
             print(json.dumps({"allowed": list(have.values())}, indent=1))
         elif not have:
-            print("no wake programs allowed; `vigil oncall allow <program>` on a terminal allows one")
+            print("no wake commands allowed; `vigil oncall allow <program> [args...]` on a terminal allows one")
         for rec in have.values() if not as_json else ():
-            changed = config._program_sha(rec["path"]) != rec.get("sha")
-            print(f"{rec['path']}  sha256 {str(rec.get('sha'))[:12]}  allowed {rec.get('at')}"
-                  + ("  (changed since: not allowed until allowed again)" if changed else ""))
+            command = visible(config.allowed_command(rec), one_line=True)
+            if not isinstance(rec.get("args"), list):
+                print(f"{command}  allowed {rec.get('at')} as a program alone: covers no wake check now; allow the "
+                      "whole command again (`vigil oncall allow <program> [args...]`)")
+                continue
+            print(f"{command}  sha256 {str(rec.get('sha'))[:12]}  allowed {rec.get('at')}"
+                  + ("  (changed since: not allowed until allowed again)" if config.allow_changed(rec) else ""))
         return 0
     if remove_program:
         gone = config.remove_allowed(remove_program)
-        if gone is None:
-            print(f"vigil: oncall allow --remove: {remove_program} is not allowed", file=sys.stderr)
+        if not gone:
+            print(f"vigil: oncall allow --remove: {visible(remove_program, one_line=True)} is not allowed",
+                  file=sys.stderr)
             return 1
-        print(f"{gone} is no longer allowed; an on-call wake check added off a terminal that starts it does not run")
+        for command in gone:
+            print(f"{visible(command, one_line=True)} is no longer allowed; an on-call wake check added off a terminal "
+                  "that runs it does not run")
         return 0
     tty = config.person_at_terminal() if tty is None else tty
     if not tty:
-        print("vigil: oncall allow: only a person on a terminal allows a wake program; run it in a terminal tab "
+        print("vigil: oncall allow: only a person on a terminal allows a wake command; run it in a terminal tab "
               f"({config.NOT_A_TERMINAL})", file=sys.stderr)
         return 1
     try:
-        rec = config.allow_program(program or "")
+        rec = config.allow_program([program or "", *(args or [])])
     except config.ConfigError as e:
-        print(f"vigil: oncall allow: {e}", file=sys.stderr)
+        print(f"vigil: oncall allow: {visible(e, one_line=True)}", file=sys.stderr)
         return 1
-    print(f"allowed {rec['path']} (sha256 {rec['sha'][:12]}): an on-call wake check added off a terminal may start it, "
-          "with any arguments, while the file stays as it is now; a changed file is asked again here")
+    print(f"allowed `{visible(config.allowed_command(rec), one_line=True)}` (sha256 {rec['sha'][:12]}"
+          + (f", and of {len(rec['files'])} file{'s' if len(rec['files']) != 1 else ''} among its arguments"
+             if rec["files"] else "")
+          + "): an on-call wake check added off a terminal may run exactly this command, with these arguments, while "
+            "its files stay as they are now; other arguments or a changed file are asked again here")
     return 0
 
 

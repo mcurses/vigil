@@ -1527,9 +1527,14 @@ def cmd_oncall(args) -> int:
         return oncall.remove(args.name)
     if args.oncall_cmd == "allow":
         if not args.list and not args.remove and not args.program:
-            print("vigil: oncall allow: name a program, or pass --list or --remove <program>", file=sys.stderr)
+            print("vigil: oncall allow: name the wake command (a program and its arguments), or pass --list or "
+                  "--remove <program or command>", file=sys.stderr)
             return 2
-        return oncall.allow(args.program, list_only=args.list, remove_program=args.remove, as_json=args.json)
+        if (args.list or args.remove) and args.program:
+            print("vigil: oncall allow: --list and --remove take no command after them", file=sys.stderr)
+            return 2
+        return oncall.allow(args.program, list_only=args.list, remove_program=args.remove, as_json=args.json,
+                            args=args.args)
     try:
         return oncall.add(args.folder, args.name, args.brief, channels=args.channel, wake_check=args.wake_check,
                           mode=args.mode, profile=args.profile, sleep_after=args.sleep_after,
@@ -1752,11 +1757,15 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("name")
     q.set_defaults(fn=cmd_oncall)
     q = osub.add_parser("allow", help="on a terminal only: let an on-call wake check added off a terminal (`oncall add "
-                                      "--yes`) start this program, while its file stays as it is now")
+                                      "--yes`) run exactly this command (program and arguments), while the program "
+                                      "and the files among its arguments stay as they are now")
     q.add_argument("program", nargs="?", help="a path, or a name on the PATH a job runs with")
+    q.add_argument("args", nargs=argparse.REMAINDER,
+                   help="the wake check's arguments, exactly as it passes them (`--` before the program also works)")
     how = q.add_mutually_exclusive_group(required=False)
-    how.add_argument("--list", action="store_true", help="the allowed programs, and whether each changed since")
-    how.add_argument("--remove", metavar="PROGRAM", help="take a program off the allowed list")
+    how.add_argument("--list", action="store_true", help="the allowed commands, and whether each changed since")
+    how.add_argument("--remove", metavar="COMMAND",
+                     help="take a command off the allowed list (a program alone: every command of it)")
     q.add_argument("--json", action="store_true", help="with --list: as JSON")
     q.set_defaults(fn=cmd_oncall)
     p = with_file(sub.add_parser("undo", help="by the person, on a terminal: stop a job and hold it (\"undone by the "

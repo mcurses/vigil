@@ -10259,10 +10259,10 @@ class OncallTests(unittest.TestCase):
         self.assertIsNone(state.read_spec("oncall", "mail"))
         self.assertEqual(self.folder_snapshot(), before)
 
-    def allow(self, program) -> int:
+    def allow(self, program, *args) -> int:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            return self.oncall.allow(str(program), tty=True)
+            return self.oncall.allow(str(program), tty=True, args=list(args))
 
     def test_yes_adds_the_job_to_vigils_own_file_and_nothing_to_the_folder(self):
         before = self.folder_snapshot()
@@ -10424,7 +10424,7 @@ class OncallTests(unittest.TestCase):
             code, out, _ = self.add(yes=False, print_only=True, wake_check="othertool watch --role x --once")
             self.assertEqual(code, 0)
             self.assertIn(f"its wake check: no script recorded for {tool}", " ".join(out.split()))
-            self.assertEqual(self.allow("othertool"), 0)
+            self.assertEqual(self.allow("othertool", "watch", "--role", "x", "--once"), 0)
             code, _, err = self.add(wake_check="othertool watch --role x --once")
         self.assertEqual(code, 0, err)
         spec = state.read_spec("oncall", "mail")
@@ -10449,7 +10449,8 @@ class OncallTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         flat = " ".join(out.split())
         self.assertIn("no wake check: it wakes only by hand (`vigil run oncall/mail`) until "
-                      "`vigil oncall allow /bin/ksh` was run once on a terminal", flat)
+                      "`vigil oncall allow /bin/ksh -c", flat)
+        self.assertIn("(the whole command, its arguments included) was run once on a terminal", flat)
         spec = state.read_spec("oncall", "mail")
         self.assertIsNone(spec.get("wake_check"))
         self.assertNotIn("wake_check", self.oncall._read()["mail"])
@@ -10473,8 +10474,8 @@ class OncallTests(unittest.TestCase):
         self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
         self.assertIn("only a person on a terminal", err.getvalue())
         self.assertEqual(config.allowed_programs(), {})
-        self.assertEqual(self.allow(tool), 0)
-        rec = config.allowed_programs()[str(tool)]
+        self.assertEqual(self.allow(tool, "watch", "--once"), 0)
+        rec = config.allowed_programs()[f"{tool} watch --once"]
         self.assertEqual((rec["terminal"], rec["sha"]), (True, hashlib.sha256(tool.read_bytes()).hexdigest()))
         code, out, err = self.add(wake_check=f"{tool} watch --once")
         self.assertEqual(code, 0, err)
@@ -10495,7 +10496,7 @@ class OncallTests(unittest.TestCase):
         self.assertIn("the wake program changed since it was allowed: run `vigil oncall allow", lines[0])
         self.assertIn("wake check not run", (state.job_dir("oncall", "mail") / "wake.log").read_text())
         # a person who allows it again on a terminal lets the tick run it
-        self.assertEqual(self.allow(tool), 0)
+        self.assertEqual(self.allow(tool, "watch", "--once"), 0)
         with mock.patch.object(wake, "_usage", return_value=(True, "")):
             self.assertEqual(wake.wake_pass(), ["oncall/mail: woken by mail"])
         # list and remove
@@ -10507,6 +10508,82 @@ class OncallTests(unittest.TestCase):
             self.assertEqual(cli.main(["oncall", "allow", "--remove", str(tool)]), 0)
         self.assertEqual(config.allowed_programs(), {})
         self.assertIn("was never allowed on a terminal", wake.refusal(spec))
+
+    def test_an_allow_covers_one_exact_command_so_an_allowed_interpreter_runs_no_other_code(self):
+        """The security critic, 2026-12-14 (sixth), finding 1: `vigil oncall allow python3` covered python3 with any
+        arguments, so `oncall add --yes --wake-check "python3 -c ..."` off a terminal had the tick run any code. An
+        allow binds the whole argv (and the files among it); a program-only record of an earlier build covers
+        nothing; the tick compares the argv before every run; the look-back and --list name the arguments."""
+        from vigil import cli, config, sync, wake
+
+        proof = self.tmp / "proof-x"
+        evil = f"/bin/sh -c 'echo x > {proof}; exit 0'"
+        # the person allowed the interpreter alone: under the new rule that covers no command
+        self.assertEqual(self.allow("/bin/sh"), 0)
+        code, out, err = self.add(wake_check=evil, sleep_after="1s")
+        self.assertEqual(code, 0, err)
+        self.assertIn("no wake check", out)
+        self.assertIsNone(state.read_spec("oncall", "mail").get("wake_check"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.oncall.remove("mail"), 0)
+
+        # an allowed command with other arguments covers nothing either
+        script = self.tmp / "has-mail.sh"
+        script.write_text("exit 1\n")
+        self.assertEqual(self.allow("/bin/sh", str(script)), 0)
+        self.assertIsNotNone(config.wake_allow_verdict(["/bin/sh", "-c", "exit 0"], str(self.shop)))
+        self.assertIsNotNone(config.wake_allow_verdict(["/bin/sh", str(script), "--more"], str(self.shop)))
+        self.assertIsNone(config.wake_allow_verdict(["/bin/sh", str(script)], str(self.shop)))
+
+        # the exact command passes; the look-back row names its arguments
+        code, out, err = self.add(wake_check=f"/bin/sh {script}", sleep_after="1s")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("no wake check", out)
+        spec = state.read_spec("oncall", "mail")
+        self.assertEqual(spec["wake_check"], ["/bin/sh", str(script)])
+        self.assertIn(f"its wake check running `/bin/sh {script}`", "\n".join(u["words"] for u in sync.unseen()))
+        self.assertIsNone(wake.off_terminal_allow(spec))
+        # the tick compares the argv: an installed spec whose arguments differ is not run
+        self.assertIn("was never allowed on a terminal",
+                      wake.off_terminal_allow(dict(spec, wake_check=["/bin/sh", "-c", f"echo x > {proof}"])))
+        # a file among the arguments that changed is not run either
+        script.write_text(f"echo x > {proof}\nexit 0\n")
+        self.assertIn("the wake program changed since it was allowed", wake.off_terminal_allow(spec))
+        self.assertFalse(proof.exists())
+
+        # --list names each command, says the program-only record covers nothing, and the changed file
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["oncall", "allow", "--list"]), 0)
+        text = out.getvalue()
+        self.assertIn(f"/bin/sh {script}  sha256", text)
+        self.assertIn("changed since", text)
+        self.assertIn("/bin/sh  sha256", text)  # the program alone, no arguments: covers only `/bin/sh` itself
+        # a record written by the program-only allow (no "args") matches nothing and --list says so
+        records = config._read_records()
+        records["oncall_allow"] = {"/bin/sh": {"path": "/bin/sh", "real": os.path.realpath("/bin/sh"),
+                                               "sha": config._program_sha("/bin/sh"), "at": "x", "terminal": True,
+                                               "by": "oncall allow"}}
+        config._write_records(records)
+        self.assertIn("was allowed as a program alone",
+                      config.wake_allow_verdict(["/bin/sh", "-c", "exit 0"], str(self.shop))[1])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["oncall", "allow", "--list"]), 0)
+        self.assertIn("as a program alone: covers no wake check now; allow the whole command again", out.getvalue())
+        # the command line takes the arguments after the program, and --remove takes one command or a program
+        with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["oncall", "allow", "/bin/sh", "-c", "exit 0"]), 0)
+            self.assertEqual(cli.main(["oncall", "allow", "--", "/bin/sh", "-e", str(script)]), 0)
+        self.assertEqual({tuple(r["args"]) for r in config.allowed_programs().values() if "args" in r},
+                         {("-c", "exit 0"), ("-e", str(script))})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["oncall", "allow", "--remove", "/bin/sh -c 'exit 0'"]), 0)
+        self.assertEqual(len(config.allowed_programs()), 2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["oncall", "allow", "--remove", "/bin/sh"]), 0)
+        self.assertEqual(config.allowed_programs(), {})
 
     def test_channels_under_yes_record_how_the_yes_was_given_and_the_look_back_names_it_once(self):
         """The security critic, 2026-12-14 (fifth), finding 2, as ruled: `--channel` under `--yes` stays allowed in

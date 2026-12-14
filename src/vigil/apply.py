@@ -530,8 +530,9 @@ def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
     """The first reason vigil cannot record what the job's run, precheck or wake check runs, when the job is new or
     that argv differs from the installed one's; None when each such argv is recordable or unchanged. The tick runs a
     kept session's wake check itself while the session sleeps, so it waits as a precheck does. One exception: an
-    on-call job's wake check whose program a person allowed on a terminal (`vigil oncall allow`, a record with the
-    file's sha) and whose file is unchanged since: that record covers it, with any arguments."""
+    on-call job's wake check whose whole command a person allowed on a terminal (`vigil oncall allow`, a record of the
+    argv with the program's sha and those of the files among its arguments) and whose files are unchanged since: that
+    record covers that exact argv, and no other."""
     from vigil import oncall
     from vigil.jobfile import unrecordable
 

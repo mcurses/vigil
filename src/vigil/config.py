@@ -337,7 +337,7 @@ def _remove_from_list(key: str, folder) -> str | None:
 
 
 _RECORDED = ("trusted_roots", "follow_scripts")
-# the record store's other lists: the wake programs a person allowed on a terminal (`vigil oncall allow`), and how each
+# the record store's other lists: the wake commands a person allowed on a terminal (`vigil oncall allow`), and how each
 # kept session's yes was given
 _STORE = _RECORDED + ("oncall_allow", "kept_yes")
 
@@ -431,10 +431,37 @@ def _program_sha(path: str) -> str | None:
         return None
 
 
-def allow_program(program: str) -> dict:
-    """`vigil oncall allow`: a person on a terminal says an on-call wake check added off a terminal may start this
-    program, with any arguments, as long as it is the file it is now. The caller has made sure of the terminal; the
-    record says so. Returns the record; raises ConfigError for a program that is not there."""
+def _arg_files(args: list[str], cwd: str | None) -> dict[str, dict]:
+    """{index: {"real", "sha"}} for each argument that names a file (a relative one against `cwd`, the caller's folder
+    when None): the script an interpreter is told to run is code as much as the interpreter, so an allow binds it."""
+    out = {}
+    for i, a in enumerate(args):
+        p = a if os.path.isabs(a) else os.path.join(cwd or os.getcwd(), a)
+        real = os.path.realpath(p)
+        if a and os.path.isfile(real):
+            out[str(i)] = {"real": real, "sha": _program_sha(real)}
+    return out
+
+
+def allowed_command(rec: dict) -> str:
+    """The command an allow record covers, as one shell line; a record of the program alone (made before an allow
+    bound the whole command) names the program only."""
+    return shlex.join([rec.get("path", "?"), *rec["args"]]) if isinstance(rec.get("args"), list) else rec.get("path", "?")
+
+
+def allow_changed(rec: dict) -> bool:
+    """Whether the program or a file named among the arguments of an allow record differs from what was allowed."""
+    if _program_sha(rec.get("path", "")) != rec.get("sha"):
+        return True
+    return any(_program_sha(f.get("real", "")) != f.get("sha") for f in (rec.get("files") or {}).values())
+
+
+def allow_program(argv: list[str]) -> dict:
+    """`vigil oncall allow <program> [args...]`: a person on a terminal says an on-call wake check added off a terminal
+    may run exactly this command: the program as the file it is now, these arguments in this order, and every file
+    among them as it is now. Another argument, or a changed file, is not covered. The caller has made sure of the
+    terminal; the record says so. Returns the record; raises ConfigError for a program that is not there."""
+    program, *args = list(argv) or [""]
     path = _program_path(program)
     sha = _program_sha(path) if path else None
     if not path or not sha:
@@ -442,46 +469,73 @@ def allow_program(program: str) -> dict:
     from vigil.state import iso, now
 
     records = _read_records()
-    rec = {"path": path, "real": os.path.realpath(path), "sha": sha, "at": iso(now()), "terminal": True,
-           "by": "oncall allow"}
-    records.setdefault("oncall_allow", {})[path] = rec
+    rec = {"path": path, "real": os.path.realpath(path), "sha": sha, "args": list(args),
+           "files": _arg_files(args, None), "at": iso(now()), "terminal": True, "by": "oncall allow"}
+    have = records.setdefault("oncall_allow", {})
+    key = shlex.join([path, *args])
+    if not args and isinstance(have.get(path), dict) and not isinstance(have[path].get("args"), list):
+        have.pop(path)  # the program-only record of an earlier vigil is replaced by the one it now covers
+    have[key] = rec
     _write_records(records)
     return rec
 
 
 def allowed_programs() -> dict:
-    """{path: record} of the programs `vigil oncall allow` allowed."""
+    """{command: record} of the commands `vigil oncall allow` allowed; a record without "args" was made before an allow
+    bound the whole command and covers nothing (`allow_covers`)."""
     return {k: v for k, v in _read_records().get("oncall_allow", {}).items() if isinstance(v, dict)}
 
 
-def remove_allowed(program: str) -> str | None:
-    """Take a program off the allowed list, by the path it was allowed as or the path it resolves to now; the path
-    taken off, or None when it was not there."""
+def remove_allowed(command: str) -> list[str]:
+    """Take allowed commands off the list: a program alone takes every command of that program, a whole command (one
+    shell line) that one only. The commands taken off, empty when none was there."""
+    try:
+        argv = shlex.split(command)
+    except ValueError:
+        argv = [command]
+    if not argv:
+        return []
     records = _read_records()
     have = records.get("oncall_allow", {})
-    path = _program_path(program)
-    key = next((k for k in (expand(str(program)), path) if k and k in have), None)
-    if key is None:
-        return None
-    have.pop(key)
-    _write_records(records)
-    return key
+    path = _program_path(argv[0]) or os.path.normpath(expand(argv[0]))
+    real = os.path.realpath(path)
+    gone = [k for k, r in have.items() if isinstance(r, dict) and (r.get("path") == path or r.get("real") == real)
+            and (len(argv) == 1 or r.get("args") == argv[1:])]
+    gone += [k for k in (command, expand(command)) if k in have and k not in gone]
+    for k in gone:
+        have.pop(k)
+    if gone:
+        _write_records(records)
+    return gone
 
 
 def wake_allow_verdict(argv: list[str] | None, cwd: str | None = None) -> tuple[str, str] | None:
-    """Whether a record made on a terminal covers the program a wake check starts: None when `vigil oncall allow`
-    allowed it and its file is unchanged, else (program, why) in words."""
+    """Whether a record made on a terminal covers the command a wake check runs: None when `vigil oncall allow` allowed
+    exactly this argv (the program's path, every argument in order) and neither the program's file nor a file among
+    the arguments changed since; else (the command, why) in words."""
     if not argv:
         return None
     path = _program_path(argv[0], cwd) or os.path.normpath(argv[0])
-    have = allowed_programs()
-    rec = have.get(path) or next((r for r in have.values() if r.get("real") == os.path.realpath(path)), None)
+    args = list(argv[1:])
+    command = shlex.join([path, *args])
+    real = os.path.realpath(path)
+    mine = [r for r in allowed_programs().values() if r.get("path") == path or r.get("real") == real]
+    rec = next((r for r in mine if r.get("args") == args), None)
     if rec is None:
-        return path, (f"its wake program {path} was never allowed on a terminal: run `vigil oncall allow {path}` "
-                      "on a terminal")
+        if any(not isinstance(r.get("args"), list) for r in mine):
+            return command, (f"{path} was allowed as a program alone, which no longer covers a wake check: run "
+                             f"`vigil oncall allow {command}` on a terminal to allow this whole command")
+        return command, (f"its wake command `{command}` was never allowed on a terminal: run "
+                         f"`vigil oncall allow {command}` on a terminal")
     if _program_sha(path) != rec.get("sha"):
-        return path, (f"the wake program changed since it was allowed: run `vigil oncall allow {path}` on a "
-                      "terminal")
+        return command, (f"the wake program changed since it was allowed: run `vigil oncall allow {command}` on a "
+                         "terminal")
+    now_files = _arg_files(args, cwd)
+    then = rec.get("files") or {}
+    for i in sorted(set(now_files) | set(then), key=int):
+        if now_files.get(i) != then.get(i):
+            return command, (f"the wake program changed since it was allowed (its argument {args[int(i)]} is not the "
+                             f"file it was): run `vigil oncall allow {command}` on a terminal in {short(cwd or '.')}")
     return None
 
 
