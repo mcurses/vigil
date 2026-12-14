@@ -291,14 +291,23 @@ def plan(project: Project, force: bool = False, by_hand: bool = True, check_owne
             p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
                                     f"job left the file, but {path} was edited by hand; not removing it"))
             continue
-        if spec.get("root") != str(project.root) and not force:
+        # whose job it is, by the record store, never by the spec.json a session can write (`installed_root`)
+        was = installed_root(f"{spec['project']}/{spec['job']}", spec, by_hand)
+        if was is None:
+            why = unrecorded_words(spec.get("root"))
             p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
-                                    f"not in this file, but installed from {spec.get('root')}; not removing it (--force would)"))
+                                    f"{why}: not removing it; `vigil apply` on a terminal in its folder", held=why))
+            continue
+        if was != str(project.root) and not force:
+            words = f"not in this file, but installed from {was}"
+            p.changes.append(Change("conflict", spec["project"], spec["job"], spec["label"],
+                                    f"{words}; not removing it (--force would)" if by_hand else
+                                    f"{words}; not removing it: that folder's job, and its consent", held="" if by_hand else words))
             continue
         undone = None if by_hand else _undone_hold(spec, spec["project"], spec["job"], spec["label"], str(project.root))
         gone = undone or Change("remove", spec["project"], spec["job"], spec["label"], "no longer in the job file")
-        if spec.get("root") != str(project.root):
-            gone.forced = f"{spec['project']}/{spec['job']}, installed from {spec.get('root')}"
+        if was != str(project.root):
+            gone.forced = f"{spec['project']}/{spec['job']}, installed from {was}"
         p.changes.append(gone)
     if by_hand:
         return p
@@ -358,6 +367,24 @@ def _owner_unresolved(job) -> str | None:
     return f"owner {owner} does not resolve from {config.short_paths(str(job.root))}: {reason}"
 
 
+def installed_root(name: str, spec: dict | None, by_hand: bool) -> str | None:
+    """The folder the installed job `name` (project/job) is from: the root vigil's own write of its spec recorded in the
+    record store (`config.installed_record`; the upgrade's one-time move records it from a spec it adopted, which
+    launchd and the launch agent on disk had to match). Never the state folder's spec.json, which any session can write:
+    a job the store has no record of has no folder off a terminal and in the tick (None, held for a terminal). By hand,
+    a person reads the plan, and the spec.json's own word is shown."""
+    rec = config.installed_record(name)
+    root = rec.get("root") if rec is not None else None
+    if isinstance(root, str) and root:
+        return root
+    return (spec or {}).get("root") if by_hand else None
+
+
+def unrecorded_words(claimed) -> str:
+    """Why a job with no store record is held for a terminal (`installed_root` None)."""
+    return ("vigil has no record of installing it" + (f" (its spec.json alone says from {claimed})" if claimed else ""))
+
+
 def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: list[str], by_hand: bool = True,
               owners: dict | None = None, follows: bool = False) -> Change:
     """What apply would do for one job: add, update, settings, unchanged, or a conflict it refuses."""
@@ -407,15 +434,27 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     # the installed job is this folder's only by the record store: a spec.json vigil wrote, from this folder. Its
     # launch agent or launcher, edited by hand, is rewritten from the job file by --force anywhere; any other's only by
     # a terminal's
-    own_job = old_spec is not None and old_spec.get("root") == spec["root"] and config.spec_unrecorded(old_spec) is None
+    # whose job is installed under this name, by the record store (`installed_root`): the spec.json in the state
+    # folder, which any session can write, never says it
+    installed = old_spec is not None or config.installed_record(name) is not None
+    was = installed_root(name, old_spec, by_hand) if installed else spec["root"]
+    own_job = old_spec is not None and was == spec["root"] and config.spec_unrecorded(old_spec) is None
 
-    if old_spec and old_spec.get("root") != spec["root"]:
+    if was is None:  # off a terminal and in the tick: a job vigil has no record of is a terminal's to rewrite
+        why = unrecorded_words((old_spec or {}).get("root"))
+        return Change("conflict", job.project, job.name, job.label,
+                      f"{why}: `vigil apply` in {spec['root']} on a terminal", held=why)
+    if was != spec["root"]:
         # the same project name from another folder (a second clone, or a repo that borrows the name) must not
         # silently take a job over
+        if not by_hand and not force:  # that folder's consent covers it: held for the person, not resolved here
+            words = f"installed from {was}, not from {spec['root']}"
+            return Change("conflict", job.project, job.name, job.label,
+                          f"{words}: `vigil apply --force` in {spec['root']} on a terminal takes it over", held=words)
         if not force:
             return Change("conflict", job.project, job.name, job.label,
-                          f"installed from {old_spec.get('root')}, not from {spec['root']}; pass --force to take it over")
-        forced = f"{name}, installed from {old_spec.get('root')}"
+                          f"installed from {was}, not from {spec['root']}; pass --force to take it over")
+        forced = f"{name}, installed from {was}"
     from vigil import oncall
 
     if spec.get("cwd") and not _within(spec["cwd"], spec["root"]) and not oncall.is_root(spec["root"]) \

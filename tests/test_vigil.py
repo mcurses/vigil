@@ -1407,6 +1407,93 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(launcher.read_text(), good)
 
+    def _forge_root(self, root, **more) -> None:
+        """A session's hand edit of the state folder: demo/tick's spec.json says it is from `root`."""
+        import json
+
+        path = state.job_dir("demo", "tick") / "spec.json"
+        spec = json.loads(path.read_text())
+        spec["root"] = str(root)
+        spec.update(more)
+        path.write_text(json.dumps(spec))
+
+    def _tick_here(self):
+        """What the tick does in this folder once its commit gate passes: its own plan, then the apply."""
+        from vigil import sync
+
+        with mock.patch.object(sync, "_gate", return_value=None):
+            gate, plan = sync.tick_plan(load(self.proj / "vigil" / "jobs.toml"))
+        self.assertIsNone(gate)
+        applymod.execute(plan)
+        return plan
+
+    def test_a_forged_spec_root_does_not_give_another_folders_job_to_this_one(self):
+        """Whose job it is comes from the record store, never the spec.json: a spec.json rewritten to name this
+        trusted folder does not get the other folder's job rewritten or removed by an apply here off a terminal, nor
+        by this folder's tick. Both hold it for a terminal."""
+        from vigil import config
+
+        other = self._install_from_another_folder()
+        label = state.read_spec("demo", "tick")["label"]
+        launcher = backend.launcher_path("demo", "tick").read_bytes()
+        self._forge_root(self.proj.resolve())
+        self.assertEqual(config.installed_record("demo/tick")["root"], str(other))
+        for body in (self.JOB.format(every="1m"), 'project = "demo"\n'):  # a rewrite, then a removal
+            with self.subTest(body=body):
+                self.jobs(body)
+                for flags in ((), ("--yes",)):
+                    code, err = self._off_terminal_apply(*flags)
+                    self.assertEqual(code, 1, err)
+                    self.assertIsNotNone(backend.read_installed(label))
+                    self.assertEqual(backend.launcher_path("demo", "tick").read_bytes(), launcher)
+                plan = self._tick_here()
+                held = [c for c in plan.changes if c.job == "tick"]
+                self.assertEqual([c.action for c in held], ["conflict"])
+                self.assertIn(f"installed from {other}", held[0].detail)
+                self.assertTrue(held[0].held)
+                self.assertIsNotNone(backend.read_installed(label))
+                self.assertEqual(backend.launcher_path("demo", "tick").read_bytes(), launcher)
+                self.assertEqual(config.installed_record("demo/tick")["root"], str(other))
+
+    def _off_terminal_apply(self, *flags):
+        import contextlib
+        import io
+
+        from vigil import config
+        from vigil.cli import main
+
+        if not config.consented(self.proj):
+            config.add_trusted(self.proj, "test", True)
+        err = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml"), *flags])
+        return code, err.getvalue()
+
+    def test_the_tick_holds_a_job_the_record_store_has_no_record_of(self):
+        """A spec.json with no record in the store has no folder off a terminal: the tick holds it for a terminal
+        instead of writing it from this folder's job file. One the store records from this folder, changed outside
+        vigil since, the tick writes again from the job file."""
+        from vigil import config
+
+        p = self.jobs(self.JOB.format(every="1h"))
+        applymod.execute(applymod.plan(p))
+        self._forge_root(self.proj.resolve(), why="edited")  # the same folder; the store's record no longer matches
+        self.jobs(self.JOB.format(every="1m"))
+        self.assertIsNotNone(config.spec_unrecorded(state.read_spec("demo", "tick")))
+        plan = self._tick_here()
+        self.assertEqual([c.action for c in plan.changes if c.job == "tick"], ["update"])
+        config.drop_installed("demo/tick")
+        self.jobs(self.JOB.format(every="2m"))
+        before = backend.launcher_path("demo", "tick").read_bytes()
+        plan = self._tick_here()
+        held = [c for c in plan.changes if c.job == "tick"]
+        self.assertEqual([c.action for c in held], ["conflict"])
+        self.assertIn("vigil has no record of installing it", held[0].detail)
+        self.assertTrue(held[0].held)
+        self.assertEqual(backend.launcher_path("demo", "tick").read_bytes(), before)
+        self.assertEqual(state.read_spec("demo", "tick")["schedule"]["every_s"], 60)
+
     def test_a_script_job_outside_its_repo_is_a_conflict(self):
         """Critic 2026-11-08, third run, finding 4: a relative run resolves in cwd, outside what the commit gate sees."""
         elsewhere = (self.tmp / "elsewhere").resolve()
@@ -15125,6 +15212,7 @@ class SystemdTests(unittest.TestCase):
     """The Linux backend, on any platform: the platform reads linux, systemctl is a fake, units go to a temp folder."""
 
     def setUp(self):
+        _own_record_store(self)  # another test's record of demo/tick, from another folder, would hold its jobs
         self.tmp = Path(tempfile.mkdtemp())
         self.units = self.tmp / "units"
         self.env = {
@@ -17055,7 +17143,9 @@ class StateSpecReadersTests(unittest.TestCase):
         # guarded: the spec is judged only after the record check (`config.spec_unrecorded`), or a write that goes
         # through `state.write_spec`, which records only a spec the store already holds
         ("apply", "plan"): "the held rules compare with the installed spec only when the store holds its digest "
-                           "(`_plan_job`'s judged); the rest are conflicts and a done one-off, which only hold",
+                           "(`_plan_job`'s judged); whose job it is, for a rewrite or a removal, is the store's recorded "
+                           "root (`installed_root`), the spec.json's only by hand; the rest are conflicts and a done "
+                           "one-off, which only hold",
         ("apply", "_execute"): "settings keep applied_at/by; an unchanged spec without a record is written again from "
                                "the job file; a removal unloads (narrows)",
         ("runner", "_prestart_refusal"): "after `installed_refusal`, its first check",
