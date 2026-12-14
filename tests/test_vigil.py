@@ -16936,6 +16936,110 @@ class ConsentGateTests(unittest.TestCase):
                 self.assertNotIn("asked the gate", said, argv)
 
 
+class StateSpecReadersTests(unittest.TestCase):
+    """Security report 2026-12-14 (9), the root of findings 1 to 3: the state folder's spec.json was still believed in
+    three places after what a fire compares against moved to the config record store. Every reader of a state spec
+    (`state.read_spec`, `state.installed_specs`) outside state.py and config.py is listed here, by module and top-level
+    function, with why it decides nothing a forged spec could widen. A new reader fails this test, as a command
+    missing from docs/consent-gate.md fails ConsentGateTests, until it is added here with its reason."""
+
+    READERS = {
+        # guarded: the spec is judged only after the record check (`config.spec_unrecorded`), or a write that goes
+        # through `state.write_spec`, which records only a spec the store already holds
+        ("apply", "plan"): "the held rules compare with the installed spec only when the store holds its digest "
+                           "(`_plan_job`'s judged); the rest are conflicts and a done one-off, which only hold",
+        ("apply", "_execute"): "settings keep applied_at/by; an unchanged spec without a record is written again from "
+                               "the job file; a removal unloads (narrows)",
+        ("runner", "_prestart_refusal"): "after `installed_refusal`, its first check",
+        ("cli", "_resolve_spec"): "the spec `vigil run`, start and restart check against the store before anything "
+                                  "starts (`runner.installed_refusal`, `gate.approved`)",
+        ("cli", "cmd_internal_run"): "a fire: `runner.run_job`, whose first check is the record",
+        ("agent", "store_committed_recording"): "writes through `state.write_spec`",
+        ("oncall", "_install"): "writes through `state.write_spec`",
+        ("setup", "apply_plan"): "writes through `state.write_spec`",
+        ("sync", "_one_folder"): "writes through `state.write_spec`; which removals to report; an undone job's hold",
+        ("sync", "_applied_record"): "the look-back's words compare with the installed spec only with the store's record",
+        ("sync", "_upgrades"): "re-records only changes the plan let through, which judged the held rules (above)",
+        ("sync", "run_once"): "a protected job's script hash taken from the commit, written through "
+                              "`state.write_spec`; folders the tick no longer follows, reported",
+        ("sync", "record_from_commit"): "writes through `state.write_spec`",
+        ("sync", "vigils_own"): "an installed spec counts as vigil's own only with the store's record",
+        ("board", "connected"): "the feed's spec only with the store's record: apply runs the axos it names",
+        ("wake", "sleeping"): "every one asks `wake.refusal`, which starts with the fire's record check",
+        # holds only: a forged spec can hold or stop a job, never let one through
+        ("apply", "undo"): "holds", ("apply", "undo_folder"): "holds", ("cli", "cmd_undo"): "holds",
+        ("runner", "_run_job"): "a one-off that already ran is not run again",
+        ("oncall", "remove"): "whether there is a job to remove before the gate is asked; a removal narrows",
+        ("board", "connect"): "retires the old feed, refuses a name taken by a folder's job",
+        ("apply", "tighten_plists"): "makes plists 0600: narrows",
+        ("protect", "claude_folders"): "more profile folders denied to sessions: narrows",
+        # display: words, rows and marks for a person or a board, nothing that starts or loads
+        ("apply", "execute"): "the folders whose heads are recorded; off a terminal no head is recorded past a pull",
+        ("apply", "_kept_running"): "display", ("cli", "_plan_rows"): "display", ("cli", "_protected_marks"): "display",
+        ("cli", "_own_code"): "display", ("cli", "_own_code_lines"): "display", ("cli", "cmd_status"): "display",
+        ("cli", "cmd_attach"): "joins a session already running: starts nothing",
+        ("cli", "cmd_apply_all"): "which folders --all plans; each folder's plan is judged as any",
+        ("cli", "upgrade_check"): "display",
+        ("interp", "_own_wanted"): "which jobs keep their own app copy: removal of the others",
+        ("press", "fix_items"): "board items", ("press", "act"): "which buttons wait; Run now goes through the "
+                                                                    "launcher and the fire's record check",
+        ("press", "tell_owners"): "notes to owners", ("setup", "trust_list"): "display",
+        ("status", "collect"): "display", ("status", "mark_recorded_shown"): "display", ("status", "around"): "display",
+        ("sync", "_record_gone_pull"): "the look-back names the jobs installed from a folder whose job file a pull deleted",
+        ("sync", "connected"): "whether the tick is on, for display; `vigil sync on` writes it from vigil's code",
+    }
+
+    def setUp(self):
+        old = os.environ.get("VIGIL_STATE_DIR")
+        os.environ["VIGIL_STATE_DIR"] = str(Path(tempfile.mkdtemp()) / "state")
+        self.addCleanup(lambda: os.environ.update(VIGIL_STATE_DIR=old) if old is not None
+                        else os.environ.pop("VIGIL_STATE_DIR", None))
+        _own_record_store(self)
+
+    def readers(self) -> set:
+        import ast
+
+        found = set()
+        for path in sorted((Path(__file__).resolve().parents[1] / "src" / "vigil").glob("*.py")):
+            if path.name in ("state.py", "config.py"):
+                continue
+            for top in ast.parse(path.read_text()).body:
+                if not isinstance(top, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(top):
+                    if isinstance(node, ast.Call):
+                        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                        if name in ("read_spec", "installed_specs"):
+                            found.add((path.stem, top.name))
+        return found
+
+    def test_a_spec_forged_as_vigils_own_job_is_no_feed_and_escapes_no_folder_hold(self):
+        """Two readers this list found deciding from a state spec as it lay there: a forged `builtin` spec counted as
+        vigil's own job (so a removal escaped a folder's pull or undo hold) and as the connected feed (whose recorded
+        axos `vigil apply` runs to check an owner). Both now need the store's record."""
+        from vigil import board, sync
+
+        config._write_records({"installed": {}})
+        feed = dict(board.feed_job("ann/shop/b", None).to_spec(), tools={"axos": "/tmp/not-axos"})
+        state.write_json(state.job_dir(feed["project"], feed["job"]) / "spec.json", feed)
+        self.assertIsNone(board.connected())
+        config.record_installed(feed)
+        self.assertEqual(board.connected()["tools"]["axos"], "/tmp/not-axos")  # as vigil wrote it
+        forged = {"project": "shop", "job": "bot", "label": "vigil.shop.bot", "builtin": True}
+        state.write_json(state.job_dir("shop", "bot") / "spec.json", forged)
+        removal = applymod.Change("remove", "shop", "bot", "vigil.shop.bot")
+        self.assertFalse(sync.vigils_own(removal))
+        config.record_installed(forged)
+        self.assertTrue(sync.vigils_own(removal))
+        self.assertFalse(sync.vigils_own(applymod.Change("update", "shop", "bot", "vigil.shop.bot", spec={"x": 1})))
+
+    def test_every_reader_of_a_state_spec_is_listed_with_its_reason(self):
+        found = self.readers()
+        self.assertEqual(sorted(found - set(self.READERS)), [], "a new reader of a state spec: list it with why it "
+                                                                "decides nothing a forged spec could widen")
+        self.assertEqual(sorted(set(self.READERS) - found), [], "listed, but no longer a reader")
+
+
 class HeartbeatBytesTests(unittest.TestCase):
     """Security report 2026-12-14 (8), finding 5: one byte that is not UTF-8 in a heartbeat (which a job's own script
     can write) stopped `vigil status` for every job, and that job's runs, with a UnicodeDecodeError."""

@@ -185,7 +185,8 @@ def connected(kind: str = "board") -> dict | None:
     a repo's job of the same name under project vigil is never taken for the feed."""
     for project in (PROJECT, OLD_PROJECT):
         spec = state.read_spec(project, KINDS[kind]["job"])
-        if spec and spec.get("builtin"):
+        # only as vigil wrote it (the record store): apply runs the axos a connected feed names
+        if spec and spec.get("builtin") and config.spec_unrecorded(spec) is None:
             return spec
     return None
 

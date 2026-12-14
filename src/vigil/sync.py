@@ -754,7 +754,10 @@ def vigils_own(c) -> bool:
     recorded, held and named like any other project's."""
     if c.project == RESERVED_PROJECT or (c.spec or {}).get("builtin"):
         return True
-    return bool((state.read_spec(c.project, c.job) or {}).get("builtin"))
+    if c.spec is not None:  # the plan built it from a job file: a folder's job, whatever the state folder says
+        return False
+    installed = state.read_spec(c.project, c.job) or {}  # a removal: builtin only as vigil wrote it (the record store)
+    return bool(installed.get("builtin")) and config.spec_unrecorded(installed) is None
 
 
 def _folder_changes(plan, skip=()) -> list:
@@ -899,6 +902,8 @@ def _applied_record(root: Path, c, how: str, kinds: list[str],
     from vigil import apply as applymod
 
     old = state.read_spec(c.project, c.job)
+    if old is not None and config.spec_unrecorded(old):  # installed by nobody: the look-back names it as new
+        old = None
     new = c.spec if c.action != "remove" else None
     unusual = applymod.followed_kinds(new, old) + applymod.brief_kinds(new, old)
     progs = sorted((new or {}).get("programs") or {})

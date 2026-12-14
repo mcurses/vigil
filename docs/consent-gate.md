@@ -72,5 +72,8 @@ command that loads it.
 
 Known limit: vigil cannot defend a file against a session running as the person unless `vigil protect` is installed; even then protect's Bash deny patterns catch `>`, `tee` and `sed -i`, not `cp`, `mv` or `rm`.
 
+`tests/test_vigil.py` `StateSpecReadersTests` lists every reader of a state spec outside the record store, each with
+why it decides nothing a forged spec could widen; a new reader fails it until it is listed.
+
 `tests/test_vigil.py` `ConsentGateTests` checks one line of this table per test, and fails when a subcommand of the CLI
 is missing here.
