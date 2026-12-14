@@ -979,6 +979,8 @@ def spec_summary(spec: dict) -> str:
         parts.append(describe(spec, "own_identity"))
     if spec.get("priority") == "standard":
         parts.append(describe(spec, "priority"))
+    if spec.get("leaves_running"):
+        parts.append(describe(spec, "leaves_running"))
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
     else:
@@ -995,6 +997,8 @@ def spec_summary(spec: dict) -> str:
     return ", ".join(parts)
 
 
+LEAVES_RUNNING_WORDS = ("LEAVES ITS PROCESSES RUNNING (leaves_running = true: vigil stop and its removal list the "
+                        "processes its runs started, and end none)")
 _MODE_TAGS = {"bypassPermissions": "BYPASSES PERMISSIONS", "auto": "AUTO-APPROVES", "dontAsk": "NEVER ASKS"}
 
 
@@ -1051,6 +1055,8 @@ def describe(spec: dict, key: str) -> str:
         # a change either way is a new program to macOS: its earlier privacy grants stay with the old one
         return (f"OWN IDENTITY (runs as {interp.own_identifier(spec['project'], spec['job'])}; macOS asks again for "
                 "each kind of access)" if v else "runs as vigil jobs (org.vigil.jobs)")
+    if key == "leaves_running":
+        return (LEAVES_RUNNING_WORDS if v else "vigil stop and its removal end the processes its runs started")
     if key == "priority":
         if v == "standard":
             return ("STANDARD PRIORITY (full CPU and disk speed, performance cores)" if backend.name() == "launchd"

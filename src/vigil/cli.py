@@ -130,6 +130,9 @@ def _plan_rows(s, plan, home: str | None, verbose: bool) -> None:
     for c in shown:  # a tool from outside the job PATH's folders, one line each, also without -v
         for name, path in tools_off_path(c.spec) if c.action != "remove" else ():
             s.detail(plain_text(f"{_job_name(c, home)} starts {name} from {path}, outside the job PATH", 4000))
+    for c in shown:  # a job whose processes outlive its stop: named also without -v
+        if c.action != "remove" and (c.spec or {}).get("leaves_running"):
+            s.detail(plain_text(f"{_job_name(c, home)} {applymod.LEAVES_RUNNING_WORDS.lower()}", 4000))
     for c in shown:  # a kept session's channels feed it as the person: named also without -v
         chans = ((c.spec or {}).get("agent") or {}).get("channels") if c.action != "remove" else None
         if chans:

@@ -25,6 +25,7 @@ _SHELLISH = re.compile(r"\$\(|\||&&|;|\$[A-Za-z_{]")
 _KNOWN_FIELDS = {
     "kind", "run", "cwd", "every", "at", "calendar", "keepalive", "once", "host", "owner", "why",
     "timeout", "run_at_load", "restart_delay", "precheck", "protected", "own_identity", "priority",
+    "leaves_running",
     # agent jobs
     "brief", "profile", "model", "permission", "role", "max_usage", "linger", "remote",
     # kept sessions: development channels it loads, when it sleeps, and the check that wakes it
@@ -87,6 +88,7 @@ class Job:
     protected: bool = False  # reads macOS-protected data: runs on vigil's granted interpreter (interp.py)
     own_identity: bool = False  # a script job's own app bundle, org.vigil.jobs.<project>.<job> (interp.py)
     priority: str = "background"  # launchd's ProcessType: "background" (throttled, the default) or "standard"
+    leaves_running: bool = False  # a script job's: `vigil stop` and its removal list its runs' processes, never end them
     warnings: list[str] = field(default_factory=list)
     builtin: bool = False  # installed by a vigil command (the board feed), not from a job file
     board: str | None = None  # the board a builtin feed job feeds
@@ -150,6 +152,8 @@ class Job:
             **({"own_identity": True} if self.own_identity else {}),
             # only when not the default: a spec recorded without the key is background, so no existing job shows a change
             **({"priority": self.priority} if self.priority != "background" else {}),
+            # only when set, as own_identity: a spec recorded without the key ends its runs' processes at a stop
+            **({"leaves_running": True} if self.leaves_running else {}),
             # the commands vigil itself starts for this job, by the path found at apply like run[0]: no lookup on a PATH at each fire
             **({"tools": {t: resolve_tool(t) for t in tools}} if (tools := self.tools or (("claude",) if self.kind == "agent" else ())) else {}),
             **({"builtin": True, "board": self.board} if self.builtin else {}),
@@ -291,7 +295,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
                            + ", ".join(sorted(_KNOWN_FIELDS)) + " (a cron-like schedule is `calendar`)")
     for k in ("kind", "cwd", "permission"):
         _string(raw, k)
-    for k in ("protected", "run_at_load", "keepalive", "own_identity"):
+    for k in ("protected", "run_at_load", "keepalive", "own_identity", "leaves_running"):
         _flag(raw, k)
     for k in ("owner", "why", "model", "role", "brief", "profile", "cwd"):
         v = _string(raw, k)
@@ -379,6 +383,10 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
     if own_identity and "_" in name:
         raise JobFileError("own_identity = true needs a job name without '_': it becomes the app's identifier "
                            f"org.vigil.jobs.{project}.<job>, which takes letters, digits, '-' and '.' only")
+    leaves_running = _flag(raw, "leaves_running")
+    if leaves_running and kind != "script":
+        raise JobFileError("leaves_running = true is for a script job: the processes it keeps are found by the marker "
+                           "a script run gives them, and an agent job's session carries none")
     priority = _string(raw, "priority") if "priority" in raw else "background"
     if priority not in PRIORITIES:
         raise JobFileError(f"priority must be one of {', '.join(repr(p) for p in PRIORITIES)}, not {priority!r}")
@@ -406,6 +414,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
         protected=protected,
         own_identity=own_identity,
         priority=priority,
+        leaves_running=leaves_running,
         warnings=warnings,
     )
 
