@@ -129,7 +129,9 @@ def widgets(data: dict, listing: tuple[list[dict], str | None], now: dt.datetime
     idle = len(rows) - waiting - working
     from vigil.board import OLD_PROJECT, PROJECT
 
-    jobs = [j for j in data["jobs"] if not (j["project"] in (PROJECT, OLD_PROJECT) and j["job"] in ("board-feed", "fleet-feed"))]
+    # the feeds themselves: builtin, so no file; a folder's job of the same name under project vigil is counted
+    jobs = [j for j in data["jobs"] if not (j["project"] in (PROJECT, OLD_PROJECT) and j["job"] in ("board-feed", "fleet-feed")
+                                            and j.get("file") is None)]
     # as on the board: what he must clear with a command and his own failed jobs wait for him; a failure of a job a
     # role or another person owns, or a late one, is no count of his
     split = failures(jobs, data.get("sync"))

@@ -148,14 +148,13 @@ def scoped(plan, root):
     import dataclasses
 
     from vigil import apply as applymod
-    from vigil.board import OLD_PROJECT
 
     pulled = folder_hold(root)
     if not pulled and not config.follows_scripts(root):
         return plan
     out = []
     for c in plan.changes:
-        if pulled and c.action not in ("skip", "done", "conflict") and c.project not in (RESERVED_PROJECT, OLD_PROJECT):
+        if pulled and c.action not in ("skip", "done", "conflict") and not vigils_own(c):
             out.append(dataclasses.replace(c, action="conflict", held=pulled, detail=pulled, scope="folder"))
             continue
         what = ("an agent job" if (c.spec or {}).get("kind") == "agent" and c.action in ("add", "update", "settings")
@@ -748,13 +747,21 @@ def tick_would_apply(project, plan=None, forced: bool = False) -> bool:
     return gate is None and not plan.conflicts
 
 
+def vigils_own(c) -> bool:
+    """Whether a plan's change is one of vigil's own builtin jobs (the feeds, the tick), which come with every plan and
+    no folder's job file lists: the reserved project, or a spec, planned or installed, that says builtin. Never the
+    project's name alone: `vigil` (where the feeds lived before 0.6.0) is a name any folder may take, and its jobs are
+    recorded, held and named like any other project's."""
+    if c.project == RESERVED_PROJECT or (c.spec or {}).get("builtin"):
+        return True
+    return bool((state.read_spec(c.project, c.job) or {}).get("builtin"))
+
+
 def _folder_changes(plan, skip=()) -> list:
     """The changes of a plan that come from the folder's job file: vigil's own jobs, which come with every plan, and
     the re-records an upgrade explains (`skip`) are not."""
-    from vigil.board import OLD_PROJECT
-
     return [c for c in plan.changes if c.action in ("add", "update", "settings", "remove")
-            and c.project not in (RESERVED_PROJECT, OLD_PROJECT) and (c.project, c.job) not in skip]
+            and not vigils_own(c) and (c.project, c.job) not in skip]
 
 
 def tick_every() -> str:
