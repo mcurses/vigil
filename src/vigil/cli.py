@@ -1042,6 +1042,8 @@ def cmd_status(args) -> int:
             print(line)
         for line in statusmod.quiet_lines(data["jobs"]):  # an older vigil's records: the jobs run as they are
             print(line)
+        from vigil.termlook import visible  # the heartbeat's fields are the job's own writing: no control sequence shows raw
+
         for j in data["jobs"]:
             print(f"\n{j['project']}/{j['job']}: {j['why'] or '-'}")
             if j.get("file"):
@@ -1081,7 +1083,7 @@ def cmd_status(args) -> int:
                 print(f"  {j['error']}")
             if j.get("last_error") and j.get("last_result") != "ok":
                 which = "previous run" if j["state"] == "running" else "last run"
-                print(f"  {which} {j['last_result']}: {j['last_error']}")
+                print(f"  {which} {visible(j['last_result'], one_line=True)}: {visible(j['last_error'], one_line=True)}")
             if j.get("brief_changed"):
                 print(f"  brief changed since apply: the next run reads it as it is now; `vigil apply` records it")
             if j.get("add_dirs"):
@@ -1101,13 +1103,13 @@ def cmd_status(args) -> int:
                     print(f"  session {j['session_id']} on profile {j['profile']} ended {when} (it was {words}); "
                           f"its conversation: claude attach {j['session_id']}")
             if j.get("last_tokens_error"):
-                print(f"  last run's tokens unknown: {j['last_tokens_error']}")
+                print(f"  last run's tokens unknown: {visible(j['last_tokens_error'], one_line=True)}")
             for line in _leftover_detail(j, data):
                 print(line)
             if j["late_since"]:
                 print(f"  late since {j['late_since']}")
             if j["last_log"]:
-                print(f"  last log {j['last_log']}")
+                print(f"  last log {visible(j['last_log'], one_line=True)}")
         seen = data.get("leftovers") or {}
         if seen and not seen.get("known") and any(j.get("kind") == "script" for j in data["jobs"]):
             print(f"\nprocesses earlier runs left running: {seen.get('why')}")

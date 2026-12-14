@@ -7589,6 +7589,28 @@ class AroundAndConfinementTests(unittest.TestCase):
             main(["status", "-v"])
         self.assertEqual(out.getvalue().count("  priority standard: launchd runs it at full CPU"), 1)
 
+    def test_status_v_shows_the_heartbeats_own_text_without_its_control_characters(self):
+        """Security report 2026-12-14 (10), finding 2: a job's heartbeat is the job's own writing, and `vigil status -v`
+        printed its last error, its tokens error and its last log raw, so an escape sequence could repaint the
+        screen. They show as visible escapes now, each on its one line."""
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        self._spec("feed")
+        state.update_heartbeat("shop", "feed", last_result="failed", last_error="E\x1b[2J\x1b[H\nok",
+                               last_tokens_error="\x1b[7mtokens", last_log="L\x1b]0;title\x07")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        said = out.getvalue()
+        self.assertNotIn("\x1b", said)
+        self.assertNotIn("\x07", said)
+        self.assertIn("  last run failed: E\\x1b[2J\\x1b[H\\nok", said)
+        self.assertIn("  last run's tokens unknown: \\x1b[7mtokens", said)
+        self.assertIn("  last log L\\x1b]0;title\\x07", said)
+
 
 class InterpTests(unittest.TestCase):
     """vigil's two interpreters: the programs macOS sees running the jobs, and which job runs on which."""
