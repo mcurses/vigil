@@ -526,26 +526,71 @@ os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
 
 def _fake_ps(dirpath: Path, procs: list[dict] | None = None, env_shown: bool = True) -> Path:
     """A ps stand-in for the leftovers look-back: `-E` lists the caller (its own environment shown, or not) and the
-    given processes with their environment; `-p` gives the named ones' command lines, without it."""
+    given processes with their environment; `-p` gives the named ones' command lines, without it, and with `lstart`
+    asked, their uid and start time too (fixed when the fixture is written, from `etime`, or `start` in epoch seconds).
+    `_fake_kill` edits the same fixture: a process it ends is `gone`, one whose pid went to another process is `start`ed
+    anew. A process marked `real` is one the test started: it is listed while it runs."""
+    from vigil.leftovers import etime_s
+
     fix = dirpath / "ps.json"
-    fix.write_text(json.dumps(procs or []))
+    now = int(time.time())
+    fix.write_text(json.dumps([dict(p, start=p.get("start", now - etime_s(p["etime"]))) for p in procs or []]))
     own = " PATH=/usr/bin HOME=/h" if env_shown else ""
     script = dirpath / "ps"
     script.write_text(textwrap.dedent(f"""\
         #!{sys.executable}
-        import json, os, sys
+        import json, os, sys, time
         procs = json.load(open({str(fix)!r}))
         args = sys.argv[1:]
         me = os.getppid()
+
+        def running(p):
+            if not p.get("real"):
+                return not p.get("gone")
+            try:
+                os.kill(p["pid"], 0)
+            except ProcessLookupError:
+                return False
+            return True
+
         if "-E" in args:
             print(f"{{me}} 1 {{me}} 00:05 python -m vigil status" + {own!r})
             for p in procs:
                 print(f"{{p['pid']}} {{p.get('ppid', 1)}} {{p['pgid']}} {{p['etime']}} {{p['cmd']}} {{p['env']}}")
         else:
             pids = args[args.index("-p") + 1].split(",")
+            wide = "lstart" in args[args.index("-o") + 1]
             for p in procs:
-                if str(p["pid"]) in pids and not p.get("gone"):
-                    print(f"{{p['pid']}} {{p['cmd']}}")
+                if str(p["pid"]) in pids and running(p):
+                    lstart = time.strftime("%a %b %d %H:%M:%S %Y", time.localtime(p["start"]))
+                    print(f"{{p['pid']}} {{p.get('uid', os.getuid())}} {{lstart}} {{p['cmd']}}" if wide
+                          else f"{{p['pid']}} {{p['cmd']}}")
+    """))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+def _fake_kill(dirpath: Path) -> Path:
+    """A kill(1) stand-in for stopping.py: it records `-SIG pid` in kills.log and signals nothing. In the ps fixture of
+    the same folder, a process ends at SIGKILL, and at SIGTERM unless it `ignores_term`; one marked `reborn` has its
+    pid taken by another process (a new start) at SIGTERM."""
+    script = dirpath / "kill"
+    script.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import json, pathlib, sys
+        sig, pid = sys.argv[1], int(sys.argv[2])
+        with open({str(dirpath / 'kills.log')!r}, 'a') as f:
+            f.write(f"{{sig}} {{pid}}\\n")
+        fix = pathlib.Path({str(dirpath / 'ps.json')!r})
+        procs = json.loads(fix.read_text()) if fix.exists() else []
+        for p in procs:
+            if p["pid"] != pid:
+                continue
+            if p.get("reborn") and sig == "-TERM":
+                p["start"] += 1000
+            elif sig == "-KILL" or not p.get("ignores_term"):
+                p["gone"] = True
+        fix.write_text(json.dumps(procs))
     """))
     script.chmod(script.stat().st_mode | stat.S_IXUSR)
     return script
@@ -553,6 +598,8 @@ def _fake_ps(dirpath: Path, procs: list[dict] | None = None, env_shown: bool = T
 
 # and no test reads this Mac's processes: a ps that lists the caller alone, with its environment
 os.environ["VIGIL_PS"] = str(_fake_ps(Path(_SANDBOX)))
+# nor signals one: stopping.py sends through this stand-in, which only records
+os.environ["VIGIL_KILL"] = str(_fake_kill(Path(_SANDBOX)))
 
 
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
@@ -10645,6 +10692,237 @@ class LeftoverTests(unittest.TestCase):
 
         self.assertEqual([etime_s(x) for x in ("00:05", "04:19:00", "2-01:00:00", "x", "1:2:3:4")],
                          [5, 4 * 3600 + 19 * 60, 2 * 86400 + 3600, None, None])
+
+
+class StoppingTests(unittest.TestCase):
+    """vigil stop and a job's removal end the processes its runs started, found by the run's marker: only those of
+    this user that started no earlier than the run their marker names, SIGTERM first, SIGKILL after the grace time
+    only to a pid whose start time still matches. Every signal goes to the fake kill (or, in one test, to a child the
+    test started itself)."""
+
+    def setUp(self):
+        from vigil import stopping
+
+        self.tmp = Path(tempfile.mkdtemp())
+        self._old = {k: os.environ.get(k) for k in ("VIGIL_STATE_DIR", "VIGIL_PS", "VIGIL_KILL")}
+        os.environ["VIGIL_STATE_DIR"] = str(self.tmp / "state")
+        os.environ["VIGIL_KILL"] = str(_fake_kill(self.tmp))
+        self._grace = stopping.GRACE_S
+        stopping.GRACE_S = 0.6
+        self.now = state.now()
+
+    def tearDown(self):
+        from vigil import stopping
+
+        stopping.GRACE_S = self._grace
+        for k, v in self._old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    def kills(self) -> list[str]:
+        log = self.tmp / "kills.log"
+        return log.read_text().splitlines() if log.exists() else []
+
+    def spec(self, **more):
+        return dict({"project": "shop", "job": "x", "label": "vigil.shop.x", "kind": "script",
+                     "schedule": {"every_s": 3600}, "host": ["any"], "owner": "ann", "why": "w",
+                     "root": str(self.tmp), "run": ["/bin/sh", "serve.sh"], "cwd": str(self.tmp), "timeout_s": None,
+                     "run_at_load": False, "restart_delay_s": 10, "precheck": None, "agent": {},
+                     "applied_at": state.iso(self.now - dt.timedelta(days=3))}, **more)
+
+    def stopped(self, **more):
+        """shop/x is not running; its last run R1 started 5 hours ago, and a run record two days old is its earliest."""
+        from vigil import cost
+
+        logs = self.tmp / "state" / "shop" / "x" / "logs"
+        state.write_spec(self.spec(**more))
+        state.update_heartbeat("shop", "x", state="ok", last_log=str(logs / "R1.log"),
+                               last_start=state.iso(self.now - dt.timedelta(hours=5)),
+                               last_end=state.iso(self.now - dt.timedelta(hours=1)), last_result="ok")
+        cost.append_run("shop", "x", {"start": state.iso(self.now - dt.timedelta(days=2, minutes=1)),
+                                      "end": state.iso(self.now - dt.timedelta(days=1)), "log": str(logs / "R0.log"),
+                                      "result": "ok"})
+        mark = "VIGIL_PROJECT=shop VIGIL_JOB=x"
+        os.environ["VIGIL_PS"] = str(_fake_ps(self.tmp, [
+            {"pid": 503, "pgid": 503, "etime": "04:19:00", "cmd": "python3 long.py --forever",
+             "env": f"{mark} VIGIL_RUN=shop/x/R1 TOKEN=s3cret"},  # R1's: ended at SIGTERM
+            {"pid": 504, "pgid": 504, "etime": "2-00:00:00", "cmd": "python3 older.py",
+             "env": f"{mark} TOKEN=s3cret"},  # no run named: after the earliest recorded run
+            {"pid": 510, "pgid": 510, "etime": "01:00:00", "cmd": "python3 stubborn.py", "ignores_term": True,
+             "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # needs SIGKILL
+            {"pid": 511, "pgid": 511, "etime": "01:00:00", "cmd": "python3 reborn.py", "reborn": True, "ignores_term": True,
+             "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # its pid is another process's after SIGTERM: no SIGKILL
+            {"pid": 508, "pgid": 508, "etime": "06:00:00", "cmd": "python3 before.py",
+             "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # older than the run its marker names
+            {"pid": 509, "pgid": 509, "etime": "01:00:00", "cmd": "python3 unknown.py",
+             "env": f"{mark} VIGIL_RUN=shop/x/R9"},  # a run no record names
+            {"pid": 512, "pgid": 512, "etime": "01:00:00", "cmd": "python3 root.py", "uid": 0,
+             "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # another user's
+            {"pid": 505, "pgid": 505, "etime": "01:00:00", "cmd": "python3 other.py",
+             "env": "VIGIL_PROJECT=demo VIGIL_JOB=other"},  # another job's
+        ]))
+
+    def stop_out(self) -> str:
+        from vigil.cli import main
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["stop", "shop/x"]), 0)
+        return out.getvalue()
+
+    def stop_log(self) -> str:
+        (log,) = (self.tmp / "state" / "shop" / "x" / "logs").glob("*-stop.log")
+        return log.read_text()
+
+    def test_stop_says_what_it_ends_then_ends_only_the_jobs_processes(self):
+        from vigil import stopping
+
+        self.stopped()
+        out = self.stop_out()
+        self.assertEqual(out.splitlines(), [
+            "shop/x: ends 4 processes its runs started",
+            f"shop/x: {stopping.HIDDEN}",
+            "shop/x: not running; ended 4 processes vigil found by its marker (1 needed SIGKILL)"])
+        self.assertEqual(self.kills(), ["-TERM 504", "-TERM 503", "-TERM 510", "-TERM 511", "-KILL 510"])
+        log = self.stop_log()
+        self.assertIn("# vigil: ends 4 processes its runs started\n", log)
+        self.assertIn(", python3 long.py --forever: SIGTERM: ended\n", log)
+        self.assertIn("# vigil: pid 510, started ", log)
+        self.assertIn(", python3 stubborn.py: SIGTERM, still running after 0.6 s: SIGKILL\n", log)
+        self.assertIn(", python3 reborn.py: SIGTERM: ended\n", log)
+        self.assertNotIn("s3cret", log)
+        for pid in ("508", "509", "512", "505"):
+            self.assertNotIn(f"pid {pid}", log)
+
+    def test_a_running_jobs_own_process_is_named_apart(self):
+        from vigil import stopping
+
+        self.stopped()
+        state.update_heartbeat("shop", "x", state="running", pid=503, pid_start="x", run_id="R1",
+                               current_start=state.iso(self.now - dt.timedelta(hours=5)))
+        with mock.patch.object(runner, "_same_process", side_effect=lambda pid, start: pid == 503):
+            found = stopping.owned([("shop", "x")])["jobs"][("shop", "x")]
+        self.assertEqual(found["own"], 503)
+        self.assertEqual(stopping.count(found), 4)
+        self.assertEqual(stopping.ends_words(found), "ends 4 processes: 1 its run's own, 3 started by it")
+        self.assertEqual(self.kills(), [])
+
+    def test_leaves_running_lists_and_ends_nothing(self):
+        self.stopped(leaves_running=True)
+        out = self.stop_out()
+        self.assertEqual(out.splitlines(), [
+            "shop/x: 4 processes its runs started keep running (leaves_running = true): `vigil status -v` lists them",
+            "shop/x: not running; 4 processes left running (leaves_running = true)"])
+        self.assertEqual(self.kills(), [])
+        self.assertIn("python3 long.py --forever: left running (leaves_running = true)", self.stop_log())
+
+    def test_a_stop_with_nothing_more_than_the_job_says_what_it_said_before(self):
+        state.write_spec(self.spec())
+        os.environ["VIGIL_PS"] = str(_fake_ps(self.tmp, []))
+        self.assertEqual(self.stop_out(), "shop/x: not running\n")
+        self.assertFalse((self.tmp / "state" / "shop" / "x" / "logs").exists())
+
+    def test_a_kill_stand_in_outside_a_sandbox_signals_nothing(self):
+        from vigil import stopping
+
+        with mock.patch.object(_config, "sandboxed", return_value=False):
+            self.assertEqual(stopping._signal(4242, signal.SIGTERM), "not sent: VIGIL_KILL is set outside a test sandbox")
+        self.assertEqual(self.kills(), [])
+
+    def test_a_real_signal_ends_the_childs_own_pid(self):
+        """The one real signal: to a child this test started, the only process the fake ps lists."""
+        import threading
+
+        from vigil import stopping
+
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        threading.Thread(target=child.wait, daemon=True).start()  # reaped as it ends, so ps no longer lists it
+        try:
+            self.stopped()
+            os.environ["VIGIL_PS"] = str(_fake_ps(self.tmp, [
+                {"pid": child.pid, "pgid": child.pid, "etime": "00:00", "cmd": "python3 -c sleep", "real": True,
+                 "env": "VIGIL_PROJECT=shop VIGIL_JOB=x"}]))
+            del os.environ["VIGIL_KILL"]
+            found = stopping.owned([("shop", "x")])["jobs"][("shop", "x")]
+            self.assertEqual([p["pid"] for p in found["procs"]], [child.pid])
+            (done,) = stopping.end(found["procs"])
+            self.assertEqual(done["result"], "term")
+            self.assertEqual(child.wait(timeout=10), -signal.SIGTERM)
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+    def test_a_removal_ends_them_and_says_it_in_the_apply_and_the_log(self):
+        from vigil import stopping
+
+        self.stopped()
+        backend.write_installed("vigil.shop.x", backend.render(self.spec()))
+        backend.load("vigil.shop.x")
+        done = applymod.execute(applymod.Plan([applymod.Change("remove", "shop", "x", "vigil.shop.x", "gone")]),
+                                ended_by="tick")
+        self.assertIn(f"processes shop/x  ended 4 processes vigil found by its marker (1 needed SIGKILL); "
+                      f"{stopping.HIDDEN}", done)
+        self.assertEqual(sorted(self.kills()), ["-KILL 510", "-TERM 503", "-TERM 504", "-TERM 510", "-TERM 511"])
+        log = self.stop_log()
+        self.assertIn("removed at", log)
+        self.assertIn("# vigil: ends 4 processes its runs started\n", log)
+
+    def test_a_replaced_job_says_how_many_of_its_earlier_processes_keep_running(self):
+        self.stopped()
+        begun = self.now
+        self.assertEqual(applymod._kept_running({("shop", "x"): None}, begun),
+                         ["processes shop/x  4 processes from its earlier runs keep running; `vigil stop shop/x` ends them"])
+        self.assertEqual(self.kills(), [])
+
+    def test_status_counts_a_jobs_processes_when_there_are_more_than_one(self):
+        from vigil.cli import main
+
+        self.stopped()
+        (row,) = statusmod.collect(leftovers=True)["jobs"]
+        self.assertEqual(row["processes"], 4)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertIn(", 4 processes", out.getvalue())
+        self.assertEqual(self.kills(), [])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "--json"])
+        self.assertEqual(json.loads(out.getvalue())["jobs"][0]["processes"], 4)
+
+    def test_leaves_running_is_a_script_jobs_flag_and_shows_on_the_apply_line(self):
+        root = self.tmp / "repo"
+        (root / "vigil").mkdir(parents=True)
+        base = ('project = "shop"\n[job.x]\nkind = "script"\nrun = ["/bin/echo"]\nevery = "1h"\nhost = "any"\n'
+                'owner = "ann"\nwhy = "w"\n')
+        (root / "vigil" / "jobs.toml").write_text(base + "leaves_running = true\n")
+        spec = load(root / "vigil" / "jobs.toml").jobs[0].to_spec()
+        self.assertIs(spec["leaves_running"], True)
+        self.assertIn("LEAVES ITS PROCESSES RUNNING", applymod.spec_summary(spec))
+        (root / "vigil" / "jobs.toml").write_text(base)
+        self.assertNotIn("leaves_running", load(root / "vigil" / "jobs.toml").jobs[0].to_spec())
+        (root / "vigil" / "jobs.toml").write_text(base + 'leaves_running = "yes"\n')
+        with self.assertRaisesRegex(JobFileError, "leaves_running must be true or false"):
+            load(root / "vigil" / "jobs.toml")
+        (root / "b.md").write_text("x")
+        (root / "vigil" / "jobs.toml").write_text(
+            'project = "shop"\n[job.a]\nkind = "agent"\npermission = "acceptEdits"\nbrief = "b.md"\nevery = "1h"\nhost = "any"\n'
+            'owner = "ann"\nwhy = "w"\nleaves_running = true\n')
+        with self.assertRaisesRegex(JobFileError, "leaves_running = true is for a script job"):
+            load(root / "vigil" / "jobs.toml")
+
+
+class MarkerReadersTests(unittest.TestCase):
+    """The marker a run gives its processes (VIGIL_PROJECT, VIGIL_JOB, VIGIL_RUN) is in their own environment, which
+    anything running as the user can set: it is read for listing and ending processes only. No module that decides
+    consent, trust, holds or what is recorded reads it, or the modules that do."""
+
+    def test_no_consent_trust_or_record_module_reads_the_marker(self):
+        src = Path(applymod.__file__).parent
+        for name in ("consent", "config", "setup", "holds", "protect", "sync", "jobfile", "state", "cost", "board",
+                     "press", "fleet", "oncall", "wake", "agent", "holder"):
+            text = (src / f"{name}.py").read_text()
+            with self.subTest(module=name):
+                self.assertNotRegex(text, r"VIGIL_RUN|VIGIL_JOB|\b(?:leftovers|stopping)\b")
 
 
 class RunnerTests(unittest.TestCase):

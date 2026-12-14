@@ -140,17 +140,47 @@ def _run_end(p: dict, started: dt.datetime, hb: dict, runs: list[dict]) -> dt.da
     return None
 
 
-def find(jobs: list[dict], now: dt.datetime) -> dict:
-    """{"known": bool, "why": words when not known, "jobs": {(project, job): [leftover, ...]}} for the script jobs
-    among these status rows. One ps for every job, and one more for the leftovers' commands when there are any."""
+def run_start(run: str | None, hb: dict, runs: list[dict]) -> dt.datetime | None:
+    """When the run a process's marker names started, from vigil's own records: the running run (the heartbeat's
+    run_id), a run record whose log has that name, or the last run the heartbeat names. A marker without a run (a
+    process from before VIGIL_RUN existed, or a precheck's) gets the job's earliest recorded run. None: no record says,
+    and the process is not counted as the job's (stopping.owned)."""
+    if run:
+        if hb.get("run_id") == run and state.parse_iso(hb.get("current_start")):
+            return state.parse_iso(hb["current_start"])
+        for r in reversed(runs):
+            if r.get("log") and Path(r["log"]).stem == run:
+                return state.parse_iso(r.get("start"))
+        if hb.get("last_log") and Path(hb["last_log"]).stem == run:
+            return state.parse_iso(hb.get("last_start"))
+        return None
+    starts = [state.parse_iso(r.get("start")) for r in runs]
+    starts += [state.parse_iso(hb.get(k)) for k in ("last_start", "current_start")]
+    starts = [s for s in starts if s]
+    return min(starts) if starts else None
+
+
+def read() -> tuple[list[dict], str | None]:
+    """One `ps -E` of this user's processes: the ones carrying a job marker (any job's), and None; or [] and the words
+    why vigil cannot know them."""
     if backend.name() != "launchd":
-        return {"known": False, "why": NOT_KNOWN_PLATFORM, "jobs": {}}
+        return [], NOT_KNOWN_PLATFORM
     out = _ps(["-E", "-ww", "-U", str(os.getuid()), "-o", "pid=,ppid=,pgid=,etime=,command="])
     if out is None:
-        return {"known": False, "why": NOT_KNOWN_PS, "jobs": {}}
+        return [], NOT_KNOWN_PS
     procs, seen_env = _marked(out)
     if not seen_env:
-        return {"known": False, "why": NOT_KNOWN_ENV, "jobs": {}}
+        return [], NOT_KNOWN_ENV
+    return procs, None
+
+
+def find(jobs: list[dict], now: dt.datetime, seen: tuple[list[dict], str | None] | None = None) -> dict:
+    """{"known": bool, "why": words when not known, "jobs": {(project, job): [leftover, ...]}} for the script jobs
+    among these status rows. One ps for every job (or `seen`, a `read()` the caller made), and one more for the
+    leftovers' commands when there are any."""
+    procs, why = seen if seen is not None else read()
+    if why:
+        return {"known": False, "why": why, "jobs": {}}
     rows = {(j["project"], j["job"]): j for j in jobs if j.get("kind") == "script"}
     found: dict[tuple[str, str], list[dict]] = {key: [] for key in rows}
     hbs: dict[tuple[str, str], dict] = {}

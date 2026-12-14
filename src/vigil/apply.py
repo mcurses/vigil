@@ -830,6 +830,16 @@ def execute(p: Plan, ended_by: str = "apply", person: bool = False, judged: dict
 
 
 def _execute(p: Plan, done: list[str]) -> list[str]:
+    # the run marker (stopping.py) only ends and counts processes here, after the plan and its gate decided: nothing
+    # that decides what is applied reads it (MarkerReadersTests)
+    from vigil import stopping
+
+    begun = state.now()
+    replaced = {}  # (project, job) -> the pid of the run going before the apply (its group is ended by the run's stop)
+    for c in p.changes:
+        if c.action in ("update", "settings"):
+            hb = state.read_heartbeat(c.project, c.job)
+            replaced[(c.project, c.job)] = hb.get("pid") if hb.get("state") == "running" else None
     for c in p.changes:
         if c.action in ("add", "update"):
             install(c.spec, c.new_plist)
@@ -879,6 +889,9 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
                 if differed:
                     done.append(f"{'launcher':9} {c.project}/{c.job}  rewritten: it differed from what vigil writes")
         elif c.action == "remove":
+            old = state.read_spec(c.project, c.job) or {"project": c.project, "job": c.job}
+            # the job's processes as they are before the unload ends its run, so the log names every one it ends
+            found = stopping.owned([(c.project, c.job)])["jobs"][(c.project, c.job)]
             if not backend.unload(c.label):  # keep the files: launchd would fire a launcher that is gone
                 done.append(f"{'not removed':9} {c.project}/{c.job}  launchd still holds it; its files are kept")
                 continue
@@ -891,8 +904,33 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
 
             interp.remove_own(c.project, c.job)  # unloaded, so nothing runs on its own bundle any more
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
+            said = stopping.remove(old, found)  # its runs' processes, ended (or listed, with leaves_running)
+            if said:
+                done.append(f"{'processes':9} {c.project}/{c.job}  {said}")
+    if replaced:
+        done += _kept_running(replaced, begun)
     _prune_own(p)
     return done
+
+
+def _kept_running(replaced: dict, begun) -> list[str]:
+    """A job apply replaced keeps the processes its earlier runs started outside the run's own group: nothing beyond
+    what is stopped today is ended, and one line says how many keep running and how to end them."""
+    from vigil import stopping
+
+    out = []
+    for key, found in stopping.owned(list(replaced)).get("jobs", {}).items():
+        before = [p for p in found["procs"] if state.parse_iso(p["started"]) < begun
+                  and p["pgid"] != replaced[key] and p["pid"] != found["own"]]
+        if not before:
+            continue
+        n, runs = len(before), {p["run"] for p in before}
+        spec = state.read_spec(*key) or {}
+        how = ("leaves_running = true: `vigil stop` lists them" if spec.get("leaves_running")
+               else f"`vigil stop {key[0]}/{key[1]}` ends them")
+        out.append(f"{'processes':9} {key[0]}/{key[1]}  {n} process{'es' if n != 1 else ''} from its earlier "
+                   f"run{'s' if len(runs) > 1 else ''} keep{'s' if n == 1 else ''} running; {how}")
+    return out
 
 
 def _prune_own(p: Plan) -> None:
@@ -979,6 +1017,8 @@ def spec_summary(spec: dict) -> str:
         parts.append(describe(spec, "own_identity"))
     if spec.get("priority") == "standard":
         parts.append(describe(spec, "priority"))
+    if spec.get("leaves_running"):
+        parts.append(describe(spec, "leaves_running"))
     if spec["kind"] == "script":
         parts.append("runs " + describe(spec, "run"))
     else:
@@ -995,6 +1035,8 @@ def spec_summary(spec: dict) -> str:
     return ", ".join(parts)
 
 
+LEAVES_RUNNING_WORDS = ("LEAVES ITS PROCESSES RUNNING (leaves_running = true: vigil stop and its removal list the "
+                        "processes its runs started, and end none)")
 _MODE_TAGS = {"bypassPermissions": "BYPASSES PERMISSIONS", "auto": "AUTO-APPROVES", "dontAsk": "NEVER ASKS"}
 
 
@@ -1051,6 +1093,8 @@ def describe(spec: dict, key: str) -> str:
         # a change either way is a new program to macOS: its earlier privacy grants stay with the old one
         return (f"OWN IDENTITY (runs as {interp.own_identifier(spec['project'], spec['job'])}; macOS asks again for "
                 "each kind of access)" if v else "runs as vigil jobs (org.vigil.jobs)")
+    if key == "leaves_running":
+        return (LEAVES_RUNNING_WORDS if v else "vigil stop and its removal end the processes its runs started")
     if key == "priority":
         if v == "standard":
             return ("STANDARD PRIORITY (full CPU and disk speed, performance cores)" if backend.name() == "launchd"

@@ -130,6 +130,9 @@ def _plan_rows(s, plan, home: str | None, verbose: bool) -> None:
     for c in shown:  # a tool from outside the job PATH's folders, one line each, also without -v
         for name, path in tools_off_path(c.spec) if c.action != "remove" else ():
             s.detail(plain_text(f"{_job_name(c, home)} starts {name} from {path}, outside the job PATH", 4000))
+    for c in shown:  # a job whose processes outlive its stop: named also without -v
+        if c.action != "remove" and (c.spec or {}).get("leaves_running"):
+            s.detail(plain_text(f"{_job_name(c, home)} {applymod.LEAVES_RUNNING_WORDS.lower()}", 4000))
     for c in shown:  # a kept session's channels feed it as the person: named also without -v
         chans = ((c.spec or {}).get("agent") or {}).get("channels") if c.action != "remove" else None
         if chans:
@@ -371,6 +374,8 @@ def _after_rows(s, plan, done: list[str], home: str | None) -> int:
             s.result("same", name, f"done: {plain_text(c.detail, 600)}", name_width=width)
         if "restarted" in said:
             s.detail(said["restarted"])
+        if "processes" in said:  # what a removal ended, or what a replaced job's earlier runs keep running
+            s.detail(plain_text(said["processes"], 600))
         loaded += c.action in ("add", "update", "settings", "remove")
     for line in done:
         if line.startswith("launcher"):
@@ -877,6 +882,8 @@ def cmd_status(args) -> int:
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
         shown = f"held: {j['undone']}" if j.get("undone") else statusmod.shown_state(j)
+        if (j.get("processes") or 0) > 1:  # a job that is more than its one process says how many run
+            shown += f", {j['processes']} processes"
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", shown,
                      j["schedule_text"] or "-", last,
                      j["result_text"] or "-", j["took_text"] or "-", nxt, j["owner"] or "-"))
@@ -917,7 +924,7 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
         if j.get("cause") and (j["state"] in ("failing", "failed") or statusmod.asleep(j)):
             print(f"cause: {j['project']}/{j['job']}: {j['cause']}")
-    for line in _leftover_lines(data):  # processes earlier runs left running, out of reach of stop and the group kill
+    for line in _leftover_lines(data):  # processes earlier runs left running, out of reach of the group kill (vigil stop ends them)
         print(line)
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
@@ -1489,8 +1496,12 @@ def cmd_oncall(args) -> int:
 
 
 def cmd_stop(args) -> int:
+    from vigil import stopping
+
     spec = _resolve_spec(args.job, args.file)
-    print(f"{spec['project']}/{spec['job']}: {runner.stop_job(spec)}")
+    name = f"{spec['project']}/{spec['job']}"
+    # what it ends is said first, and ended without a question: the person asked for the stop
+    print(f"{name}: {stopping.stop(spec, tell=lambda line: print(f'{name}: {line}', flush=True))}")
     return 0
 
 
@@ -1656,8 +1667,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=1, help="show the last N runs")
     p.add_argument("--list", action="store_true", help="list log files")
     p.set_defaults(fn=cmd_logs)
-    p = with_file(sub.add_parser("stop", help="stop a job's current run (a keepalive job is also unloaded, "
-                                              "or launchd would restart it; vigil apply brings it back)"))
+    p = with_file(sub.add_parser("stop", help="stop a job's current run and end the processes its runs started "
+                                              "(found by their marker; a job that leaves them running lists them); a "
+                                              "keepalive job is also unloaded, or launchd would restart it; vigil "
+                                              "apply brings it back"))
     p.add_argument("job", help="job name, or project/job")
     p.set_defaults(fn=cmd_stop)
     p = sub.add_parser("attach", help="join a kept session (an agent job with keepalive = true) on this terminal; "
