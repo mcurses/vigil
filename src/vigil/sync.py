@@ -50,6 +50,7 @@ def tick_job(every_s: int | None = None) -> Job:
         host=[this_host()], owner="vigil", why="applies committed job files in trusted_roots by itself", root=root,
         run=[sys.executable, "-P", "-m", "vigil", "sync", "run"], cwd=root,
         timeout=120, run_at_load=True, restart_delay=10, builtin=True, default_every=default,
+        priority="standard",  # short and mostly waiting; in the background band it gets no CPU on a saturated Mac
     )
 
 

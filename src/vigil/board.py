@@ -117,7 +117,7 @@ def feed_job(board_id: str, every_s: int | None, kind: str = "board") -> Job:
         # -P: the working directory (the state root) is not on the import path, so nothing planted there runs
         run=[sys.executable, "-P", "-m", "vigil", kind, "feed", "--board", board_id], cwd=root,
         timeout=120, run_at_load=True, restart_delay=10,
-        builtin=True, board=board_id, default_every=default, every_set=not default,
+        builtin=True, board=board_id, default_every=default, every_set=not default, priority="standard",
         # axos and meum for the list's Tell and Open in terminal buttons (press.py): offered only when recorded here
         tools=("vinea", "claude", "axos", "meum") if kind == "fleet" else ("vinea", "axos", "meum"),
     )
