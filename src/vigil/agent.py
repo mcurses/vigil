@@ -953,9 +953,12 @@ def wait(spec: dict, info: dict, env: dict, timeout: int, log, should_stop) -> t
                     # grace the run ends and the session is stopped, instead of holding the lock until the timeout
                     blocked_since = blocked_since or now
                     if now - blocked_since >= blocked_grace():
-                        from vigil.consent import plain_text
+                        from vigil.fleet import WAITING_KINDS
 
-                        what = plain_text(item.get("waitingFor") or "a prompt", 40)  # Claude's text: one line, cut
+                        # one of Claude Code's fixed labels, never its free text: the error reaches the boards and a
+                        # Tell, and a later Claude Code could put a command or a question's words there (as the strip)
+                        what = str(item.get("waitingFor") or "").strip()
+                        what = what if what in WAITING_KINDS else "a prompt"
                         return "failed", 1, (f"blocked on a prompt ({what}) for {int(now - blocked_since)}s: nobody "
                                              "answers an unattended session; stopped. Give the job a permission mode "
                                              "that does not ask, or an allow rule in the folder's Claude settings")

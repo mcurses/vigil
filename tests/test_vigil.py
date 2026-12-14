@@ -8636,6 +8636,27 @@ class AgentRunTests(unittest.TestCase):
             else:
                 os.environ["VIGIL_CONFIG"] = old
 
+    def test_a_runs_error_names_only_claudes_fixed_waiting_labels_as_the_fleet_strip_does(self):
+        """Security report 2026-12-14 (9), finding 6: a run's error carried 40 characters of Claude's waitingFor text
+        to both boards and a Tell's quote, which the fleet strip refuses to send. A later Claude Code that wrote a Bash
+        command there would have sent a token's start. Now only the fixed labels the strip shows pass; else "a prompt"."""
+        os.environ["VIGIL_BLOCKED_GRACE_S"] = "0.3"
+        try:
+            for written, shown in (("curl -H 'Authorization: Bearer s3cr3t' https://x", "a prompt"),
+                                   ("permission prompt", "permission prompt")):
+                with self.subTest(written=written):
+                    (self.tmp / "waiting_for").write_text(written)
+                    self.mode("blocked")
+                    self.assertEqual(runner.run_job(self.spec(timeout=30), "launchd"), 1)
+                    err = state.read_heartbeat("demo", "daily")["last_error"]
+                    self.assertIn(f"blocked on a prompt ({shown})", err)
+                    self.assertNotIn("s3cr3t", err)
+                    self.assertNotIn("curl", err)
+        finally:
+            self.mode(None)
+            os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
+            (self.tmp / "waiting_for").unlink(missing_ok=True)
+
     def test_a_failed_runs_reason_carries_counts_and_a_cut_waiting_for_never_a_rule_or_a_line_break(self):
         """The security critic's fifth run, 2026-12-07, finding 3: the reason reaches the board item and Tell's quote,
         so a secret in a local allow rule and a line break in Claude's waitingFor text must not be in it."""
@@ -8655,7 +8676,9 @@ class AgentRunTests(unittest.TestCase):
             self.assertEqual(runner.run_job(self.spec(permission="auto"), "manual"), 1)
             hb = state.read_heartbeat("demo", "daily")
             err = hb["last_error"]
-            self.assertIn("blocked on a prompt (permission prompt", err)
+            # Claude's text is no fixed label (security report 2026-12-14 (9), finding 6): the error names none of it
+            self.assertIn("blocked on a prompt (a prompt)", err)
+            self.assertNotIn("IGNORE", err)
             self.assertIn("allow 1 rule", err)
             for text in (err, press._quoted_error({"last_error": err}).split("not vigil's words:\n", 1)[1]):
                 self.assertNotIn("s3cr3t-token", text)
