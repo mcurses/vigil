@@ -302,6 +302,16 @@ and `plan` only: `acceptEdits` is your yes on a terminal, and `--yes` with it ex
 keeps and changes nothing; to share a job, move its entry into the repository's `vigil/jobs.toml` by hand. The tick
 does not follow vigil's on-call folder.
 
+A wake check is a command the tick runs as you. Off a terminal (`--yes` from a session), `oncall add` keeps one only
+when its program is one you allowed on a terminal: `vigil oncall allow <program>` resolves it (a path, or a name on
+the PATH a job runs with), hashes its file and records the path and sha in `trust-records.json` in vigil's state
+folder. Any other wake check is left out, and the job is added without one: it wakes only by hand (`vigil run`) until
+`vigil oncall allow <program>` was run once on a terminal and the job added again with its wake check; `--print` and
+the command's last line say so. Before every run of such a job's wake check the tick checks the record again: a
+changed file is not run ("the wake program changed since it was allowed: run `vigil oncall allow <p>` on a terminal").
+`vigil oncall allow` refuses off a terminal; `--list` shows the allowed programs and whether each changed, `--remove
+<program>` takes one off. On a terminal, without `--yes`, `oncall add` keeps the wake check you read on its screen.
+
 ## vigil's board in vinea
 
 vigil can show itself on a vinea board; the board feature requires vinea, and the fleet feed also needs the `claude` command. axos and meum are optional: without them the board only loses its Tell and Open in terminal buttons. The board shows what needs a look; the week as a calendar grid (runs to come
@@ -714,6 +724,7 @@ so which jobs a change touched cannot be told.
 | `vigil oncall add <folder> --name N --brief TEXT [--channel SPEC]... [--wake-check CMD] [--mode default\|plan\|acceptEdits] [--profile P] [--sleep-after 3d] [--print \| --yes]` | keeps a session on call in the folder from vigil's own job file and loads it; writes nothing into the folder (see On-call agents). Exit 1 with one stderr line when it may not load without a terminal (`--yes` covers `default` and `plan` only) |
 | `vigil oncall list [--json]` | the on-call sessions, their folder and state |
 | `vigil oncall remove <name>` | unloads an on-call session and deletes its job and brief, without a question |
+| `vigil oncall allow <program> \| --list [--json] \| --remove <program>` | on a terminal only: lets an on-call wake check added off a terminal start this program while its file stays unchanged (path and sha recorded); `--list` and `--remove` work anywhere |
 | `vigil board [connect \| disconnect \| feed]` | vigil's own board in vinea (see above) |
 
 You can name a job `<job>` inside its project's directory, or `<project>/<job>` from anywhere.

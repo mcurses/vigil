@@ -1499,6 +1499,11 @@ def cmd_oncall(args) -> int:
         return oncall.list_jobs(args.json)
     if args.oncall_cmd == "remove":
         return oncall.remove(args.name)
+    if args.oncall_cmd == "allow":
+        if not args.list and not args.remove and not args.program:
+            print("vigil: oncall allow: name a program, or pass --list or --remove <program>", file=sys.stderr)
+            return 2
+        return oncall.allow(args.program, list_only=args.list, remove_program=args.remove, as_json=args.json)
     try:
         return oncall.add(args.folder, args.name, args.brief, channels=args.channel, wake_check=args.wake_check,
                           mode=args.mode, profile=args.profile, sleep_after=args.sleep_after,
@@ -1694,7 +1699,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(fn=cmd_attach)
     p = sub.add_parser("oncall", help="kept sessions in a folder of yours that vigil keeps in its own job file: "
                                       "nothing is written into the folder")
-    osub = p.add_subparsers(dest="oncall_cmd", metavar="add|list|remove", required=True)
+    osub = p.add_subparsers(dest="oncall_cmd", metavar="add|list|remove|allow", required=True)
     q = osub.add_parser("add", help="add an on-call session in <folder> and load it")
     q.add_argument("folder", help="the folder the session works in")
     q.add_argument("--name", required=True, help="the job's name (lowercase letters, digits, '-' and '_')")
@@ -1717,6 +1722,14 @@ def main(argv: list[str] | None = None) -> int:
     q.set_defaults(fn=cmd_oncall)
     q = osub.add_parser("remove", help="unload an on-call session and delete its job and brief")
     q.add_argument("name")
+    q.set_defaults(fn=cmd_oncall)
+    q = osub.add_parser("allow", help="on a terminal only: let an on-call wake check added off a terminal (`oncall add "
+                                      "--yes`) start this program, while its file stays as it is now")
+    q.add_argument("program", nargs="?", help="a path, or a name on the PATH a job runs with")
+    how = q.add_mutually_exclusive_group(required=False)
+    how.add_argument("--list", action="store_true", help="the allowed programs, and whether each changed since")
+    how.add_argument("--remove", metavar="PROGRAM", help="take a program off the allowed list")
+    q.add_argument("--json", action="store_true", help="with --list: as JSON")
     q.set_defaults(fn=cmd_oncall)
     p = with_file(sub.add_parser("undo", help="by the person, on a terminal: stop a job and hold it (\"undone by the "
                                               "person\"), so the tick does not load it again; the repository is not "

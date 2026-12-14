@@ -260,15 +260,34 @@ def sleeping(specs: list[dict] | None = None) -> list[dict]:
     return out
 
 
+def off_terminal_allow(spec: dict) -> str | None:
+    """Why an on-call job added off a terminal may not run its wake check: its program was never allowed on a terminal,
+    or changed since; None when allowed, or when the job's yes was given on a terminal (or before vigil recorded how)."""
+    from vigil import config, oncall
+
+    if not oncall.is_oncall(spec):
+        return None
+    how = config.kept_yes_how(f"{spec['project']}/{spec['job']}")
+    if not how or how.get("terminal") is not False:
+        return None
+    verdict = config.wake_allow_verdict(spec.get("wake_check"), spec.get("cwd"))
+    return verdict[1] if verdict else None
+
+
 def refusal(spec: dict) -> str | None:
     """Why the tick may not run this session's wake check now, or None: every reason a run of the job is refused
     before it starts (`runner._prestart_refusal`: `vigil undo`, moved folders, a pull that waits, a changed program,
     vigil's interpreter, consent), the folder's files as its start would judge them (`agent.drift_verdict`), and a
     script of the check that apply did not record (installed by a vigil that recorded only the root's files: an
-    on-call job's check lies in the person's folder)."""
+    on-call job's check lies in the person's folder). Before all that, for an on-call job whose yes was given off a
+    terminal (`vigil oncall add --yes`): the program the check starts is one a person allowed on a terminal and its
+    file is unchanged since (`config.wake_allow_verdict`), checked again before every run."""
     from vigil.jobfile import program_shas
     from vigil.runner import _prestart_refusal
 
+    off = off_terminal_allow(spec)
+    if off:
+        return off
     refused, _ = _prestart_refusal(spec)
     if refused:
         return refused["error"]

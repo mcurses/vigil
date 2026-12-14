@@ -10162,9 +10162,15 @@ class OncallTests(unittest.TestCase):
         self.assertIsNone(state.read_spec("oncall", "mail"))
         self.assertEqual(self.folder_snapshot(), before)
 
+    def allow(self, program) -> int:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            return self.oncall.allow(str(program), tty=True)
+
     def test_yes_adds_the_job_to_vigils_own_file_and_nothing_to_the_folder(self):
         before = self.folder_snapshot()
-        code, out, err = self.add("x", channels=["server:mail"], wake_check="/bin/true", sleep_after="2h")
+        self.assertEqual(self.allow("/usr/bin/true"), 0)  # the person's terminal record covers the wake program
+        code, out, err = self.add("x", channels=["server:mail"], wake_check="/usr/bin/true", sleep_after="2h")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.oncall.job_file(), self.tmp / "oncall" / "vigil" / "jobs.toml")
         raw = load(self.oncall.job_file()).jobs[0]
@@ -10175,7 +10181,7 @@ class OncallTests(unittest.TestCase):
         self.assertEqual(spec["agent"]["permission"], "manual")
         self.assertEqual(spec["agent"]["channels"], ["server:mail"])
         self.assertEqual(spec["agent"]["sleep_after_s"], 7200)
-        self.assertEqual(spec["wake_check"], ["/bin/true"])
+        self.assertEqual(spec["wake_check"], ["/usr/bin/true"])
         self.assertEqual(spec["agent"]["add_dirs"], [str((self.tmp / "oncall" / "briefs" / "mail").resolve())])
         self.assertIsNone(applymod.kept_wait(spec))  # the yes `oncall add --yes` recorded
         self.assertIn("vigil.oncall.mail", (self.tmp / "sandbox" / "loaded.json").read_text())
@@ -10321,6 +10327,7 @@ class OncallTests(unittest.TestCase):
             code, out, _ = self.add(yes=False, print_only=True, wake_check="othertool watch --role x --once")
             self.assertEqual(code, 0)
             self.assertIn(f"its wake check: no script recorded for {tool}", " ".join(out.split()))
+            self.assertEqual(self.allow("othertool"), 0)
             code, _, err = self.add(wake_check="othertool watch --role x --once")
         self.assertEqual(code, 0, err)
         spec = state.read_spec("oncall", "mail")
@@ -10329,16 +10336,92 @@ class OncallTests(unittest.TestCase):
         row = statusmod.job_status(spec, {spec["label"]: None}, state.now())
         self.assertIn(f"its wake check: no script recorded for {tool}: it lies outside", row["unhashed"])
 
-    def test_yes_holds_a_wake_check_vigil_cannot_record(self):
-        """`oncall add --yes` holds a wake check that runs code no sha covers (a shell's -c, an interpreter without a
-        script, a wrapper), as the tick holds it; a script of the folder or another tool's command passes."""
-        code, _, err = self.add(wake_check="/bin/sh -c 'exit 1'")
-        self.assertEqual(code, 1)
-        self.assertIn("vigil cannot record what this runs (its wake check starts /bin/sh", err)
-        self.assertFalse(self.oncall.job_file().exists())
-        self.checker()
-        code, _, err = self.add(wake_check="/bin/sh bin/has-mail.sh")
+    def test_yes_off_a_terminal_adds_a_wake_check_only_its_terminal_record_covers(self):
+        """The security critic, 2026-12-14 (fifth), finding 1: `oncall add --yes` off a terminal let the tick run any
+        command whose program was not on a list of names (`ksh -c`, `awk`, `perl5.34`). Off a terminal, vigil does only
+        what a record made on a terminal covers: an unallowed wake check is left out (the session wakes by hand), an
+        allowed program passes, and a changed one is not run by the tick."""
+        from vigil import cli, config, wake
+
+        proof = self.tmp / "proof-wake"
+        # the sheet says it before anything is added
+        code, out, _ = self.add(yes=False, print_only=True, wake_check="/bin/ksh -c 'exit 1'")
+        self.assertIn("With --yes off a terminal it is added without this wake check: it wakes only by hand",
+                      " ".join(out.split()))
+        code, out, err = self.add(wake_check=f"/bin/ksh -c 'echo ran > {proof}; exit 0'", sleep_after="1s")
         self.assertEqual(code, 0, err)
+        flat = " ".join(out.split())
+        self.assertIn("no wake check: it wakes only by hand (`vigil run oncall/mail`) until "
+                      "`vigil oncall allow /bin/ksh` was run once on a terminal", flat)
+        spec = state.read_spec("oncall", "mail")
+        self.assertIsNone(spec.get("wake_check"))
+        self.assertNotIn("wake_check", self.oncall._read()["mail"])
+        self.assertIs(config.kept_yes_how("oncall/mail")["terminal"], False)
+        wake.fall_asleep("oncall", "mail")
+        self.assertEqual(wake.wake_pass(), [])  # nothing to run
+        self.assertFalse(proof.exists())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.oncall.remove("mail"), 0)
+        self.assertIsNone(config.kept_yes_how("oncall/mail"))
+
+        # an allowed program passes, its hash recorded on the terminal
+        tools = self.tmp / "tools"
+        tools.mkdir()
+        tool = tools / "othertool"
+        tool.write_text(f"#!/bin/sh\ntouch {proof}\nexit 1\n")
+        tool.chmod(0o755)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.oncall.allow(str(tool), tty=False), 1)  # off a terminal: refused, one line
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1)
+        self.assertIn("only a person on a terminal", err.getvalue())
+        self.assertEqual(config.allowed_programs(), {})
+        self.assertEqual(self.allow(tool), 0)
+        rec = config.allowed_programs()[str(tool)]
+        self.assertEqual((rec["terminal"], rec["sha"]), (True, hashlib.sha256(tool.read_bytes()).hexdigest()))
+        code, out, err = self.add(wake_check=f"{tool} watch --once")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("no wake check", out)
+        spec = state.read_spec("oncall", "mail")
+        self.assertEqual(spec["wake_check"], [str(tool), "watch", "--once"])
+        wake.fall_asleep("oncall", "mail")
+        with mock.patch.object(wake, "_usage", return_value=(True, "")):
+            self.assertEqual(wake.wake_pass(), ["oncall/mail: no mail"])
+        self.assertTrue(proof.exists())
+        proof.unlink()
+
+        # a changed file is not allowed: the tick does not run it, and says how it is allowed again
+        tool.write_text(f"#!/bin/sh\ntouch {proof}\nexit 0\n")
+        lines = wake.wake_pass()
+        self.assertFalse(proof.exists())
+        self.assertEqual(len(lines), 1)
+        self.assertIn("the wake program changed since it was allowed: run `vigil oncall allow", lines[0])
+        self.assertIn("wake check not run", (state.job_dir("oncall", "mail") / "wake.log").read_text())
+        # a person who allows it again on a terminal lets the tick run it
+        self.assertEqual(self.allow(tool), 0)
+        with mock.patch.object(wake, "_usage", return_value=(True, "")):
+            self.assertEqual(wake.wake_pass(), ["oncall/mail: woken by mail"])
+        # list and remove
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["oncall", "allow", "--list"]), 0)
+        self.assertIn(str(tool), out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["oncall", "allow", "--remove", str(tool)]), 0)
+        self.assertEqual(config.allowed_programs(), {})
+        self.assertIn("was never allowed on a terminal", wake.refusal(spec))
+
+    def test_a_terminal_keeps_any_wake_check_and_the_tick_runs_it(self):
+        """On a terminal, without --yes, `oncall add` works as before: the person read the screen, and the tick runs
+        what they kept without an allow record."""
+        from vigil import config, wake
+
+        self.checker()
+        code, _, err = self.add(wake_check="/bin/sh bin/has-mail.sh", yes=False, tty=True, ask=lambda _p="": "y")
+        self.assertEqual(code, 0, err)
+        self.assertIs(config.kept_yes_how("oncall/mail")["terminal"], True)
+        wake.fall_asleep("oncall", "mail")
+        self.assertEqual(wake.wake_pass(), ["oncall/mail: no mail"])
 
     def test_status_names_the_kept_sessions_fields(self):
         from vigil import wake

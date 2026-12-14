@@ -502,10 +502,13 @@ def kept_wait(spec: dict) -> tuple[str, str] | None:
     return None
 
 
-def record_kept_yes(spec: dict, what: str) -> None:
-    """The person's yes to one kept session ("session") or to its Remote Control ("remote"), for this folder only."""
-    data = _kept_yeses()
+def record_kept_yes(spec: dict, what: str, by: str = "apply", terminal: bool = True) -> None:
+    """The person's yes to one kept session ("session") or to its Remote Control ("remote"), for this folder only, and
+    how it was given (on a terminal or not, when, by which command) in vigil's record store (`config.record_kept_yes_how`)."""
     name = f"{spec['project']}/{spec['job']}"
+    config.record_kept_yes_how(name, spec.get("root"), what, by, terminal,
+                               (spec.get("agent") or {}).get("channels") if what == "session" else None)
+    data = _kept_yeses()
     old = data.get(name)
     rec = dict(old) if isinstance(old, dict) and old.get("root") == spec.get("root") else {"root": spec.get("root"),
                                                                                           "remote": False}
@@ -517,6 +520,7 @@ def record_kept_yes(spec: dict, what: str) -> None:
 
 
 def forget_kept_yes(project: str, job: str) -> None:
+    config.drop_kept_yes_how(f"{project}/{job}")
     data = _kept_yeses()
     if data.pop(f"{project}/{job}", None) is not None:
         state.write_json(_kept_yes_path(), data)
@@ -526,16 +530,17 @@ def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:
     """The first reason vigil cannot record what the job's run, precheck or wake check runs, when the job is new or
     that argv differs from the installed one's; None when each such argv is recordable or unchanged. The tick runs a
     kept session's wake check itself while the session sleeps, so it waits as a precheck does. One exception: an
-    on-call job's wake check that starts another tool's command by its path (`othertool watch --once`, no interpreter
-    or wrapper) is the person's own words in `vigil oncall add`, and is named there and in status instead."""
+    on-call job's wake check whose program a person allowed on a terminal (`vigil oncall allow`, a record with the
+    file's sha) and whose file is unchanged since: that record covers it, with any arguments."""
     from vigil import oncall
-    from vigil.jobfile import plain_program, unrecordable
+    from vigil.jobfile import unrecordable
 
     old = _resolved(old_spec) if old_spec else None
     for key in ("run", "precheck", "wake_check"):
         if old is not None and old.get(key) == spec.get(key):
             continue
-        if key == "wake_check" and oncall.is_root(spec.get("root")) and plain_program(spec.get(key)):
+        if (key == "wake_check" and oncall.is_root(spec.get("root"))
+                and config.wake_allow_verdict(spec.get(key), spec.get("cwd")) is None):
             continue
         why = unrecordable(spec, key)
         if why:

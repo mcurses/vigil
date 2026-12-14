@@ -619,16 +619,6 @@ def unrecordable(spec: dict, key: str) -> str | None:
             "flags and then a script in this folder, is what vigil can record")
 
 
-def plain_program(argv: list[str] | None) -> bool:
-    """Whether the argv starts a program by its path that is no interpreter and no wrapper that runs the next word
-    (env, nice, uv, ...): another tool's command with arguments, `othertool watch --once`, whose own file vigil does
-    not record but whose arguments run no code of their own."""
-    if not argv or "/" not in argv[0]:
-        return False
-    names = {os.path.basename(argv[0]), os.path.basename(os.path.realpath(argv[0]))}
-    return not any(_family(n) or n in _PASS_ON or n == "uv" for n in names)
-
-
 # the flags a protected job's interpreter may take before its script: single letters that take no value and run no
 # code (`-c`, `-m`, `-W x`, `-X x`, `-o x` are not among them); the other interpreters take none
 _PLAIN_FLAGS = {"python": set("IuBEsSObqdvPR"), "sh": set("euxv")}

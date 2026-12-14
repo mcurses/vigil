@@ -337,6 +337,9 @@ def _remove_from_list(key: str, folder) -> str | None:
 
 
 _RECORDED = ("trusted_roots", "follow_scripts")
+# the record store's other lists: the wake programs a person allowed on a terminal (`vigil oncall allow`), and how each
+# kept session's yes was given
+_STORE = _RECORDED + ("oncall_allow", "kept_yes")
 
 
 def trust_records_path() -> Path:
@@ -353,7 +356,7 @@ def _read_records() -> dict:
         data = json.loads(trust_records_path().read_text())
     except (OSError, ValueError):
         return {}
-    return {k: v for k, v in data.items() if k in _RECORDED and isinstance(v, dict)} if isinstance(data, dict) else {}
+    return {k: v for k, v in data.items() if k in _STORE and isinstance(v, dict)} if isinstance(data, dict) else {}
 
 
 def trust_record(key: str, folder) -> dict | None:
@@ -403,6 +406,110 @@ def trust_unrecorded() -> list[str]:
     except ConfigError:
         return []
     return [short(f) for f in folders if trust_record("trusted_roots", f) is None]
+
+
+def _program_path(program: str, cwd: str | None = None) -> str | None:
+    """A program as a wake check names it, as the absolute path a job would start: a bare name on the PATH launchd
+    gives a job, any other path against `cwd` (the caller's folder when None). None when no file is there."""
+    from vigil.backend import job_path
+
+    p = expand(str(program))
+    if "/" not in p:
+        p = shutil.which(p, path=job_path()) or ""
+    elif not os.path.isabs(p):
+        p = os.path.join(cwd or os.getcwd(), p)
+    p = os.path.normpath(p) if p else ""
+    return p if p and os.path.isfile(os.path.realpath(p)) else None
+
+
+def _program_sha(path: str) -> str | None:
+    import hashlib
+
+    try:
+        return hashlib.sha256(Path(os.path.realpath(path)).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def allow_program(program: str) -> dict:
+    """`vigil oncall allow`: a person on a terminal says an on-call wake check added off a terminal may start this
+    program, with any arguments, as long as it is the file it is now. The caller has made sure of the terminal; the
+    record says so. Returns the record; raises ConfigError for a program that is not there."""
+    path = _program_path(program)
+    sha = _program_sha(path) if path else None
+    if not path or not sha:
+        raise ConfigError(f"{program}: no such program (a path, or a name on the PATH a job runs with)")
+    from vigil.state import iso, now
+
+    records = _read_records()
+    rec = {"path": path, "real": os.path.realpath(path), "sha": sha, "at": iso(now()), "terminal": True,
+           "by": "oncall allow"}
+    records.setdefault("oncall_allow", {})[path] = rec
+    _write_records(records)
+    return rec
+
+
+def allowed_programs() -> dict:
+    """{path: record} of the programs `vigil oncall allow` allowed."""
+    return {k: v for k, v in _read_records().get("oncall_allow", {}).items() if isinstance(v, dict)}
+
+
+def remove_allowed(program: str) -> str | None:
+    """Take a program off the allowed list, by the path it was allowed as or the path it resolves to now; the path
+    taken off, or None when it was not there."""
+    records = _read_records()
+    have = records.get("oncall_allow", {})
+    path = _program_path(program)
+    key = next((k for k in (expand(str(program)), path) if k and k in have), None)
+    if key is None:
+        return None
+    have.pop(key)
+    _write_records(records)
+    return key
+
+
+def wake_allow_verdict(argv: list[str] | None, cwd: str | None = None) -> tuple[str, str] | None:
+    """Whether a record made on a terminal covers the program a wake check starts: None when `vigil oncall allow`
+    allowed it and its file is unchanged, else (program, why) in words."""
+    if not argv:
+        return None
+    path = _program_path(argv[0], cwd) or os.path.normpath(argv[0])
+    have = allowed_programs()
+    rec = have.get(path) or next((r for r in have.values() if r.get("real") == os.path.realpath(path)), None)
+    if rec is None:
+        return path, (f"its wake program {path} was never allowed on a terminal: run `vigil oncall allow {path}` "
+                      "on a terminal")
+    if _program_sha(path) != rec.get("sha"):
+        return path, (f"the wake program changed since it was allowed: run `vigil oncall allow {path}` on a "
+                      "terminal")
+    return None
+
+
+def record_kept_yes_how(name: str, root, what: str, by: str, terminal: bool, channels: list[str] | None = None) -> None:
+    """How a kept session's yes (`what`: "session" or "remote") was given: on a terminal or not, when, by which
+    command, and the development channels it loads; read by the wake pass and named by the look-back."""
+    from vigil.state import iso, now
+
+    records = _read_records()
+    old = records.get("kept_yes", {}).get(name)
+    rec = dict(old) if isinstance(old, dict) and old.get("root") == str(root) else {}
+    rec[what] = {"terminal": bool(terminal), "at": iso(now()), "by": by, **({"channels": list(channels)} if channels else {})}
+    rec["root"] = str(root)
+    records.setdefault("kept_yes", {})[name] = rec
+    _write_records(records)
+
+
+def kept_yes_how(name: str, what: str = "session") -> dict | None:
+    """How the kept session's yes was given (`record_kept_yes_how`); None for one given before vigil recorded it."""
+    rec = _read_records().get("kept_yes", {}).get(name)
+    rec = rec.get(what) if isinstance(rec, dict) else None
+    return rec if isinstance(rec, dict) else None
+
+
+def drop_kept_yes_how(name: str) -> None:
+    records = _read_records()
+    if records.get("kept_yes", {}).pop(name, None) is not None:
+        _write_records(records)
 
 
 def backfill_trust(folder, by: str) -> bool:
