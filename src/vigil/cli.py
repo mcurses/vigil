@@ -385,6 +385,15 @@ def _after_rows(s, plan, done: list[str], home: str | None) -> int:
     return loaded
 
 
+def _yes_covered(root) -> bool:
+    """Whether `vigil apply --yes` off a terminal may load in this folder: it is in trusted_roots or follow_scripts
+    (each written with a record of how it was given), and then only what that consent covers (`sync.scoped`)."""
+    try:
+        return config.consented(root) or config.follows_scripts(root)
+    except config.ConfigError:
+        return False
+
+
 def cmd_apply(args) -> int:
     _retired_settings()
     if getattr(args, "all", False):
@@ -404,6 +413,12 @@ def cmd_apply(args) -> int:
     if tree and not backend.FROM_CHECKOUT:
         _fail(f"apply {where}", f"nothing applied; this vigil runs from the git working tree {tree}, and every launcher it "
               "writes would import that code at each fire", "apply with the installed vigil, or pass --from-checkout to mean it")
+        return 1
+    if yes and not tty and not _yes_covered(project.root):
+        # off a terminal vigil does only what a record made there covers: a folder with no trust has none
+        print(f"vigil: apply {where}: nothing applied; --yes off a terminal loads only in a folder you trusted: "
+              f"`vigil trust {where} --yes` gives scripts-only trust off a terminal; committed script jobs then follow",
+              file=sys.stderr)
         return 1
     judged = syncmod.heads_now([project.root]) if tty and not yes else None  # the commit read first: the plan and the pull are judged after it
     plan = applymod.plan(project, force=args.force, by_hand=tty and not yes, check_owner=True)
@@ -485,7 +500,10 @@ def cmd_apply(args) -> int:
         why_not_tick = ("" if syncmod.picks(project.root) else
                         "; the tick does not apply this folder either, as it is not one of vigil's trusted folders")
         _fail(f"apply {where}", f"nothing applied; {applymod.ask_words(asked)} and no terminal is here to ask{why_not_tick}",
-              "say to the person what it installs and why, and on their yes run `vigil apply --yes`")
+              "say to the person what it installs and why, and on their yes run `vigil apply --yes`"
+              if _yes_covered(project.root) else
+              f"say to the person what it installs and why; on their yes, `vigil trust {where} --yes` gives "
+              "scripts-only trust off a terminal, and committed script jobs then follow")
         return 1
     done = applymod.execute(plan, person=tty and not yes, judged=judged)
     if tty:

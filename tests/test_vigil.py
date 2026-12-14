@@ -1355,6 +1355,43 @@ class ApplyTests(unittest.TestCase):
             self.assertEqual(main(["apply", "-f", f]), 0)  # the person, on a terminal, reading the plan
         self.assertTrue(state.read_spec("demo", "snoop")["protected"])
 
+    def test_apply_yes_off_a_terminal_refuses_a_folder_no_trust_covers(self):
+        """The security critic, 2026-12-14 (fifth), finding 3: `vigil apply --yes` off a terminal ran a never-trusted
+        folder's uncommitted script, with no record of how it was given. It refuses there with one line naming the
+        way; in a scripts-only folder (written with its record by `vigil trust --yes`) it loads what that covers."""
+        import contextlib
+        import io
+        from unittest import mock
+
+        from vigil import config
+        from vigil.cli import main
+
+        self.jobs(self.JOB.format(every="1h"))
+        f = str(self.proj / "vigil" / "jobs.toml")
+        err = io.StringIO()
+        with mock.patch.object(config, "person_at_terminal", return_value=False), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            self.assertEqual(main(["apply", "-f", f, "--yes"]), 1)
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1, err.getvalue())
+        self.assertIn("`vigil trust " , err.getvalue())
+        self.assertIn(" --yes` gives scripts-only trust off a terminal; committed script jobs then follow",
+                      err.getvalue())
+        self.assertIsNone(state.read_spec("demo", "tick"))
+        cfg = Path(os.environ["VIGIL_CONFIG"])
+        before = cfg.read_text() if cfg.exists() else None
+        try:
+            config.add_follow_scripts(self.proj, "trust --yes", False)
+            with mock.patch.object(config, "person_at_terminal", return_value=False), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["apply", "-f", f, "--yes"]), 0)
+            self.assertIsNotNone(state.read_spec("demo", "tick"))
+            self.assertIs(config.trust_record("follow_scripts", self.proj)["terminal"], False)
+        finally:
+            if before is None:
+                cfg.unlink(missing_ok=True)
+            else:
+                cfg.write_text(before)
+
     def test_apply_from_a_checkout_refuses_unless_from_checkout_and_names_the_source(self):
         """The security review of 2026-11-17, fourth run, finding 2: a launcher imports the vigil that wrote it, so an
         apply from a git working tree would have launchd run that tree's uncommitted code at every fire. It refuses

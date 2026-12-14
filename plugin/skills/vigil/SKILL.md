@@ -65,7 +65,9 @@ short form.
 2. `vigil diff` shows what apply would do; `vigil apply` installs it. Apply prints the plan first and, on a
    terminal, asks before loading a job that would run new code. Installing a job is persistence on the person's
    machine: your Bash tool has no terminal, so apply refuses a new or changed job until you say what it installs and
-   why and, on their yes, run `vigil apply --yes`. A job with `protected = true`, an unattended mode or Claude files
+   why. On their yes, run `vigil trust <folder> --yes`: off a terminal it gives scripts-only trust, recorded as given
+   off a terminal, and committed script jobs then follow; `vigil apply --yes` off a terminal loads only in a folder
+   trusted that way or fully, and refuses elsewhere. A job with `protected = true`, an unattended mode or Claude files
    that run commands loads only when the person types `vigil apply` on a terminal: name the command to them.
 
 3. Commit the job file. In a folder listed in `trusted_roots` (the machine's config) the tick, `vigil sync`, applies
