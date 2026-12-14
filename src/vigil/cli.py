@@ -898,6 +898,14 @@ def _trust_unrecorded_lines(data: dict) -> list[str]:
     return [f"full trust, how it was given not recorded: {f}" for f in data.get("trust_unrecorded") or []]
 
 
+def _not_adopted_lines(data: dict) -> None:
+    """Once, after the upgrade: what the move found in the state folder and did not take as the person's."""
+    for line in data.get("not_adopted") or []:
+        print(f"found in the state folder, not adopted: {line}")
+    if data.get("not_adopted"):
+        config.clear_not_adopted()
+
+
 def cmd_status(args) -> int:
     if getattr(args, "around", None):
         return cmd_around(args)
@@ -938,6 +946,7 @@ def cmd_status(args) -> int:
                   "and `vigil apply` installs its jobs")
         _scheduler_lines(data)
         _protect_line()
+        _not_adopted_lines(data)
         if args.verbose:
             for line in _trust_unrecorded_lines(data):
                 print(line)
@@ -1016,6 +1025,7 @@ def cmd_status(args) -> int:
         if line:
             print(line)
     _protect_line()
+    _not_adopted_lines(data)
     if args.verbose:
         for line in _trust_unrecorded_lines(data):
             print(line)

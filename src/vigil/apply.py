@@ -524,7 +524,8 @@ def kept_wait(spec: dict) -> tuple[str, str] | None:
     """(what, why) a kept session waits for, or None: "session" until the person said yes to keeping this job's session
     open from this folder, as it is now (`kept_covers`: a yes given for another mode, profile, brief, channels, Remote
     Control or wake check covers nothing), then "remote" while it has `remote = true` and that yes did not cover Remote
-    Control. A yes recorded before it named what it covered is taken as covering the job as installed."""
+    Control. A yes that names nothing it covered, or one the upgrade carried from the state folder, covers nothing
+    until a terminal `vigil apply` asks again."""
     from vigil import agent
 
     if not agent.kept(spec):
@@ -539,11 +540,11 @@ def kept_wait(spec: dict) -> tuple[str, str] | None:
              + (f"; it loads {channel_words(a['channels'])}" if a.get("channels") else ""))
     if rec is None:
         return "session", asked
+    if rec.get("carried"):  # moved from an older vigil's state folder, where any session could have written it
+        return "session", f"its yes was carried over from an older vigil, which did not record how it was given: {asked}"
     now = kept_covers(spec)
     then = rec.get("covers")
-    if not isinstance(then, dict):
-        installed = state.read_spec(spec["project"], spec["job"])
-        then = kept_covers(installed) if installed and installed.get("root") == spec.get("root") else None
+    then = then if isinstance(then, dict) else None
     if then is None or covers_sha(then) != covers_sha(now):
         changed = _covers_changed(then, now) if then is not None else ["its yes named nothing it covered"]
         return "session", f"its yes covered another session ({'; '.join(changed)}): {asked}"
@@ -562,6 +563,7 @@ def record_kept_yes(spec: dict, what: str, by: str = "apply", terminal: bool = T
     old = config.kept_yes_given(name)
     rec = dict(old) if isinstance(old, dict) and old.get("root") == spec.get("root") else {"root": spec.get("root"),
                                                                                           "remote": False}
+    rec.pop("carried", None)  # the person's own yes now; one for Remote Control alone still names no session it covers
     if what == "remote":
         rec["remote"] = True
     else:

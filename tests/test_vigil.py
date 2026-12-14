@@ -5027,12 +5027,13 @@ class SyncTests(unittest.TestCase):
         for change in ({"agent": dict(spec["agent"], account="beta")}, {"agent": dict(spec["agent"], remote=True)},
                        {"wake_check": ["/bin/true"]}):
             self.assertEqual(applymod.kept_wait(dict(spec, **change))[0], "session", change)
-        # a yes recorded before it named what it covered is taken as covering the job as installed
+        # a yes that names nothing it covered covers nothing: the installed spec it was once compared with lies in
+        # the state folder (security report 2026-12-14 (9), finding 3)
         data = json.loads(config.trust_records_path().read_text())
         data["kept_yes"]["demo/desk"]["given"].pop("covers")
         config.trust_records_path().write_text(json.dumps(data))
-        self.assertIsNone(applymod.kept_wait(spec))
-        self.assertIn("mode plan → manual", applymod.kept_wait(new)[1])
+        self.assertIn("its yes named nothing it covered", applymod.kept_wait(spec)[1])
+        self.assertIn("its yes named nothing it covered", applymod.kept_wait(new)[1])
         # the person's yes on a terminal for the session as it is now lets the tick load it
         applymod.record_kept_yes(new, "session")
         sync.run_once()
@@ -10244,10 +10245,11 @@ class KeptSessionRunTests(unittest.TestCase):
         state.write_json(old / "trust-records.json", {"kept_yes": {"demo/desk": {
             "root": spec["root"], "session": {"terminal": True, "at": "2026-12-01T10:00:00+01:00", "by": "apply"}}}})
         self.assertFalse(config.trust_records_path().exists())
-        self.assertIsNone(applymod.kept_wait(spec))  # moved: the person's yes from before the upgrade still holds
+        # moved, but a file any session could write is no yes: it waits for a terminal `vigil apply` (run 9, finding 3)
+        self.assertEqual(applymod.kept_wait(spec)[0], "session")
         self.assertFalse((old / "kept-yes.json").exists())
         self.assertFalse((old / "trust-records.json").exists())
-        self.assertEqual(config.kept_yes_how("demo/desk")["by"], "apply")
+        self.assertIsNone(config.kept_yes_how("demo/desk"))
         # after the move, a file written into the state folder by hand grants nothing
         applymod.forget_kept_yes("demo", "desk")
         state.write_json(old / "kept-yes.json", hand)
@@ -16106,6 +16108,7 @@ class ConsentGateTests(unittest.TestCase):
         "a fire (`vigil _run`)": "test_row_fire",
         "a kept session's start": "test_row_kept_start",
         "a wake check's start": "test_row_wake_start",
+        "the upgrade's one-time move (the first read without the record store)": "test_row_upgrade_move",
         "`vigil diff`, `vigil status`, `vigil cost`, `vigil logs`, `vigil paths`, `vigil attach`, `vigil init`, "
         "`vigil oncall list`, `vigil board`, `vigil board feed`, `vigil fleet`, `vigil fleet feed`, `vigil python`, "
         "`vigil sync`, `vigil trust --list`": "test_row_reads",
@@ -16426,20 +16429,15 @@ class ConsentGateTests(unittest.TestCase):
         self.assertNotEqual(state.read_spec("untrusted", "backup")["run"], ["/usr/bin/touch", str(ran)])
 
     def test_the_references_move_from_the_state_folder_once(self):
-        """The upgrade to the store that holds the references: the first read records every installed spec's digest
-        and hashes, and the granted interpreter's tree hash, whose old file goes; from then on a spec the store has no
-        record of starts nothing."""
+        """The upgrade to the store that holds the references: the first read records every installed spec that
+        launchd has loaded with the files it records (the interpreter's hash: `test_the_move_takes_the_interpreter_hash_
+        only_when_it_is_the_trees`); from then on a spec the store has no record of starts nothing."""
         self.install_by_hand("trusted")
         records = json.loads(config.trust_records_path().read_text())
         records.pop("installed")  # a store an older vigil wrote
         records.pop("interpreter", None)
         config.trust_records_path().write_text(json.dumps(records))
-        old = state.state_root() / "python" / "granted.tree-sha"
-        old.parent.mkdir(parents=True, exist_ok=True)
-        old.write_text("ab" * 32 + "\n")
         self.assertIsNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))
-        self.assertEqual(config.interpreter_tree_sha(), "ab" * 32)
-        self.assertFalse(old.exists())
         self.assertIn("trusted/backup", json.loads(config.trust_records_path().read_text())["installed"])
         # once: a spec planted afterwards is not adopted
         d = state.job_dir("trusted", "planted")
@@ -16813,6 +16811,123 @@ class ConsentGateTests(unittest.TestCase):
         self.assertIn("its spec.json is not the one vigil wrote", wake.refusal(edited))
         wake.wake_pass()
         self.assertFalse(marker.exists())
+
+    # -- the upgrade's one-time move: one test per file it reads, each starting from a forged file ----------------
+
+    def no_store(self):
+        """The config folder without the record store, as on a Mac that ran 0.7.61."""
+        p = config.trust_records_path()
+        if p.exists():
+            p.unlink()
+
+    def test_row_upgrade_move(self):
+        """Security report 2026-12-14 (9), finding 3: with the record store absent, the first read took the state
+        folder's files as the person's yes and recorded every spec lying there. Now the move grants nothing new; what
+        it does not take is named once by `vigil status`; vigil's own folders become 0700, said in one line."""
+        self.install_by_hand("trusted")
+        self.no_store()
+        planted = dict(state.read_spec("trusted", "keep"), job="ghost", label="vigil.trusted.ghost")
+        state.write_json(state.job_dir("trusted", "ghost") / "spec.json", planted)
+        os.chmod(self.tmp, 0o755)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIsNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))
+        self.assertEqual(stat.S_IMODE(self.tmp.stat().st_mode), 0o700)
+        self.assertEqual(len(err.getvalue().strip().splitlines()), 1, err.getvalue())
+        self.assertIn("now readable by you alone (700)", err.getvalue())
+        self.assertIn("vigil has no record", config.spec_unrecorded(state.read_spec("trusted", "ghost")))
+        code, said = self.main("status")
+        self.assertIn("found in the state folder, not adopted: trusted/ghost; `vigil apply` in", said)
+        code, said = self.main("status")
+        self.assertNotIn("not adopted", said)  # once
+
+    def test_the_move_adopts_a_spec_only_when_launchd_has_it_loaded_and_its_files_match(self):
+        self.install_by_hand("trusted")
+        self.no_store()
+        # forged: a spec for a job nothing loaded, naming hashes of files that are there
+        forged = dict(state.read_spec("trusted", "keep"), job="ghost", label="vigil.trusted.ghost")
+        state.write_json(state.job_dir("trusted", "ghost") / "spec.json", forged)
+        # forged: a loaded job's spec with another command, its launch agent left as vigil wrote it
+        self.tamper("trusted", "backup", run=["/usr/bin/touch", str(self.tmp / "ran")], installed_sha="0" * 64)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))
+        self.assertIsNotNone(config.spec_unrecorded(state.read_spec("trusted", "ghost")))
+        self.assertIsNotNone(config.spec_unrecorded(state.read_spec("trusted", "backup")))
+        code, said = self.main("_run", "trusted", "backup")
+        self.assertEqual(code, 2, said)
+        self.assertFalse((self.tmp / "ran").exists())
+        self.assertEqual(sorted(config.not_adopted()), sorted([
+            f"trusted/backup; `vigil apply` in {config.short(self.folders['trusted'])} on a terminal",
+            f"trusted/ghost; `vigil apply` in {config.short(self.folders['trusted'])} on a terminal"]))
+
+    def test_the_move_carries_a_kept_yes_from_kept_yes_json_as_granting_nothing(self):
+        self.no_store()
+        spec = dict(self.kept_spec(), project="ghost", job="desk", label="vigil.ghost.desk",
+                    root=str(self.folders["untrusted"]), cwd=str(self.folders["untrusted"]),
+                    agent=dict(self.kept_spec()["agent"], permission="acceptEdits", channels=["plugin:x@y"]))
+        covers = applymod.kept_covers(spec)
+        state.write_json(state.state_root() / "kept-yes.json", {"ghost/desk": {
+            "root": spec["root"], "remote": True, "covers": covers, "covers_sha": applymod.covers_sha(covers)}})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNotNone(config.spec_unrecorded(spec))
+        self.assertFalse(self.check("kept", spec=spec))
+        self.assertIn("carried over from an older vigil", self.check("kept", spec=spec).why)
+        self.assertFalse(self.check("run", spec=spec, tty=False))
+        self.assertFalse((state.state_root() / "kept-yes.json").exists())
+        self.assertIn("ghost/desk's kept-session yes", " ".join(config.not_adopted()))
+        # the person's terminal yes makes it theirs
+        applymod.record_kept_yes(spec, "session")
+        applymod.record_kept_yes(spec, "remote")
+        self.assertTrue(self.check("kept", spec=spec))
+
+    def test_the_move_takes_no_yes_and_no_allow_from_trust_records_json_and_carries_a_stop(self):
+        self.no_store()
+        spec = self.kept_spec()
+        state.write_json(state.state_root() / "trust-records.json", {
+            "kept_yes": {"trusted/keep": {"root": spec["root"], "session": {"terminal": True, "by": "apply"},
+                                          "given": {"root": spec["root"], "covers": applymod.kept_covers(spec),
+                                                    "covers_sha": applymod.covers_sha(applymod.kept_covers(spec))}}},
+            "oncall_allow": {"/bin/sh -c x (in /)": {"path": "/bin/sh", "args": ["-c", "x"], "cwd": "/"}},
+            "trusted_files": {str(self.tmp): {"a.sh": "0" * 64}},
+            "stopped": {"trusted/backup": {"by": "person", "at": "2026-12-01T10:00:00+01:00"}}})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertFalse(self.check("kept", spec=spec))
+        self.assertIsNone(config.kept_yes_how("trusted/keep"))
+        self.assertEqual(config.allowed_programs(), {})
+        self.assertIsNone(config.trusted_files(self.tmp))
+        self.assertEqual(config.stopped("trusted/backup")["by"], "person")  # a stop can only hold
+        self.assertFalse((state.state_root() / "trust-records.json").exists())
+        lines = " ".join(config.not_adopted())
+        self.assertIn("the allowed wake command /bin/sh -c x (in /)", lines)
+        self.assertIn(f"the files `vigil trust` showed for {config.short(self.tmp)}", lines)
+
+    def test_the_move_takes_no_trusted_files_from_trusted_files_json(self):
+        self.no_store()
+        state.write_json(state.state_root() / "trusted-files.json", {str(self.tmp): {"a.sh": "0" * 64}})
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(config.trusted_files(self.tmp))
+        self.assertFalse((state.state_root() / "trusted-files.json").exists())
+        self.assertIn(f"`vigil trust {config.short(self.tmp)}` on a terminal", " ".join(config.not_adopted()))
+
+    def test_the_move_takes_the_interpreter_hash_only_when_it_is_the_trees(self):
+        from vigil import interp
+
+        self.no_store()
+        old = state.state_root() / "python" / "granted.tree-sha"
+        old.parent.mkdir(parents=True, exist_ok=True)
+        old.write_text("ab" * 32 + "\n")  # forged: no tree has this hash
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNone(config.interpreter_tree_sha())
+        self.assertFalse(old.exists())
+        self.assertIn("the granted interpreter's hash", " ".join(config.not_adopted()))
+        tree = self.tmp / "py" / "granted"
+        (tree / "bin").mkdir(parents=True)
+        (tree / "bin" / "python3").write_text("x")
+        with mock.patch.object(interp, "home", return_value=self.tmp / "py"):
+            self.no_store()
+            old.write_text(interp.tree_sha(tree) + "\n")
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(config.interpreter_tree_sha(), interp.tree_sha(tree))
 
     def test_row_reads(self):
         """The commands that change nothing that runs do not ask the gate and run off a terminal anywhere."""

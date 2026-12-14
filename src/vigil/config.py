@@ -347,7 +347,9 @@ _RECORDED = ("trusted_roots", "follow_scripts")
 # the spec vigil wrote and the hashes of its launch agent, launcher and programs, and the hash `vigil python install`
 # recorded over the granted interpreter's tree. A session that rewrites a file in the state folder changes what is
 # compared, never what it is compared against.
-_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files", "stopped", "installed", "interpreter")
+# and what the one-time move found in the state folder and did not take as the person's (`not_adopted`), which `vigil
+# status` names once
+_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files", "stopped", "installed", "interpreter", "not_adopted")
 RECORDS_FILE = "trust-records.json"
 # where an older vigil kept the records, in the state folder, which `vigil protect` does not cover: read once, at the
 # move (`_move_records`), never again
@@ -363,42 +365,53 @@ def trust_records_path() -> Path:
 
 
 def _move_records() -> None:
-    """Once, at the first read after the upgrade to a vigil that keeps the records in the config folder: when that
-    store is not there yet, the records an older vigil kept in the state folder (trust-records.json, the kept sessions'
-    yeses in kept-yes.json, the files `vigil trust` showed in trusted-files.json) are written into it and the old files
-    deleted. The store is written also when there was nothing to move, so from then on the state folder is never read
-    for a record: a file written there later grants nothing."""
+    """Once, at the first read after the upgrade to a vigil that keeps the records in the config folder, when that
+    store is not there yet. The state folder an older vigil kept them in is writable by any session running as the
+    person, so the move grants nothing new: a stop is carried (it can only hold a job); a kept session's yes is carried
+    as given before vigil recorded how, which grants no session and no Remote Control until a terminal `vigil apply`
+    asks again (`apply.kept_wait`); an allowed wake command and the files `vigil trust` showed are not carried. Each
+    thing not taken is named once by `vigil status` (`not_adopted`). The old files are deleted, and the store is
+    written also when there was nothing to move, so from then on the state folder is never read for a record."""
     from vigil.state import state_root
 
     if trust_records_path().exists():
         return
     old = state_root()
     records: dict = {}
-    try:
-        data = json.loads((old / _OLD_RECORDS[0]).read_text())
-    except (OSError, ValueError):
-        data = None
-    if isinstance(data, dict):
-        records = {k: v for k, v in data.items() if k in _STORE and isinstance(v, dict)}
-    try:
-        kept = json.loads((old / _OLD_RECORDS[1]).read_text())
-    except (OSError, ValueError):
-        kept = None
-    for name, given in (kept.items() if isinstance(kept, dict) else ()):
+    missed: dict = {}
+
+    def _read(name: str):
+        try:
+            data = json.loads((old / name).read_text())
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    data, kept, files = (_read(n) for n in _OLD_RECORDS)
+    stops = data.get("stopped")
+    if isinstance(stops, dict):
+        records["stopped"] = {k: v for k, v in stops.items() if isinstance(v, dict)}
+    olds = [(n, g) for src in (data.get("kept_yes"), kept) if isinstance(src, dict) for n, g in src.items()]
+    for name, given in olds:
         if not isinstance(given, dict) or not isinstance(given.get("root"), str):
             continue
-        entry = records.setdefault("kept_yes", {}).get(name)
-        if not isinstance(entry, dict) or entry.get("root") != given["root"]:
-            entry = {"root": given["root"]}
-        entry["given"] = {k: given[k] for k in ("root", "remote", "covers", "covers_sha", "at") if k in given}
-        records["kept_yes"][name] = entry
-    try:
-        files = json.loads((old / _OLD_RECORDS[2]).read_text())
-    except (OSError, ValueError):
-        files = None
-    for root, shas in (files.items() if isinstance(files, dict) else ()):
-        if isinstance(shas, dict):
-            records.setdefault("trusted_files", {})[root] = shas
+        g = given.get("given") if isinstance(given.get("given"), dict) else given
+        entry = {"root": given["root"], "given": {**{k: g[k] for k in ("root", "remote", "covers", "covers_sha", "at")
+                                                      if k in g}, "root": given["root"], "carried": True}}
+        records.setdefault("kept_yes", {})[name] = entry
+        missed[f"kept yes {name}"] = (f"{name}'s kept-session yes (how it was given is not recorded); `vigil apply` in "
+                                      f"{short(given['root'])} on a terminal asks again")
+    allows = data.get("oncall_allow")
+    for command in (allows if isinstance(allows, dict) else {}):
+        missed[f"oncall allow {command}"] = f"the allowed wake command {command}; `vigil oncall allow` on a terminal"
+    shown = {**(files if isinstance(files, dict) else {}),
+             **(data.get("trusted_files") if isinstance(data.get("trusted_files"), dict) else {})}
+    for root in shown:
+        missed[f"trusted files {root}"] = (f"the files `vigil trust` showed for {short(root)}; `vigil trust "
+                                           f"{short(root)}` on a terminal")
+    if missed:
+        records["not_adopted"] = missed
+    _tighten_folders()
     _write_records(records)
     for name in _OLD_RECORDS:
         try:
@@ -407,6 +420,27 @@ def _move_records() -> None:
             pass
         except OSError:
             pass  # left where it is; it is never read again
+
+
+def _tighten_folders() -> None:
+    """At the upgrade: vigil's config folder and state folder, when the person's own and readable by other accounts,
+    are made theirs alone (0700), and one line says so. Their listings name the consented folders, projects and jobs."""
+    import stat
+    import sys
+
+    from vigil.state import state_root
+
+    done = []
+    for d in dict.fromkeys((trust_records_path().parent, state_root())):
+        try:
+            st = d.lstat()
+            if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) & 0o077:
+                d.chmod(0o700)
+                done.append(f"{short(d)} (was {oct(stat.S_IMODE(st.st_mode))[2:]})")
+        except OSError:
+            continue
+    if done:
+        print(f"vigil: {' and '.join(done)} now readable by you alone (700)", file=sys.stderr)
 
 
 _lock_depth = [0]
@@ -480,27 +514,86 @@ _OLD_TREE_SHA = ("python", "granted.tree-sha")  # where an older vigil kept the 
 
 def _move_references(records: dict) -> dict:
     """Once, at the first read of a store that has no `installed` list (the upgrade to the vigil that keeps them
-    here): the references an older vigil kept only in the state folder are recorded in the store, as the yes records
-    were (`_move_records`): each installed job's spec digest and the launch agent, launcher and program hashes its
-    spec names, and the granted interpreter's tree hash, whose old file is deleted. The store is written also when
-    there was nothing to move, so from then on a spec without a record here starts nothing."""
+    here): the references an older vigil kept only in the state folder are recorded in the store, but only where the
+    machine shows them installed, never because a file there says so. A job's spec is adopted when launchd (or
+    systemd) has its launch agent loaded under the job's label, and the launch agent and launcher on disk have the
+    shas the spec records (`_adoptable`); the granted interpreter's old tree hash when it is the hash of the tree as it
+    is. What is not adopted starts nothing until `vigil apply` writes it again, and `vigil status` names it once
+    (`not_adopted`). When the scheduler gives no listing, nothing is moved and the next read tries again. The store is
+    written also when there was nothing to move, so from then on a spec without a record here starts nothing."""
     from vigil import state
 
     records = {k: v for k, v in records.items() if isinstance(v, dict)}
-    records["installed"] = {f"{sp['project']}/{sp['job']}": _installed_entry(sp) for sp in state.installed_specs()}
+    specs = state.installed_specs()
+    loaded = None
+    if specs:
+        from vigil import backend
+
+        loaded = backend.loaded_labels()
+        if loaded is None:
+            return records
+    missed = records.setdefault("not_adopted", {})
+    records["installed"] = {}
+    for sp in specs:
+        name = f"{sp['project']}/{sp['job']}"
+        if _adoptable(sp, loaded or {}):
+            records["installed"][name] = _installed_entry(sp)
+        else:
+            fix = ("`vigil sync on`, `vigil board connect` or `vigil fleet connect`" if sp.get("builtin")
+                   else f"`vigil apply` in {short(sp.get('root') or '?')} on a terminal")
+            missed[f"spec {name}"] = f"{name}; {fix}"
     old = state.state_root().joinpath(*_OLD_TREE_SHA)
     try:
         sha = old.read_text().strip()
     except OSError:
         sha = ""
     if sha and not isinstance(records.get("interpreter"), dict):
-        records["interpreter"] = {"granted_tree_sha": sha}
+        from vigil import interp
+
+        granted = interp.home() / "granted"
+        if granted.is_dir() and interp.tree_sha(granted) == sha:
+            records["interpreter"] = {"granted_tree_sha": sha}
+        else:
+            missed["interpreter"] = "the granted interpreter's hash (its tree is not the one hashed); `vigil python install`"
+    if not missed:
+        records.pop("not_adopted")
     _write_records(records)
     try:
         old.unlink()
     except OSError:
         pass  # missing, or left where it is: it is never read again
     return records
+
+
+def _adoptable(spec: dict, loaded: dict) -> bool:
+    """Whether the upgrade takes an older vigil's spec as the one it wrote: its launch agent is loaded under the job's
+    label, and the launch agent and the launcher on disk are the ones the spec records (by sha)."""
+    from vigil import backend
+
+    label = spec.get("label")
+    if label != f"vigil.{spec.get('project')}.{spec.get('job')}" or label not in loaded:
+        return False
+    plist = backend.read_installed(label)
+    if plist is None or not spec.get("installed_sha") or backend.sha(plist) != spec["installed_sha"]:
+        return False
+    try:
+        launcher = backend.launcher_path(spec["project"], spec["job"]).read_bytes()
+    except OSError:
+        return False
+    return bool(spec.get("launcher_sha")) and backend.sha(launcher) == spec["launcher_sha"]
+
+
+def not_adopted() -> list[str]:
+    """What the upgrade's move found in the state folder and did not take as the person's, one line each."""
+    return sorted(v for v in _read_records().get("not_adopted", {}).values() if isinstance(v, str))
+
+
+@_locked
+def clear_not_adopted() -> None:
+    """`vigil status` named them once."""
+    records = _read_records()
+    if records.pop("not_adopted", None) is not None:
+        _write_records(records)
 
 
 def spec_digest(spec: dict) -> str:
