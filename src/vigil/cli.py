@@ -882,6 +882,8 @@ def cmd_status(args) -> int:
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
         shown = f"held: {j['undone']}" if j.get("undone") else statusmod.shown_state(j)
+        if (j.get("processes") or 0) > 1:  # a job that is more than its one process says how many run
+            shown += f", {j['processes']} processes"
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", shown,
                      j["schedule_text"] or "-", last,
                      j["result_text"] or "-", j["took_text"] or "-", nxt, j["owner"] or "-"))

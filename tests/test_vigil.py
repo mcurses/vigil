@@ -10771,6 +10771,22 @@ class StoppingTests(unittest.TestCase):
                          ["processes shop/x  4 processes from its earlier runs keep running; `vigil stop shop/x` ends them"])
         self.assertEqual(self.kills(), [])
 
+    def test_status_counts_a_jobs_processes_when_there_are_more_than_one(self):
+        from vigil.cli import main
+
+        self.stopped()
+        (row,) = statusmod.collect(leftovers=True)["jobs"]
+        self.assertEqual(row["processes"], 4)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertIn(", 4 processes", out.getvalue())
+        self.assertEqual(self.kills(), [])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "--json"])
+        self.assertEqual(json.loads(out.getvalue())["jobs"][0]["processes"], 4)
+
     def test_leaves_running_is_a_script_jobs_flag_and_shows_on_the_apply_line(self):
         root = self.tmp / "repo"
         (root / "vigil").mkdir(parents=True)

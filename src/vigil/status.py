@@ -54,6 +54,7 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
         row["channels"] = list((spec.get("agent") or {}).get("channels") or []) if isinstance(spec.get("agent"), dict) else []
         row["priority"] = spec.get("priority") or "background"
         row["leftovers"] = None  # collect(leftovers=True) fills it for a script job
+        row["processes"] = None  # and this: its live processes vigil can see (stopping.count)
         return row
     except Exception as e:  # one spec of a shape vigil cannot read must not take the other jobs down
         from vigil.runner import spec_unreadable
@@ -297,7 +298,7 @@ _FIELDS = (
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
     "done_at", "error", "interpreter", "add_dirs", "confinement", "channels", "priority",
-    "leftovers",
+    "leftovers", "processes",
 )
 
 
@@ -315,7 +316,8 @@ def collect(project: str | None = None, owner: str | None = None, leftovers: boo
     """Every installed job's status. owner keeps the jobs whose owner contains the text (case-insensitive), so
     `--owner human:ann` or `--owner ann` answers "which jobs are mine". leftovers (vigil status): each script job's
     processes from earlier runs, or that left its running run's group, in its row's `leftovers` (None when vigil
-    cannot know them; the top-level `leftovers` says why); one ps for all jobs."""
+    cannot know them; the top-level `leftovers` says why), and in `processes` how many of its processes run now (its
+    run's own and those its marker makes the job's, stopping.owned); one ps -E for all jobs."""
     now = state.now()
     loaded = backend.loaded_labels()
     jobs = [job_status(s, loaded, now) for s in state.installed_specs(project, include_unreadable=True)]
@@ -325,10 +327,16 @@ def collect(project: str | None = None, owner: str | None = None, leftovers: boo
     if leftovers:
         from vigil import leftovers as leftmod
 
-        found = leftmod.find(jobs, now)
+        from vigil import stopping
+
+        read = leftmod.read()
+        found = leftmod.find(jobs, now, read)
         seen = {"known": found["known"], "why": found["why"]}
+        mine = stopping.owned([(j["project"], j["job"]) for j in jobs if j.get("kind") == "script"], now, read)
         for j in jobs:
             j["leftovers"] = found["jobs"].get((j["project"], j["job"])) if found["known"] else None
+            procs = mine["jobs"].get((j["project"], j["job"])) if mine["known"] else None
+            j["processes"] = stopping.count(procs) if procs else None
     from vigil import sync
 
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
