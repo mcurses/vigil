@@ -68,5 +68,9 @@ command that loads it.
 
 Known limit: vigil cannot defend a file against a session running as the person unless `vigil protect` is installed; even then protect's Bash deny patterns catch `>`, `tee` and `sed -i`, not `cp`, `mv` or `rm`.
 
+Known limit: apply's plan-time conflict checks read `installed_sha` and `launcher_sha` from the state folder's spec. A
+session that forges them only makes the plan rewrite the job from its job file; nothing starts on them. What start,
+restart, a fire, `vigil run` and a kept session's start compare against lives in the config record store.
+
 `tests/test_vigil.py` `ConsentGateTests` checks one line of this table per test, and fails when a subcommand of the CLI
 is missing here.
