@@ -10489,6 +10489,17 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(hb["pid"])
         self.assertIn("x j", Path(hb["last_log"]).read_text())
 
+    def test_a_run_carries_its_marker_and_the_heartbeat_names_the_run_while_it_runs(self):
+        # every process the run starts inherits VIGIL_RUN, so status can name one an earlier run left running
+        spec = self.spec(["/bin/sh", "-c", 'echo "run=$VIGIL_RUN job=$VIGIL_PROJECT/$VIGIL_JOB"'])
+        with mock.patch.dict(os.environ, {"VIGIL_RUN": "other/x/1"}):  # a run started inside another run is not that run
+            self.assertEqual(runner.run_job(spec, "manual"), 0)
+        hb = state.read_heartbeat("demo", "j")
+        log = Path(hb["last_log"])
+        self.assertIn(f"run=demo/j/{log.stem} job=demo/j", log.read_text())
+        self.assertIsNone(hb["run_id"])  # the run ended: no current run
+        self.assertNotIn("VIGIL_RUN", runner._run_env(spec, "precheck"))  # a precheck names the job, not a run
+
     def test_a_spec_from_an_older_vigil_fails_the_run_loudly(self):
         s = self.spec(["/usr/bin/true"])
         del s["timeout_s"]  # a renamed key must not mean "no timeout", silently

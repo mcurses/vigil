@@ -459,9 +459,16 @@ def _new_log(jdir: Path, start, trigger: str) -> Path:
     return log_path
 
 
-def _run_env(spec: dict, trigger: str) -> dict:
+def _run_env(spec: dict, trigger: str, run: str | None = None) -> dict:
+    """A script's environment: the caller's, with the job's marker. VIGIL_PROJECT and VIGIL_JOB name the job, and
+    VIGIL_RUN (a run, not a precheck or wake check) names the run as <project>/<job>/<its log's name>. Every process
+    the run starts inherits them, also one that leaves the run's process group, so `vigil status -v` can name a
+    process an earlier run left running (leftovers.py)."""
     env = dict(os.environ)
+    env.pop("VIGIL_RUN", None)  # a check started from inside another run is not that run
     env["VIGIL_PROJECT"], env["VIGIL_JOB"], env["VIGIL_TRIGGER"] = spec["project"], spec["job"], trigger
+    if run:
+        env["VIGIL_RUN"] = f"{spec['project']}/{spec['job']}/{run}"
     return env
 
 
@@ -500,7 +507,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
     start = state.now()
     log_path = _new_log(jdir, start, trigger)
     logdir = log_path.parent
-    env = _run_env(spec, trigger)
+    env = _run_env(spec, trigger, run=log_path.stem)
     timeout = spec.get("timeout_s")
     argv = spec["run"]
 
@@ -520,7 +527,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
         state.update_heartbeat(
             project, job, state="running", pid=proc.pid, pid_start=_proc_start(proc.pid),
             wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
-            current_start=state.iso(start),
+            current_start=state.iso(start), run_id=log_path.stem,
         )
 
         def on_signal(signum, _frame):
@@ -916,6 +923,7 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
         wrapper_pid=None,
         wrapper_start=None,
         current_start=None,
+        run_id=None,
         last_start=state.iso(start),
         last_end=state.iso(end),
         last_duration_s=round((end - start).total_seconds(), 1),
