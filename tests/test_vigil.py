@@ -85,6 +85,25 @@ class LandscapeTests(unittest.TestCase):
                     hits.append(f"{f}: {pat}")
         self.assertEqual(hits, [])
 
+    def test_the_consent_walk_demo_stages_only_invented_folders_and_jobs(self):
+        """Security report 2026-12-14 (9), finding 4: the walk demo renamed the folders but kept a Mac's real jobs and
+        their stories. Its staged case now uses invented names only, from the neutral set the docs use."""
+        import ast
+
+        root = Path(__file__).resolve().parents[1]
+        tree = ast.parse((root / "docs" / "design" / "apply-walk-demo.py").read_text())
+        assigns = {getattr(n.targets[0], "id", ""): n for n in tree.body if isinstance(n, ast.Assign)}
+        names = {"CHANGES"} | {t.id for t in ast.walk(assigns["CHANGES"]) if isinstance(t, ast.Name)}
+        staged = [n for name, n in assigns.items() if name in names]  # the staged case and the lists it names
+        ns: dict = {}
+        exec(compile(ast.Module(body=staged, type_ignores=[]), "apply-walk-demo.py", "exec"), ns)  # data only
+        changes = ns["CHANGES"]
+        invented = {"nightly-digest", "price-sync", "stock-check", "order-mail", "cache-warm", "picker", "spell-check",
+                    "poller"}
+        self.assertEqual({j for c in changes for j in c["jobs"]} - invented, set())
+        self.assertEqual({c["folder"] for c in changes} - {f"~/code/{n}" for n in ("shop", "demo", "ann", "bob")},
+                         set())
+
     def test_every_source_file_compiles_on_the_oldest_python_pyproject_allows(self):
         """pyproject says Python 3.11 or newer: an f-string nesting its own quotes parses only on 3.12. Checked with a
         3.11 where one is installed; compile() only, so nothing is written next to the sources."""
@@ -2951,7 +2970,7 @@ class AgentJobFileTests(unittest.TestCase):
             projects = self.tmp / ".claude" / "projects"
             expected = projects / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(cwd)) / f"{uuid}.jsonl"
             self.assertEqual(agent.transcript_path("default", str(cwd), uuid), expected)  # nothing yet: the cwd's path
-            moved = projects / (expected.parent.name + "--claude-worktrees-daily-round") / f"{uuid}.jsonl"
+            moved = projects / (expected.parent.name + "--claude-worktrees-nightly-tidy") / f"{uuid}.jsonl"
             moved.parent.mkdir(parents=True)
             moved.write_text("")
             self.assertEqual(agent.transcript_path("default", str(cwd), uuid), moved)
