@@ -1668,7 +1668,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--list", action="store_true", help="list log files")
     p.set_defaults(fn=cmd_logs)
     p = with_file(sub.add_parser("stop", help="stop a job's current run and end the processes its runs started "
-                                              "(found by their marker; leaves_running = true lists them instead); a "
+                                              "(found by their marker; a job that leaves them running lists them); a "
                                               "keepalive job is also unloaded, or launchd would restart it; vigil "
                                               "apply brings it back"))
     p.add_argument("job", help="job name, or project/job")
