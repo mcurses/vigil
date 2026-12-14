@@ -123,6 +123,16 @@ def _runs(project: str, job: str) -> list[dict]:
     return out
 
 
+SPARED = "started after its run ended (e.g. inside a server the run started); listed, not ended"
+SLACK_S = 2  # ps gives start times to the second; a run's record to the second
+
+
+def after_run_end(started: dt.datetime, end: dt.datetime | None) -> bool:
+    """A process that started after its run ended is not the run's to end: it started inside something the run left
+    running (a server, a daemon). Without a recorded end it is not known to be."""
+    return bool(end and started > end + dt.timedelta(seconds=SLACK_S))
+
+
 def _run_end(p: dict, started: dt.datetime, hb: dict, runs: list[dict]) -> dt.datetime | None:
     """When the run that started this process ended: by its id (the log's name), else the run whose time holds the
     process's start (a process from before the marker named the run). None when no record says."""
@@ -216,6 +226,8 @@ def find(jobs: list[dict], now: dt.datetime, seen: tuple[list[dict], str | None]
                 item["run_end"] = state.iso(end)
                 item["words"] = (f"outlived its run (run ended {end.astimezone().strftime('%H:%M')})" if end
                                  else "outlived its run")
+                if after_run_end(started, end):
+                    item["spared"], item["words"] = True, SPARED
         found[key].append(item)
     commands = _commands([i["pid"] for items in found.values() for i in items])
     for key, items in found.items():  # a pid gone between the two calls is gone

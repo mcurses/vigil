@@ -10747,9 +10747,9 @@ class StoppingTests(unittest.TestCase):
              "env": f"{mark} VIGIL_RUN=shop/x/R1 TOKEN=s3cret"},  # R1's: ended at SIGTERM
             {"pid": 504, "pgid": 504, "etime": "2-00:00:00", "cmd": "python3 older.py",
              "env": f"{mark} TOKEN=s3cret"},  # no run named: after the earliest recorded run
-            {"pid": 510, "pgid": 510, "etime": "01:00:00", "cmd": "python3 stubborn.py", "ignores_term": True,
+            {"pid": 510, "pgid": 510, "etime": "02:00:00", "cmd": "python3 stubborn.py", "ignores_term": True,
              "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # needs SIGKILL
-            {"pid": 511, "pgid": 511, "etime": "01:00:00", "cmd": "python3 reborn.py", "reborn": True, "ignores_term": True,
+            {"pid": 511, "pgid": 511, "etime": "02:00:00", "cmd": "python3 reborn.py", "reborn": True, "ignores_term": True,
              "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # its pid is another process's after SIGTERM: no SIGKILL
             {"pid": 508, "pgid": 508, "etime": "06:00:00", "cmd": "python3 before.py",
              "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # older than the run its marker names
@@ -10792,6 +10792,66 @@ class StoppingTests(unittest.TestCase):
         self.assertNotIn("s3cret", log)
         for pid in ("508", "509", "512", "505"):
             self.assertNotIn(f"pid {pid}", log)
+
+    def server_ps(self, run="R1"):
+        """A server its run started (601, inside the run) and a terminal session the server started after the run
+        ended (602, which inherited the run's marker), as the security read's reproduction."""
+        mark = f"VIGIL_PROJECT=shop VIGIL_JOB=x VIGIL_RUN=shop/x/{run}"
+        os.environ["VIGIL_PS"] = str(_fake_ps(self.tmp, [
+            {"pid": 601, "pgid": 601, "etime": "03:00:00", "cmd": "fake-server --daemon", "env": mark},
+            {"pid": 602, "pgid": 602, "etime": "00:30:00", "cmd": "-fake-shell", "env": mark}]))
+
+    def test_a_process_that_started_after_its_run_ended_is_listed_and_never_ended(self):
+        from vigil import stopping
+
+        self.stopped()
+        self.server_ps()
+        found = stopping.owned([("shop", "x")])["jobs"][("shop", "x")]
+        self.assertEqual([p["pid"] for p in found["procs"]], [601])
+        self.assertEqual([(p["pid"], p["why"]) for p in found["spared"]], [(602, (
+            "started after its run ended (e.g. inside a server the run started); listed, not ended"))])
+        self.assertEqual(stopping.count(found), 1)
+        out = self.stop_out()
+        self.assertEqual(out.splitlines(), [
+            "shop/x: ends 1 process its runs started; spared 1 that started after their run ended (listed, not ended)",
+            f"shop/x: {stopping.HIDDEN}",
+            "shop/x: not running; ended 1 process vigil found by its marker; "
+            "spared 1 that started after their run ended (listed, not ended)"])
+        self.assertEqual(self.kills(), ["-TERM 601"])
+        log = self.stop_log()
+        self.assertIn("pid 601, started ", log)
+        self.assertRegex(log, r"pid 602, started [^\n]*-fake-shell: started after its run ended \(e\.g\. inside a server "
+                              r"the run started\); listed, not ended\n")
+
+    def test_status_counts_only_what_would_be_ended_and_marks_the_spared_one(self):
+        from vigil.cli import main
+
+        self.stopped()
+        self.server_ps()
+        (row,) = statusmod.collect(leftovers=True)["jobs"]
+        self.assertEqual(row["processes"], 1)
+        by_pid = {i["pid"]: i for i in row["leftovers"]}
+        self.assertTrue(by_pid[602]["spared"])
+        self.assertIn("listed, not ended", by_pid[602]["words"])
+        self.assertFalse(by_pid[601].get("spared"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertRegex(out.getvalue(), r"leftover pid 602, .*started after its run ended \(e\.g\. inside a server "
+                                         r"the run started\); listed, not ended")
+        self.assertEqual(self.kills(), [])
+
+    def test_a_still_running_runs_child_is_ended_as_before(self):
+        from vigil import stopping
+
+        self.stopped()
+        state.update_heartbeat("shop", "x", state="running", pid=503, pid_start="x", run_id="R2",
+                               current_start=state.iso(self.now - dt.timedelta(hours=4)))
+        self.server_ps(run="R2")
+        with mock.patch.object(runner, "_same_process", side_effect=lambda pid, start: False):
+            found = stopping.owned([("shop", "x")])["jobs"][("shop", "x")]
+        self.assertEqual([p["pid"] for p in found["procs"]], [601, 602])  # 602 started inside R2, which has not ended
+        self.assertEqual(found["spared"], [])
 
     def test_a_running_jobs_own_process_is_named_apart(self):
         from vigil import stopping

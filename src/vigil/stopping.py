@@ -3,7 +3,9 @@
 What counts as the job's process (`owned`): one that carries the job's marker (VIGIL_PROJECT and VIGIL_JOB, read by
 leftovers.read from one `ps -E`), runs as this user (its effective uid), and started no earlier than the run its
 marker names (VIGIL_RUN, looked up in vigil's run records; a process without one gets the job's earliest recorded run,
-leftovers.run_start). A process whose run no record names is not the job's. Its identity is its pid with the start
+leftovers.run_start), and, when that run has ended, no later than its end. A process whose run no record names is not
+the job's. One that started after its run ended carries the marker only because it started inside something the run
+left running (a server's later children): it is `spared`, listed and never ended. Its identity is its pid with the start
 time ps reports (lstart): every signal goes to a pid whose start time was read again just before, and still matches.
 
 Ending (`end`): SIGTERM to each, then, after GRACE_S, SIGKILL to each that still runs with the same pid and start
@@ -28,7 +30,7 @@ from vigil import config, leftovers, state
 
 KILL_ENV = "VIGIL_KILL"  # a test sandbox's stand-in for kill(1), as leftovers.PS_ENV for ps; refused outside one
 GRACE_S = 10  # runner.KILL_GRACE_S: the time a run's own stop gives its process group
-SLACK_S = 2  # ps gives start times to the second; a run's record to the second
+SLACK_S = leftovers.SLACK_S
 LOG_COMMAND = 120
 HIDDEN = "processes that hide their environment (macOS's own programs, such as sh, zsh, bash and sleep) are not seen"
 LEAVES = "leaves_running = true"
@@ -61,7 +63,7 @@ def owned(keys: list[tuple[str, str]], now: dt.datetime | None = None,
           seen: tuple[list[dict], str | None] | None = None) -> dict:
     """{"known": bool, "why": words when not known, "jobs": {(project, job): {"own": pid or None, "procs": [...]}}}.
     procs: the job's processes as the module docstring defines them, each {pid, pgid, run, lstart, started, command},
-    oldest first; own: the running run's own script process (the heartbeat's pid, while it is that process), which
+    oldest first; spared: the marked ones that started after their run ended, same shape, never ended; own: the running run's own script process (the heartbeat's pid, while it is that process), which
     the run's stop ends, in procs when it carries the marker. One ps -E for all (or `seen`, a leftovers.read()), and one
     ps for the start times of the marked ones."""
     from vigil import runner
@@ -74,7 +76,7 @@ def owned(keys: list[tuple[str, str]], now: dt.datetime | None = None,
         pid = hb.get("pid")
         own = pid if (hb.get("state") == "running" and isinstance(pid, int)
                       and runner._same_process(pid, hb.get("pid_start"))) else None
-        jobs[key] = {"own": own, "procs": [], "hb": hb}
+        jobs[key] = {"own": own, "procs": [], "spared": [], "hb": hb}
     if why:
         for j in jobs.values():
             j.pop("hb")
@@ -96,11 +98,19 @@ def owned(keys: list[tuple[str, str]], now: dt.datetime | None = None,
         start = leftovers.run_start(p["run"], jobs[key]["hb"], runs.setdefault(key, leftovers._runs(*key)))
         if start is None or ident["started"] < start - dt.timedelta(seconds=SLACK_S):
             continue  # no record names its run, or it is older than that run
-        jobs[key]["procs"].append({"pid": p["pid"], "pgid": p["pgid"], "run": p["run"], "lstart": ident["lstart"],
-                                   "started": state.iso(ident["started"]), "command": ident["command"]})
+        hb = jobs[key]["hb"]
+        item = {"pid": p["pid"], "pgid": p["pgid"], "run": p["run"], "lstart": ident["lstart"],
+                "started": state.iso(ident["started"]), "command": ident["command"]}
+        current = hb.get("state") == "running" and p["run"] and p["run"] == hb.get("run_id")
+        end = None if current else leftovers._run_end(p, ident["started"], hb, runs[key])
+        if leftovers.after_run_end(ident["started"], end):
+            jobs[key]["spared"].append(dict(item, why=leftovers.SPARED))
+        else:
+            jobs[key]["procs"].append(item)
     for j in jobs.values():
         j.pop("hb")
-        j["procs"].sort(key=lambda i: (i["started"], i["pid"]))
+        for k in ("procs", "spared"):
+            j[k].sort(key=lambda i: (i["started"], i["pid"]))
     return {"known": True, "why": None, "jobs": jobs}
 
 
@@ -122,14 +132,20 @@ def _n(n: int) -> str:
 def ends_words(found: dict, leaves: bool = False) -> str | None:
     """What a stop ends, before it does: "ends 13 processes: 1 its run's own, 12 started by it", when there is more than
     the job's own process. None otherwise."""
-    rest = len(others(found))
-    if not rest:
+    rest, spared = len(others(found)), len(found.get("spared") or [])
+    if not rest and not spared:
         return None
+    if not rest:
+        return f"ends no process beyond its run's own{_spared_words(spared)}"
     if leaves:
         return f"{_n(rest)} its runs started keep running ({LEAVES}): `vigil status -v` lists them"
     if found["own"]:
-        return f"ends {_n(rest + 1)}: 1 its run's own, {rest} started by it"
-    return f"ends {_n(rest)} its runs started"
+        return f"ends {_n(rest + 1)}: 1 its run's own, {rest} started by it" + _spared_words(spared)
+    return f"ends {_n(rest)} its runs started" + _spared_words(spared)
+
+
+def _spared_words(spared: int) -> str:
+    return f"; spared {spared} that started after their run ended (listed, not ended)" if spared else ""
 
 
 def _signal(pid: int, sig: signal.Signals) -> str | None:
@@ -203,8 +219,12 @@ def end(procs: list[dict]) -> list[dict]:
     return [out[p["pid"]] for p in procs]
 
 
+def _short(command: str) -> str:
+    return command if len(command) <= LOG_COMMAND else command[:LOG_COMMAND - 3] + "..."
+
+
 def log_line(p: dict) -> str:
-    cmd = p["command"] if len(p["command"]) <= LOG_COMMAND else p["command"][:LOG_COMMAND - 3] + "..."
+    cmd = _short(p["command"])
     return f"pid {p['pid']}, started {p['started']}, {cmd}: {p['outcome']}"
 
 
@@ -225,9 +245,13 @@ def write_log(project: str, job: str, why: str, lines: list[str]) -> str | None:
 def finish(spec: dict, found: dict, why: str, before: list[str] | None = None) -> str | None:
     """End the job's processes the run's stop has not (or list them, with leaves_running), and write one line per pid
     to its log, after the lines said before. Returns what was done in words, None when there was nothing."""
-    procs = found["procs"]
+    procs, spared = found["procs"], found.get("spared") or []
+    spared_lines = [f"pid {p['pid']}, started {p['started']}, {_short(p['command'])}: {p['why']}" for p in spared]
     if not procs:
-        return None
+        if not spared:
+            return None
+        write_log(spec["project"], spec["job"], why, [*(before or []), *spared_lines])
+        return f"spared {_n(len(spared))} that started after their run ended (listed, not ended)"
     if spec.get("leaves_running"):
         done = [dict(p, outcome=f"left running ({LEAVES})") for p in procs]
         said = f"{_n(len(procs))} left running ({LEAVES})"
@@ -238,7 +262,9 @@ def finish(spec: dict, found: dict, why: str, before: list[str] | None = None) -
         said = f"ended {_n(len(done) - failed)} vigil found by its marker" + (f" ({killed} needed SIGKILL)" if killed else "")
         if failed:
             said += f"; {failed} not known to have ended (the job's log says why)"
-    write_log(spec["project"], spec["job"], why, [*(before or []), *(log_line(p) for p in done)])
+    if spared:
+        said += f"; spared {len(spared)} that started after their run ended (listed, not ended)"
+    write_log(spec["project"], spec["job"], why, [*(before or []), *(log_line(p) for p in done), *spared_lines])
     return said
 
 
