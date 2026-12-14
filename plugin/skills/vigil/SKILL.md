@@ -59,7 +59,8 @@ short form.
    A kept session in a folder the person does not want a job file in is an on-call session: `vigil oncall add
    <folder> --name N --brief TEXT [--mode default|plan|acceptEdits] [--wake-check CMD] [--channel SPEC]` keeps it in
    vigil's own job file and writes nothing into the folder. `--print` shows what a yes keeps; `--yes` loads it only
-   where a yes without a terminal may, else it exits 1 and names the terminal command for the person.
+   in `default` or `plan` mode and where a yes without a terminal may (`acceptEdits` is the person's yes on a
+   terminal), else it exits 1 and names the terminal command for the person.
 
 2. `vigil diff` shows what apply would do; `vigil apply` installs it. Apply prints the plan first and, on a
    terminal, asks before loading a job that would run new code. Installing a job is persistence on the person's
@@ -76,9 +77,9 @@ A tool installed on this Mac (an app, a CLI) that needs a job kept alive or run 
 in a folder of its own that the person can read (its state folder, say), and in its own setup step runs
 `vigil trust <that folder>`: on a terminal vigil asks the person once with the jobs named; an app without a terminal
 asks in its own window with the words `vigil trust <folder> --print` gives, then runs `vigil trust <folder> --yes`
-and says so. `--yes` covers script jobs and attended modes only: a job that would act as the person without a prompt,
-one with `protected = true` (the Full Disk Access interpreter) or a folder whose Claude files run commands (a hook, an
-MCP server) is the person's yes on a terminal. The tool never writes under vigil's config or state.
+and says so. Off a terminal `--yes` trusts the folder for script jobs only (as `--scripts`): an agent job, one with
+`protected = true` (the Full Disk Access interpreter) or a folder whose Claude files run commands (a hook, an MCP
+server) is the person's yes on a terminal, and so is full trust. The tool never writes under vigil's config or state.
 
 `vigil setup` is the person's command, once per machine (it trusts folders, turns the tick on, makes vigil's
 interpreters): do not run it for them; name it.

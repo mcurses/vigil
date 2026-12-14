@@ -318,7 +318,9 @@ def _ask_kept(project, plan, where: str) -> bool:
                 s.heading(f"{c.project}/{c.job}", "Remote Control" if what == "remote" else "kept session")
                 s.note(consent.plain_text(why, 300))
                 if what == "session":
-                    s.note("Only this job: a yes for the folder, --yes and the tick never start a kept session. "
+                    s.note("Only this job: a yes for the folder, the tick and every --yes but one never start a kept "
+                           "session: `vigil oncall add --yes` starts only the on-call session it adds, in default or "
+                           "plan mode. "
                            "Point no terminal app's own session at it: one conversation, one starter.")
                 s.line()
                 s.ask("Allow Remote Control for this session?" if what == "remote" else "Keep this session open?")
@@ -1696,7 +1698,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="end the session after this long without a new turn (0: never); default 3d")
     how = q.add_mutually_exclusive_group(required=False)
     how.add_argument("--print", dest="print_only", action="store_true", help="show what a yes keeps; change nothing")
-    how.add_argument("--yes", action="store_true", help="add it without a question, where a yes without a terminal may")
+    how.add_argument("--yes", action="store_true", help="add it without a question, in default or plan mode only "
+                                                          "(acceptEdits is the question on a terminal)")
     q.set_defaults(fn=cmd_oncall)
     q = osub.add_parser("list", help="the on-call sessions and their state")
     q.add_argument("--json", action="store_true")
@@ -1767,7 +1770,8 @@ def main(argv: list[str] | None = None) -> int:
                                      "Claude Code plugin; off a terminal it refuses and prints the plan")
     p.add_argument("--code", help="the folder that holds your repositories (default: code_root from the config; asked once on a terminal when none is recorded)")
     p.add_argument("--yes", action="store_true", help="for an installer that asked the person itself: no questions; trusts only "
-                                                      "the folders named with --trust (script jobs and attended modes only)")
+                                                      "the folders named with --trust (off a terminal for script jobs "
+                                                      "only, as `trust --yes`)")
     p.add_argument("--trust", action="append", metavar="DIR", help="a folder to trust (with --yes: the only ones trusted; "
                                                                    "on a terminal: added to the repositories under the code folder)")
     p.add_argument("--no-plugin", action="store_true", help="skip the Claude Code plugin step")
@@ -1787,8 +1791,9 @@ def main(argv: list[str] | None = None) -> int:
                                                        "installed jobs, and whether its commits run or wait (and why)")
     p.add_argument("--widen", action="store_true", help="move every --scripts folder to full trust: one screen with "
                                                         "their jobs and who can push to them, one question; terminal only")
-    p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: script jobs and attended modes only; "
-                                                      "an unattended agent mode needs the question on a terminal")
+    p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: off a terminal it trusts for script jobs "
+                                                      "only, as --scripts (agent jobs and pulls wait); full trust is "
+                                                      "the question on a terminal")
     p.add_argument("--print", action="store_true", help="print the question's words (for a tool that asks in its own window)")
     p.add_argument("-v", "--verbose", action="store_true", help="every detail: each job's fields, each settings file and "
                                                                 "rule, the full consent, the commit and job file hashes, "

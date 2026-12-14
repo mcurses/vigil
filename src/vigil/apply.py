@@ -464,11 +464,11 @@ HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a 
 
 # a kept session (an agent job with keepalive = true) and its Remote Control load only on the person's yes for that one
 # job, asked by a terminal `vigil apply`; the tick, --yes and `vigil trust` never give it, a folder's consent included.
-# One exception for the session yes: `vigil oncall add --yes` records it for the on-call job it adds, in an attended
-# mode, where --yes may load (oncall.py); Remote Control stays a terminal's second yes
+# One exception for the session yes: `vigil oncall add --yes` records it for the on-call job it adds, in default or
+# plan mode only (oncall.py); Remote Control stays a terminal's second yes
 KEPT_SUFFIX = ("a kept session loads only on its own yes, which `vigil apply` on a terminal asks for this job alone; the "
                "tick, --yes and `vigil trust` never give it (only `vigil oncall add --yes` does, for the on-call job it "
-               "adds in an attended mode)")
+               "adds in default or plan mode)")
 KEPT_YES_FILE = "kept-yes.json"
 
 

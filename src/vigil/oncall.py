@@ -10,9 +10,10 @@ The jobs live in `<config dir>/oncall/vigil/jobs.toml` (project `oncall`), each 
 committed. `oncall add` applies the job itself: the folder is not a trusted root and the tick does not follow it.
 A session sleeps after `sleep_after` without a new turn, and its wake check wakes it (wake.py).
 
-The consent is the per-job yes `oncall add` records: on a terminal it asks; `--yes` gives it only where a yes without
-a terminal may load (an attended mode, nothing protected, no Claude files in the folder that run commands) and
-otherwise refuses with the reason. Remote Control is not offered here.
+The consent is the per-job yes `oncall add` records: on a terminal it asks; `--yes` gives it only in default or plan
+mode (acceptEdits changes files without asking: that is the terminal's question) and where a yes without a terminal
+may load (nothing protected, no Claude files in the folder that run commands), and otherwise refuses with the reason.
+Remote Control is not offered here.
 """
 
 from __future__ import annotations
@@ -33,7 +34,10 @@ FOLDER = "oncall"
 DEFAULT_SLEEP_AFTER = "3d"
 # the modes an on-call session may take, as the CLI names them -> the job file's permission
 MODES = {"default": "manual", "plan": "plan", "acceptEdits": "acceptEdits"}
-ACCEPT_EDITS_WORDS = ("In acceptEdits it changes files in {folder} without asking, also while nobody is attached.")
+ACCEPT_EDITS_WORDS = ("In acceptEdits it changes files in {folder} without asking, also while nobody is attached; "
+                      "that yes is yours on a terminal: --yes never gives it.")
+# the modes `oncall add --yes` may give without a terminal: the session asks before it changes a file
+YES_MODES = ("default", "plan")
 SHARE_LINE = ("To share this job, move its entry (and its brief) into the repository's vigil/jobs.toml by hand; "
               "`vigil oncall add` writes nothing there.")
 
@@ -269,6 +273,11 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
         screen(spec, raw, verbose=True, asking=False, printing=True).show()
         return 0
     tty = (os.isatty(0) and os.isatty(1)) if tty is None else tty
+    if yes and mode not in YES_MODES:
+        print(f"vigil: oncall add {name}: held: --mode {mode} changes files in {config.short(folder)} without asking; "
+              "that yes is the person's on a terminal: run the same `vigil oncall add` without --yes and answer its "
+              f"question; --yes covers {' and '.join(YES_MODES)} only", file=sys.stderr)
+        return 1
     if yes:
         held = _hold(spec)
         if held:
