@@ -26,6 +26,18 @@ def clean(text):
     return re.sub(" +", " ", "".join(kept)).strip()
 
 
+def visible(text, one_line: bool = False):
+    """Text that keeps its lines but cannot drive the terminal: every control character (C0 but tab and newline, DEL,
+    C1, ESC among them) is written as a visible escape (`\\x1b`), so a job file's argument cannot move the cursor, erase
+    a line or hide text in `vigil diff`, `vigil sync` or the tick's lines. `one_line`: a newline too, for a line
+    that must stay one (a job's row), so an argument cannot start a line of its own."""
+    text = _CONTROL.sub(lambda m: "\\x%02x" % ord(m.group()), str(text))
+    return text.replace("\n", "\\n") if one_line else text
+
+
+_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
 # letters that draw nothing but are neither white space nor control characters: they count as a space, so they
 # cannot pad a text into a line of its own
 _BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")

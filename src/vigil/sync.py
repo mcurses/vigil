@@ -1509,7 +1509,9 @@ def lines(report: dict | None, spec: dict | None) -> list[str]:
             for line in f.get("done") or []:
                 out.append(f"    {line}")
             out += pulled_lines(f, "    ")
-    return out
+    from vigil.termlook import visible
+
+    return [visible(line, one_line=True) for line in out]  # a job file's text: its control characters made visible
 
 
 def pulled_lines(folder: dict, indent: str = "  ", named: bool = False) -> list[str]:

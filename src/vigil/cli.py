@@ -747,7 +747,10 @@ OWN_JOBS_WORDS = "vigil's own jobs"
 
 
 def _print_plan(plan, verbose: bool) -> None:
-    """`vigil diff`'s plan, as it was (diff moves to the suite's look in its own change)."""
+    """`vigil diff`'s plan, as it was (diff moves to the suite's look in its own change); a job file's text is printed
+    with its control characters made visible (`termlook.visible`)."""
+    from vigil.termlook import visible
+
     if not plan.changes:
         print("no jobs")
     elif note := backend.source_note(backend.package_root()):
@@ -755,9 +758,9 @@ def _print_plan(plan, verbose: bool) -> None:
     for c in plan.changes:
         if c.action == "unchanged" and c.detail == "builtin":
             continue  # vigil's own feeds are checked on every apply; they get a row only when something is to do
-        print(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip())
+        print(visible(f"{c.action:9} {c.project}/{c.job}  {c.detail}".rstrip(), one_line=True))
         if verbose and c.plist_diff:
-            print("  " + c.plist_diff.replace("\n", "\n  ").rstrip())
+            print(visible("  " + c.plist_diff.replace("\n", "\n  ").rstrip()))
 
 
 # a run that started in a background wake of the Mac and failed (runner.CAUSES "asleep"): state skipped, its own words
@@ -982,8 +985,11 @@ def cmd_status(args) -> int:
             print("sync: " + unhealthy_words({"failing_runs": sync["sync_failing_runs"], "last_ok": sync.get("sync_last_ok"),
                                               "last_result": sync.get("sync_last_result")}))
         else:
-            print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
-                                  else "every consented folder's job file is applied as committed (vigil sync lists them)"))
+            from vigil.termlook import visible
+
+            print(visible("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
+                                          else "every consented folder's job file is applied as committed (vigil sync lists them)"),
+                          one_line=True))
         for f in (sync.get("report") or {}).get("folders") or []:  # a held pull: the files the person would approve
             for line in syncmod.pulled_lines(f, "  ", named=True):
                 print(line)

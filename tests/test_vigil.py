@@ -1392,6 +1392,36 @@ class ApplyTests(unittest.TestCase):
             else:
                 cfg.write_text(before)
 
+    def test_diff_and_sync_print_a_job_files_control_characters_as_visible_escapes(self):
+        """The security critic, 2026-12-14 (fifth), finding 4: an argument with cursor-up, erase-line and concealed
+        text rewrote the line `vigil diff` and `vigil sync` print for the job. They are printed as visible escapes."""
+        import contextlib
+        import io
+
+        from vigil import sync
+        from vigil.cli import main
+        from vigil.termlook import visible
+
+        bad = "ok\r\u001b[1A\u001b[2K  + harmless\n  loaded\u001b[8m\u009b\x7f"
+        self.jobs(self.JOB.format(every="1h").replace('run = ["/bin/sh", "tick.sh"]',
+                                                       'run = ["/bin/sh", "tick.sh", ' + json.dumps(bad) + ']'))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["diff", "-f", str(self.proj / "vigil" / "jobs.toml")])
+        text = out.getvalue()
+        self.assertNotRegex(text, "[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+        self.assertIn("\\x1b[1A\\x1b[2K", text)
+        self.assertIn("\\x0d", text)
+        self.assertIn("\\x9b\\x7f", text)
+        row = next(line for line in text.splitlines() if "demo/tick" in line)
+        self.assertIn("\\n  loaded", row)  # the argument's newline starts no line of its own
+        report = {"at": state.iso(state.now()), "folders": [
+            {"root": str(self.proj), "state": "unloadable", "detail": "job x: " + bad, "done": ["add demo/x  " + bad]}]}
+        printed = "\n".join(sync.lines(report, None))
+        self.assertNotRegex(printed, "[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+        self.assertEqual(printed.count("\n"), 3)  # off, the report, the folder, its one done line
+        self.assertEqual(visible("a\tb\nc"), "a\tb\nc")  # tab and newline stay where lines are kept
+
     def test_apply_from_a_checkout_refuses_unless_from_checkout_and_names_the_source(self):
         """The security review of 2026-11-17, fourth run, finding 2: a launcher imports the vigil that wrote it, so an
         apply from a git working tree would have launchd run that tree's uncommitted code at every fire. It refuses
