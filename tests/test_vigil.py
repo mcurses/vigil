@@ -15869,3 +15869,23 @@ class CallerEnvironmentOutsideTheSandboxTests(unittest.TestCase):
         self.assertFalse((self.tmp / "ran-ps").exists())
         self.assertEqual(backend.system_tool("git")[0], "/")
         self.assertEqual(backend.system_tool("ps")[0], "/")
+
+
+class ConfigFolderModeTests(unittest.TestCase):
+    def test_the_config_folder_is_created_for_its_owner_only_and_an_existing_one_keeps_its_mode(self):
+        """The security critic, 2026-12-14 (seventh), finding 6: the config folder was created with the default mode,
+        so its listing (and any copy of the config beside it) was readable by every account. vigil creates it 0700
+        and its files 0600; a folder that is there already keeps its mode."""
+        from vigil import config
+
+        tmp = Path(tempfile.mkdtemp())
+        new = tmp / "fresh" / "vigil" / "config.toml"
+        config._write(new, "code_root = \"/x\"\n")
+        self.assertEqual(0o700, stat.S_IMODE(new.parent.stat().st_mode))
+        self.assertEqual(0o600, stat.S_IMODE(new.stat().st_mode))
+        old = tmp / "old" / "vigil"
+        old.mkdir(parents=True)
+        old.chmod(0o755)
+        config._write(old / "config.toml", "code_root = \"/x\"\n")
+        self.assertEqual(0o755, stat.S_IMODE(old.stat().st_mode))
+        self.assertEqual(0o600, stat.S_IMODE((old / "config.toml").stat().st_mode))

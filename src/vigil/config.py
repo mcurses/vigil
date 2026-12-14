@@ -647,9 +647,11 @@ def _toml_str(s: str) -> str:
 
 
 def _write(p: Path, text: str) -> None:
-    from vigil.state import private_open
+    from vigil.state import ensure_dir, private_open
 
-    p.parent.mkdir(parents=True, exist_ok=True)
+    # the folder is created the owner's alone (0700): its listing shows the config and any copy beside it; one that is
+    # there already keeps its mode (`chmod 700 ~/.config/vigil` tightens it)
+    ensure_dir(p.parent)
     tomllib.loads(text)  # never leave a file vigil cannot read back
     with private_open(p, "w") as f:  # the consent list: the owner's to read, like the rest of vigil's files
         f.write(text)
