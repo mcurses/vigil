@@ -1,0 +1,54 @@
+# The consent gate
+
+Every command and every tick path that loads, reloads, removes, starts or stops a job, or writes a record that stands
+for a yes, asks one function: `vigil.gate.check(act, ...)`. It answers one of two things:
+
+- **a person is at a terminal**: a terminal on stdin, and not inside a Claude Code session (`config.person_at_terminal`;
+  a `!` command in Claude Code is not a terminal). `--yes` on a terminal gives that up: the command then counts as
+  off a terminal for what only the person's word loads.
+- **this record covers it**: a record that a person's terminal made, read from vigil's config folder
+  (`~/.config/vigil`, the folder `vigil protect` denies sessions' edits to): `trusted_roots`, a kept session's yes, an
+  allowed wake command.
+
+Three narrower grants are made off a terminal by design, and the gate names each one: `vigil trust --yes` gives
+scripts-only trust (`follow_scripts`), `vigil setup --yes --trust <folder>` does the same for its folders, and `vigil
+oncall add --yes` records the yes for the one on-call session it adds, in default or plan mode. Each record says
+`terminal: false`, and nothing it covers acts as the person without a prompt. vigil's own jobs (the tick, the two
+board feeds, its interpreters) are vigil's code, not a folder's: their commands install them off a terminal too.
+
+No path decides by its own flags. The state folder (`~/.local/state/vigil`) holds nothing that grants: heads, holds,
+the undo and stop marks, the applied record. A mark there can only hold a job, never let one through.
+
+"Trusted" is a folder in `trusted_roots`; "scripts-only" one in `follow_scripts` (`vigil trust --scripts`, or `vigil
+trust --yes` off a terminal); "untrusted" one in neither. "Held" means the plan shows the job and names the person's
+command that loads it.
+
+| Command or path | What it changes | On a terminal | Off a terminal, trusted folder | Off a terminal, scripts-only folder | Off a terminal, untrusted folder |
+|---|---|---|---|---|---|
+| `vigil apply` | loads, reloads, removes the folder's jobs | asks, then applies; lifts `vigil undo` and `vigil stop` holds | applies what the folder's consent covers; new code waits for the tick; held: kept sessions without their yes, undone and stopped jobs | the same, script jobs only; agent jobs held | refused, nothing applied, removals included; names `vigil trust <folder> --yes` |
+| `vigil apply --yes` | the same | applies what the folder's consent covers, as off a terminal | as `vigil apply` off a terminal | as `vigil apply` off a terminal | refused, as `vigil apply` off a terminal |
+| `vigil apply --all` | every installed folder's jobs | asks once, then applies | per folder: loads, reloads and removes nothing, records only | the same | the folder refused |
+| `vigil once` | adds a job to the job file, then `vigil apply` | the typed entry loads; the rest as `vigil apply` | as `vigil apply` | as `vigil apply` | the entry is written; nothing applied |
+| `vigil run` | starts a job now | runs as typed (looser instruction check) | runs as a fire does: committed instructions only | script jobs as a fire does; agent jobs refused | refused; vigil's own jobs run |
+| `vigil stop` | ends a run; unloads a long-lived job and holds it | stops; the hold sticks until a terminal `vigil apply` | stops and holds, as on a terminal | the same | refused; names `vigil stop` on a terminal |
+| `vigil undo` | holds a job or a folder, unloads it | holds | refused | refused | refused |
+| `vigil trust <folder>` | writes `trusted_roots` (a record of the person's yes) | asks, writes full trust, applies | (trusted already) | `--yes` refused: widening is the terminal's | `--yes`: scripts-only trust (named grant); without `--yes` refused |
+| `vigil trust --widen` | moves `follow_scripts` folders to `trusted_roots` | asks | refused | refused | refused |
+| `vigil setup` | writes `code_root`, trust for the code folder's repositories | asks | `--yes --trust`: nothing new | `--yes --trust`: nothing new | `--yes --trust <folder>`: scripts-only trust (named grant); else nothing trusted |
+| `vigil oncall add` | writes the on-call job file, a kept yes, loads the session | asks; records the kept yes (terminal) | `--yes` in default or plan mode: records the kept yes (named grant, terminal false); its wake check only when `vigil oncall allow` covers it; else refused | (the on-call folder is vigil's own) | (the on-call folder is vigil's own) |
+| `vigil oncall allow <command>` | records an allowed wake command | records it | refused | refused | refused |
+| `vigil oncall allow --remove` | takes an allowed command off | takes it off | takes it off (only narrows) | the same | the same |
+| `vigil oncall remove` | unloads an on-call session, drops its yes | removes | only a session whose yes was given off a terminal (`oncall add --yes`) | (the same) | (the same) |
+| `vigil board connect` / `disconnect` | installs, removes vigil's board feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
+| `vigil fleet connect` / `disconnect` | installs, removes vigil's fleet feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
+| `vigil sync on` / `off` | installs, removes the tick | installs, removes | installs, removes (vigil's own job) | the same | the same |
+| `vigil python install` / `remove` | copies, removes vigil's interpreters | installs, removes | installs, removes (vigil's own files) | the same | the same |
+| `vigil protect` | writes the managed-settings drop-in (sudo) | writes it | refused | refused | refused |
+| tick (`vigil sync run`, the tick's job) | loads, reloads, removes committed jobs | as off a terminal | applies what consent covers; held: kept sessions without their yes, undone and stopped jobs, new agent jobs that act unattended | script jobs only | not followed |
+| a fire (`vigil _run`) | starts a job's run | (not typed) | runs when the folder's consent holds; a kept session only with its yes record; committed instructions only | the same | the same; consent of an untrusted folder is the person's terminal apply |
+| a kept session's start | starts the always-on session | (not typed) | only when its yes record covers the session as it is now | the same | the same |
+| a wake check's start | runs the on-call wake command | (not typed) | a session added off a terminal: only when `vigil oncall allow` covers the exact command in its folder | (the same) | (the same) |
+| `vigil diff`, `status`, `cost`, `logs`, `paths`, `attach`, `init`, `oncall list`, `board`, `fleet`, `board feed`, `fleet feed`, `python`, `sync`, `trust --list` | nothing that runs (they read, write a template, push to a board, or join a session already running) | as off a terminal | runs | runs | runs |
+
+`tests/test_vigil.py` `ConsentGateTests` checks one line of this table per test, and fails when a subcommand of the CLI
+is missing here.
