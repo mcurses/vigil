@@ -10809,6 +10809,20 @@ class StoppingTests(unittest.TestCase):
             load(root / "vigil" / "jobs.toml")
 
 
+class MarkerReadersTests(unittest.TestCase):
+    """The marker a run gives its processes (VIGIL_PROJECT, VIGIL_JOB, VIGIL_RUN) is in their own environment, which
+    anything running as the user can set: it is read for listing and ending processes only. No module that decides
+    consent, trust, holds or what is recorded reads it, or the modules that do."""
+
+    def test_no_consent_trust_or_record_module_reads_the_marker(self):
+        src = Path(applymod.__file__).parent
+        for name in ("consent", "config", "setup", "holds", "protect", "sync", "jobfile", "state", "cost", "board",
+                     "press", "fleet", "oncall", "wake", "agent", "holder"):
+            text = (src / f"{name}.py").read_text()
+            with self.subTest(module=name):
+                self.assertNotRegex(text, r"VIGIL_RUN|VIGIL_JOB|\b(?:leftovers|stopping)\b")
+
+
 class RunnerTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
