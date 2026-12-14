@@ -175,19 +175,29 @@ def installed_refusal(spec: dict) -> str | None:
 
 
 def run_installed(spec: dict, trigger: str) -> int:
-    """A run of the spec read from the state folder (a fire, `vigil run`): refused when it is not the one vigil wrote
-    (`installed_refusal`), so a session that rewrote spec.json (its command, its programs' or brief's hashes, its
-    folder) starts nothing; else `run_job`."""
+    """A fire of the spec read from the state folder: refused when it is not the one vigil wrote (`installed_refusal`),
+    so a session that rewrote spec.json (its command, its programs' or brief's hashes, its folder) starts nothing;
+    else `run_job`. `vigil run` asks the same before its gate."""
     why = installed_refusal(spec)
     if why:
         return _refuse(spec, trigger, why, needs="apply", hold="held_change")
     return run_job(spec, trigger)
 
 
+def installed_prestart_refusal(spec: dict) -> tuple[dict | None, dict]:
+    """`_prestart_refusal` for a spec the tick's wake pass reads from the state folder (`wake.refusal`): first the
+    record check a fire asks (`installed_refusal`), then the one list."""
+    unrecorded = installed_refusal(spec)
+    if unrecorded:  # a spec.json vigil did not write runs no wake check
+        return {"error": unrecorded, "needs": "apply", "hold": "held_change"}, spec
+    return _prestart_refusal(spec)
+
+
 def _prestart_refusal(spec: dict) -> tuple[dict | None, dict]:
     """The one list of what a run is refused for before it starts, asked by `_run_job`: a spec this vigil cannot
     read, `vigil undo`, moved folders, the folder hold (an undo hold or a pull that waits), programs that changed
-    since apply, vigil's interpreter, and consent for an unattended mode.
+    since apply, vigil's interpreter, and consent for an unattended mode. Every way into a run asks the record check
+    before it (`run_installed`, `vigil run`, the wake pass's `installed_prestart_refusal`).
 
     (the keywords of `_refuse` as a dict, or None to go on; the spec with its programs resolved and recorded)."""
     project, job = spec["project"], spec["job"]
@@ -856,7 +866,7 @@ def _start_refusal(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dic
     (the spec as recorded, the spec the session starts with)."""
     from vigil import gate
 
-    refusal, spec = _prestart_refusal(spec)
+    refusal, spec = _prestart_refusal(spec)  # the spec its fire checked against the record store (`run_installed`)
     if refusal:
         raise _refused(refusal["error"], refusal.get("needs"), refusal.get("hold"))
     if not (verdict := gate.check("kept", spec=spec, tty=False)):

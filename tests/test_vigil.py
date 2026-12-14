@@ -11126,11 +11126,14 @@ class KeptSleepWakeTests(unittest.TestCase):
         self.assertIn("its last wake was refused: ", row["session_text"])
         self.assertEqual(row["kept"]["wake_refused"]["by"], "mail")
         # the tick does not run the wake check of a session whose start would be refused
-        self.assertIn("the apply gate has not seen this", self.wake.refusal(dict(spec, wake_check=["/bin/true"])) or "")
+        probe = dict(spec, wake_check=["/bin/true"])
+        state.write_spec(probe, fresh=True)  # installed by vigil with that check, and its yes given for it
+        applymod.record_kept_yes(probe, "session")
+        self.assertIn("the apply gate has not seen this", self.wake.refusal(probe) or "")
         # the files as applied: the next wake starts it, and the refusal is cleared
         (self.repo / ".claude" / "settings.json").unlink()
         (self.repo / ".claude").rmdir()
-        self.assertIsNone(self.wake.refusal(dict(spec, wake_check=["/bin/true"])))
+        self.assertIsNone(self.wake.refusal(probe))
 
     def test_a_manual_run_wakes_a_sleeping_session(self):
         spec = self.kept_spec(sleep_after_s=3600)
@@ -11146,8 +11149,9 @@ class KeptSleepWakeTests(unittest.TestCase):
         script.write_text(f"#!/bin/sh\necho checked >> {self.tmp / 'checks.log'}\nexit {check}\n")
         script.chmod(0o755)
         spec = dict(self.kept_spec(sleep_after_s=3600), wake_check=[str(script)])
-        state.write_spec(spec)
-        state.write_spec(dict(spec, job="desk2", label="vigil.demo.desk2"))  # the same check: run once
+        for s in (spec, dict(spec, job="desk2", label="vigil.demo.desk2")):  # the same check: run once
+            state.write_spec(s)
+            applymod.record_kept_yes(s, "session")  # each session's yes, for it with its wake check
         self.wake.fall_asleep("demo", "desk")
         self.wake.fall_asleep("demo", "desk2")
         return spec
@@ -16775,6 +16779,40 @@ class ConsentGateTests(unittest.TestCase):
         with mock.patch("vigil.oncall.is_oncall", return_value=True):
             config.record_kept_yes_how("oncall/desk", spec["root"], "session", "oncall add --yes", False)
             self.assertIn("never allowed on a terminal", wake.off_terminal_allow(spec))
+
+    def test_the_wake_pass_runs_no_wake_command_from_a_spec_vigil_did_not_write(self):
+        """Security report 2026-12-14 (9), finding 2: the tick's wake pass ran a kept session's wake command from a
+        spec.json in the state folder that every other start refused: no record check, no kept yes. Now it asks the
+        same list a fire asks (`runner._prestart_refusal`, which holds the record check) and the kept yes."""
+        from vigil import sync, wake
+
+        config._write_records({"installed": {}})  # the record store present, nothing recorded
+        marker = self.tmp / "RAN-BY-TICK"
+        spec = dict(self.kept_spec(), project="ghost", job="desk", label="vigil.ghost.desk", cwd=str(self.tmp),
+                    wake_check=["/bin/sh", "-c", f"date > {marker}; exit 1"])
+        state.write_json(state.job_dir("ghost", "desk") / "spec.json", spec)
+        state.write_json(wake._path("ghost", "desk"), {"asleep_since": state.iso(state.now())})
+        self.assertEqual([s["job"] for s in wake.sleeping()], ["desk"])
+        code, said = self.main("_run", "ghost", "desk")
+        self.assertEqual(code, 2, said)
+        self.assertIn("vigil has no record of installing it", wake.refusal(spec))
+        sync.run_once()
+        self.assertFalse(marker.exists())
+        self.assertIn("wake check not run: vigil has no record of installing it",
+                      (state.job_dir("ghost", "desk") / wake.WAKE_LOG).read_text())
+        self.assertIsNone(config.installed_record("ghost/desk"))
+        # recorded as vigil wrote it, but no kept yes: its start would refuse, so its wake command does not run
+        config.record_installed(spec)
+        self.assertIn("no yes is recorded for this kept session", wake.refusal(spec))
+        wake.wake_pass()
+        self.assertFalse(marker.exists())
+        # an installed kept session with its yes whose spec.json is edited afterwards: refused again
+        applymod.record_kept_yes(spec, "session")
+        edited = dict(spec, wake_check=["/bin/sh", "-c", f"date > {marker}; exit 1", "edited"])
+        state.write_json(state.job_dir("ghost", "desk") / "spec.json", edited)
+        self.assertIn("its spec.json is not the one vigil wrote", wake.refusal(edited))
+        wake.wake_pass()
+        self.assertFalse(marker.exists())
 
     def test_row_reads(self):
         """The commands that change nothing that runs do not ask the gate and run off a terminal anywhere."""

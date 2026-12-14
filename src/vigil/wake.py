@@ -278,21 +278,27 @@ def off_terminal_allow(spec: dict) -> str | None:
 
 def refusal(spec: dict) -> str | None:
     """Why the tick may not run this session's wake check now, or None: every reason a run of the job is refused
-    before it starts (`runner._prestart_refusal`: `vigil undo`, moved folders, a pull that waits, a changed program,
-    vigil's interpreter, consent), the folder's files as its start would judge them (`agent.drift_verdict`), and a
+    before it starts (`runner.installed_prestart_refusal`: a spec.json vigil did not write, `vigil undo`, moved folders, a pull
+    that waits, a changed program, vigil's interpreter, consent), the kept session's own yes as its start asks it
+    (`gate.check("kept")`), the folder's files as its start would judge them (`agent.drift_verdict`), and a
     script of the check that apply did not record (installed by a vigil that recorded only the root's files: an
-    on-call job's check lies in the person's folder). Before all that, for an on-call job whose yes was given off a
-    terminal (`vigil oncall add --yes`): the program the check starts is one a person allowed on a terminal and its
-    file is unchanged since (`config.wake_allow_verdict`), checked again before every run."""
+    on-call job's check lies in the person's folder). For an on-call job whose yes was given off a terminal (by an
+    older `vigil oncall add --yes`): the program the check starts is one a person allowed on a terminal and its file
+    is unchanged since (`config.wake_allow_verdict`), checked again before every run."""
     from vigil.jobfile import program_shas
-    from vigil.runner import _prestart_refusal
+    from vigil.runner import installed_prestart_refusal
 
+    from vigil import gate
+
+    refused, _ = installed_prestart_refusal(spec)  # first: a spec vigil did not write is judged by nothing it says
+    if refused:
+        return refused["error"]
+    kept = gate.check("kept", spec=spec, tty=False)  # its start would ask the same: no yes, no wake command
+    if not kept:
+        return f"no yes is recorded for this kept session; `vigil apply` in {spec['root']} on a terminal asks for it"
     off = off_terminal_allow(spec)
     if off:
         return off
-    refused, _ = _prestart_refusal(spec)
-    if refused:
-        return refused["error"]
     from vigil import agent
 
     verdict = agent.drift_verdict(spec) or {}
