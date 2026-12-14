@@ -58,5 +58,7 @@ command that loads it.
 | a wake check's start | runs the on-call wake command | (not typed) | a session added off a terminal: only when `vigil oncall allow` covers the exact command in its folder | (the same) | (the same) |
 | `vigil diff`, `vigil status`, `vigil cost`, `vigil logs`, `vigil paths`, `vigil attach`, `vigil init`, `vigil oncall list`, `vigil board`, `vigil board feed`, `vigil fleet`, `vigil fleet feed`, `vigil python`, `vigil sync`, `vigil trust --list` | nothing that runs (they read, write a template, push to a board, or join a session already running) | as off a terminal | runs | runs | runs |
 
+Known limit: vigil cannot defend a file against a session running as the person unless `vigil protect` is installed; even then protect's Bash deny patterns catch `>`, `tee` and `sed -i`, not `cp`, `mv` or `rm`.
+
 `tests/test_vigil.py` `ConsentGateTests` checks one line of this table per test, and fails when a subcommand of the CLI
 is missing here.
