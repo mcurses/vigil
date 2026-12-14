@@ -71,16 +71,15 @@ def t(s: str) -> dt.datetime:
 
 class LandscapeTests(unittest.TestCase):
     def test_no_tracked_file_names_the_owner(self):
-        """Examples use neutral names: the repo may become public. No person names in tracked files, except the author
-        line of the plugin files (plugin/.claude-plugin/plugin.json and .claude-plugin/marketplace.json), which is the
-        suite's shared author byline."""
+        """Examples use neutral names: the repo may become public. No person names in tracked files, the plugin files'
+        author and owner lines included (security report 2026-12-14 (10), finding 3)."""
         root = Path(__file__).resolve().parents[1]
         files = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True).stdout.split()
         hits = []
         login = "m" + "ax"  # pieced together so this file does not match itself
         for f in files:
             text = (root / f).read_text(errors="replace")
-            for pat in ("human:" + login, login + "/", "/Users/" + login):
+            for pat in ("human:" + login, login + "/", "/Users/" + login, login.capitalize() + " ", "Stud" + "anski"):
                 if pat in text:
                     hits.append(f"{f}: {pat}")
         self.assertEqual(hits, [])
