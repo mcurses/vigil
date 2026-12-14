@@ -362,6 +362,10 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
 
             return Change("conflict", job.project, job.name, job.label,
                           f"{key}: no program {spec[key][0]} on the PATH a job runs with ({job_path()}); name it by its path")
+    # what the consent rules compare the job file with: the installed spec only when it is the one vigil wrote, by the
+    # config folder's record (`config.spec_unrecorded`). A spec.json without a record, or changed outside vigil, was
+    # installed by nobody: the job file is judged as new, and everything only the person's yes loads waits
+    judged = old_spec if old_spec is not None and config.spec_unrecorded(old_spec) is None else None
     kept = kept_wait(spec)
     if kept:  # by hand too: a terminal apply asks this one job's yes before its plan (cli.cmd_apply)
         what, why = kept
@@ -377,10 +381,10 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
             return Change("conflict", job.project, job.name, job.label,
                           f"{words}: {start_words(stop, name)} loads it again, or `vigil apply` in {spec['root']} on a "
                           "terminal", held=words)
-        held = _held(spec, old_spec, follows)
+        held = _held(spec, judged, follows)
         if held:
             return Change("conflict", job.project, job.name, job.label, f"{held}: {HELD_SUFFIX}", held=held)
-        local = _local_held(spec, old_spec)
+        local = _local_held(spec, judged)
         if local:
             return Change("conflict", job.project, job.name, job.label,
                           f"{local}: run `vigil apply` in {spec['root']}", held=local, local=True)
@@ -432,7 +436,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     if undone:  # only a person at a terminal gets here (see above): their apply lifts the undo
         changed = (changed + "; " if changed else "") + f"lifts `vigil undo` ({undone})"
     also = f"; {changed}" if changed else ""
-    runs_new = old_spec is None or changes_what_runs(old_spec, spec)
+    runs_new = judged is None or changes_what_runs(judged, spec)
     if existing is None:
         c = Change("add", job.project, job.name, job.label, spec_summary(spec))
     elif existing != new:
@@ -450,8 +454,8 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         c = Change("unchanged", job.project, job.name, job.label)
     c.spec, c.new_plist = spec, new
     c.runs_new_code = c.action in ("add", "update", "settings") and runs_new
-    if c.runs_new_code and old_spec:
-        c.prompt_keys = prompt_only_keys(old_spec, spec)
+    if c.runs_new_code and judged:
+        c.prompt_keys = prompt_only_keys(judged, spec)
     if c.action != "unchanged" and owners is not None:  # an unchanged job is not checked
         key = (job.owner, str(job.root))
         if key not in owners:

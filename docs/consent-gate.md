@@ -30,7 +30,11 @@ config record store, the spec's digest and the shas of its launch agent, launche
 records the granted interpreter's tree hash there. `vigil start` and `vigil restart` check the spec's digest and the
 launch agent's and launcher's shas against that record; a fire (`vigil _run`, and so a kept session's start) and
 `vigil run` refuse a spec whose digest differs, so its command, its programs' shas, its brief's sha and its folders'
-recorded Claude files are the ones vigil wrote. A write that reads a spec back records it only when the file was the one
+recorded Claude files are the ones vigil wrote. What only the person's yes loads (protected data, an unattended or
+`bypassPermissions` session, another profile, development channels, a run vigil cannot record, Claude files that run
+commands) is judged by comparing the job file with the installed spec only when that spec's digest is the store's
+record; a spec.json without one, or changed outside vigil, was installed by nobody, and the job file is judged as new.
+A write that reads a spec back records it only when the file was the one
 recorded; a terminal `vigil apply`, or the tick in a trusted folder, writes a changed one again from the job file.
 
 "Trusted" is a folder in `trusted_roots`; "scripts-only" one in `follow_scripts` (`vigil trust --scripts`, or `vigil
@@ -67,10 +71,6 @@ command that loads it.
 | `vigil diff`, `vigil status`, `vigil cost`, `vigil logs`, `vigil paths`, `vigil attach`, `vigil init`, `vigil oncall list`, `vigil board`, `vigil board feed`, `vigil fleet`, `vigil fleet feed`, `vigil python`, `vigil sync`, `vigil trust --list` | nothing that runs (they read, write a template, push to a board, or join a session already running) | as off a terminal | runs | runs | runs |
 
 Known limit: vigil cannot defend a file against a session running as the person unless `vigil protect` is installed; even then protect's Bash deny patterns catch `>`, `tee` and `sed -i`, not `cp`, `mv` or `rm`.
-
-Known limit: apply's plan-time conflict checks read `installed_sha` and `launcher_sha` from the state folder's spec. A
-session that forges them only makes the plan rewrite the job from its job file; nothing starts on them. What start,
-restart, a fire, `vigil run` and a kept session's start compare against lives in the config record store.
 
 `tests/test_vigil.py` `ConsentGateTests` checks one line of this table per test, and fails when a subcommand of the CLI
 is missing here.

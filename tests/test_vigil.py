@@ -16446,6 +16446,57 @@ class ConsentGateTests(unittest.TestCase):
         code, said = self.main("_run", "trusted", "planted")
         self.assertEqual(code, 2, said)
 
+    def test_a_spec_dropped_into_the_state_folder_does_not_make_the_tick_load_an_always_waits_job(self):
+        """Security report 2026-12-14 (9), finding 1: the tick's always-waits rule compared the job file with the spec
+        as it lay in the state folder. A hand-written spec.json naming the same unrecordable run made the commit read
+        as "no change": the tick loaded it and recorded it as vigil's own. Now a spec without a record in the config
+        store, or with another digest, was installed by nobody, and the job file is judged as new."""
+        from vigil import sync
+
+        marker = self.tmp / "RAN-UNRECORDED"
+        self.file("trusted").write_text(textwrap.dedent(f"""\
+            project = "trusted"
+
+            [job.sweep]
+            kind = "script"
+            host = "any"
+            run = ["/bin/sh", "-c", "date > {marker}"]
+            every = "1h"
+            owner = "role:dev"
+            why = "w"
+        """))
+        subprocess.run(["git", "-C", str(self.folders["trusted"]), "commit", "-qam", "sweep"], capture_output=True)
+        config._write_records({"installed": {}})  # the record store present, as after the upgrade
+
+        def tick():
+            report = sync.run_once()
+            return next(f for f in report["folders"] if f["root"] == str(self.folders["trusted"]))
+
+        f = tick()
+        self.assertEqual(f["state"], "held", f)
+        self.assertIn("vigil cannot record what this runs", f["detail"])
+        self.assertFalse(self.loaded("vigil.trusted.sweep"))
+        # one file written without any vigil command: the spec, naming the same run
+        job = next(j for j in load(self.file("trusted")).jobs if j.name == "sweep")
+        forged = job.to_spec()
+        state.write_json(state.job_dir("trusted", "sweep") / "spec.json", forged)
+        for keys in ({}, {"applied_by": "sync"}):  # without a record, and with a record of another spec
+            with self.subTest(keys=list(keys)):
+                if keys:
+                    config.record_installed(dict(forged, **keys))
+                    state.write_json(state.job_dir("trusted", "sweep") / "spec.json", forged)
+                f = tick()
+                self.assertEqual(f["state"], "held", f)
+                self.assertIn("vigil cannot record what this runs", f["detail"])
+                self.assertFalse(self.loaded("vigil.trusted.sweep"))
+                self.assertIsNotNone(config.spec_unrecorded(state.read_spec("trusted", "sweep")))
+                code, said = self.main("_run", "trusted", "sweep")
+                self.assertEqual(code, 2, said)
+                self.assertFalse(marker.exists())
+        # the same comparison decides the unattended modes: a forged spec in auto mode is no consent for auto
+        unattended = {"kind": "agent", "agent": {"permission": "auto"}}
+        self.assertIn("without a prompt", applymod._held(dict(forged, **unattended), None))
+
     def test_a_stop_is_recorded_and_the_tick_never_reloads_it_until_start(self):
         """Security report 2026-12-14 (8), finding 2, and the stopped state: `vigil stop` of a keepalive job lasted one
         tick. Now the stop is recorded in the config folder's record store (by: person on a terminal, by: session off
