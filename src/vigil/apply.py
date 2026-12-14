@@ -480,9 +480,49 @@ def _kept_yeses() -> dict:
     return state.read_json(_kept_yes_path()) or {}
 
 
+def kept_covers(spec: dict | None) -> dict:
+    """What a kept session's yes was given for, as the yes screen showed it: its mode, its profile, its brief (the file
+    and the sha of its content), its development channels, Remote Control and its wake check. A commit that changes
+    any of them is a session the person never saw, and waits for a terminal yes as a new one would (`kept_wait`)."""
+    a = (spec or {}).get("agent") or {}
+    return {"mode": a.get("permission") or "default", "profile": a.get("account") or "default",
+            "brief": [a.get("brief"), a.get("brief_sha")], "channels": list(a.get("channels") or []),
+            "remote": bool(a.get("remote")), "wake_check": list((spec or {}).get("wake_check") or [])}
+
+
+def covers_sha(covers: dict) -> str:
+    import hashlib
+
+    return hashlib.sha256(json.dumps(covers, sort_keys=True).encode()).hexdigest()
+
+
+def _covers_changed(then: dict, now: dict) -> list[str]:
+    """What differs between what a kept yes covered and the job as it is now, in words, one entry per field."""
+    import shlex
+
+    out = []
+    for key, word in (("mode", "mode"), ("profile", "profile")):
+        if then.get(key) != now.get(key):
+            out.append(f"{word} {then.get(key)} \u2192 {now.get(key)}")
+    if then.get("brief") != now.get("brief"):
+        out.append("its brief " + ("changed" if (then.get("brief") or [None])[0] == now["brief"][0]
+                                   else f"{(then.get('brief') or [None])[0]} \u2192 {now['brief'][0]}"))
+    if then.get("channels") != now.get("channels"):
+        out.append(f"development channels {', '.join(then.get('channels') or []) or 'none'} \u2192 "
+                   f"{', '.join(now['channels']) or 'none'}")
+    if then.get("remote") != now.get("remote"):
+        out.append(f"Remote Control {'on' if then.get('remote') else 'off'} \u2192 {'on' if now['remote'] else 'off'}")
+    if then.get("wake_check") != now.get("wake_check"):
+        out.append(f"wake check {shlex.join(then.get('wake_check') or []) or 'none'} \u2192 "
+                   f"{shlex.join(now['wake_check']) or 'none'}")
+    return out
+
+
 def kept_wait(spec: dict) -> tuple[str, str] | None:
     """(what, why) a kept session waits for, or None: "session" until the person said yes to keeping this job's session
-    open from this folder, then "remote" while it has `remote = true` and that yes did not cover Remote Control."""
+    open from this folder, as it is now (`kept_covers`: a yes given for another mode, profile, brief, channels, Remote
+    Control or wake check covers nothing), then "remote" while it has `remote = true` and that yes did not cover Remote
+    Control. A yes recorded before it named what it covered is taken as covering the job as installed."""
     from vigil import agent
 
     if not agent.kept(spec):
@@ -490,21 +530,31 @@ def kept_wait(spec: dict) -> tuple[str, str] | None:
     name = f"{spec['project']}/{spec['job']}"
     rec = _kept_yeses().get(name)
     rec = rec if isinstance(rec, dict) and rec.get("root") == spec.get("root") else None
+    a = spec.get("agent") or {}
+    asked = (f"a kept session: one Claude session as you (profile {a.get('account', 'default')}, "
+             f"{a.get('permission') or 'default'} mode), started again whenever it exits, "
+             f"that you join with `{agent.attach_command(spec)}`"
+             + (f"; it loads {channel_words(a['channels'])}" if a.get("channels") else ""))
     if rec is None:
-        a = spec.get("agent") or {}
-        return "session", (f"a kept session: one Claude session as you (profile {a.get('account', 'default')}, "
-                           f"{a.get('permission') or 'default'} mode), started again whenever it exits, "
-                           f"that you join with `{agent.attach_command(spec)}`"
-                           + (f"; it loads {channel_words(a['channels'])}" if a.get("channels") else ""))
-    if (spec.get("agent") or {}).get("remote") and rec.get("remote") is not True:
+        return "session", asked
+    now = kept_covers(spec)
+    then = rec.get("covers")
+    if not isinstance(then, dict):
+        installed = state.read_spec(spec["project"], spec["job"])
+        then = kept_covers(installed) if installed and installed.get("root") == spec.get("root") else None
+    if then is None or covers_sha(then) != covers_sha(now):
+        changed = _covers_changed(then, now) if then is not None else ["its yes named nothing it covered"]
+        return "session", f"its yes covered another session ({'; '.join(changed)}): {asked}"
+    if a.get("remote") and rec.get("remote") is not True:
         return "remote", (f"Remote Control for the kept session {name}: it can also be reached and driven from claude.ai "
                           "and the Claude app, signed in as the profile's account")
     return None
 
 
 def record_kept_yes(spec: dict, what: str, by: str = "apply", terminal: bool = True) -> None:
-    """The person's yes to one kept session ("session") or to its Remote Control ("remote"), for this folder only, and
-    how it was given (on a terminal or not, when, by which command) in vigil's record store (`config.record_kept_yes_how`)."""
+    """The person's yes to one kept session ("session") or to its Remote Control ("remote"), for this folder only and
+    for the session as it was shown (`kept_covers`, stored with its sha), and how it was given (on a terminal or not,
+    when, by which command) in vigil's record store (`config.record_kept_yes_how`)."""
     name = f"{spec['project']}/{spec['job']}"
     config.record_kept_yes_how(name, spec.get("root"), what, by, terminal,
                                (spec.get("agent") or {}).get("channels") if what == "session" else None)
@@ -514,6 +564,11 @@ def record_kept_yes(spec: dict, what: str, by: str = "apply", terminal: bool = T
                                                                                           "remote": False}
     if what == "remote":
         rec["remote"] = True
+    else:
+        rec["covers"] = kept_covers(spec)
+        rec["covers_sha"] = covers_sha(rec["covers"])
+        if not (spec.get("agent") or {}).get("remote"):
+            rec["remote"] = False  # a later commit that turns Remote Control on asks for it again
     rec["at"] = state.iso(state.now())
     data[name] = rec
     state.write_json(_kept_yes_path(), data)

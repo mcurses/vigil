@@ -275,7 +275,12 @@ why = "a desk that is always open for the team's questions"
 - **Its own yes.** A kept session loads only on your yes for that one job, which `vigil apply` on a terminal asks
   before the folder's plan; `remote = true` is a second question of its own. `--yes`, the tick and `vigil trust` never
   give either, also in a trusted folder (one exception: `vigil oncall add --yes` gives the session's yes for the
-  on-call job it adds, in `default` or `plan` mode only); removing the job forgets the yes. A run without a recorded yes does not start.
+  on-call job it adds, in `default` or `plan` mode only); removing the job forgets the yes. The yes covers the session
+  as it was asked: its mode, profile, brief (the file's content), development channels, Remote Control and wake check.
+  A commit that changes any of them, also in a fully trusted folder, leaves the job waiting for your yes on a terminal
+  as a new kept session would, and the tick's line names what changed ("its yes covered another session (mode plan →
+  manual; its brief changed; ...)"); the installed session keeps running as it was. A run without a recorded yes, or
+  whose yes covered another session, does not start.
 - `linger` and `max_usage` are refused for a kept session; `remote` is refused for any other job.
 - `vigil status --json` marks such a job `"keepalive": true` with `"attach": "vigil attach <project>/<job>"`, and
   gives it a `"kept"` object: `folder`, `host`, `session_id` (its conversation), `transcript`, `state` (`running`,

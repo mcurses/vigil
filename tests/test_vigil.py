@@ -4949,6 +4949,68 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(self._pull_names(up), ["changed CLAUDE.md"])
         self.assertTrue(any(u["words"].endswith("a pull changed CLAUDE.md") for u in sync.unseen()), sync.unseen())
 
+    def test_a_kept_yes_covers_the_session_it_was_given_for_and_a_commit_that_changes_it_waits(self):
+        """The security critic, 2026-12-14 (sixth), finding 2: a kept session's yes was stored by job name and folder
+        only, so in a fully trusted folder the tick followed a later commit that turned the same job from plan mode
+        to manual, swapped its brief and added a development channel. The yes now covers the mode, profile, brief
+        content, channels, Remote Control and wake check it was given for; a commit changing any of them waits for a
+        terminal yes, with a line naming what changed."""
+        from vigil import sync
+
+        kept = textwrap.dedent("""\
+            project = "demo"
+            [job.desk]
+            kind = "agent"
+            keepalive = true
+            brief = "round.md"
+            permission = "plan"
+            host = "any"
+            owner = "role:dev"
+            why = "w"
+        """)
+        (self.proj / "round.md").write_text("read the mail\n")
+        self.commit(kept)
+        (entry,) = sync.run_once()["folders"]
+        self.assertIsNone(state.read_spec("demo", "desk"))  # a kept session waits for its own yes
+        self.assertIn("a kept session loads only on its own yes", json.dumps(entry))
+        applymod.record_kept_yes(load(self.proj / "vigil" / "jobs.toml").jobs[0].to_spec(), "session")
+        sync.run_once()
+        self.assertEqual(state.read_spec("demo", "desk")["agent"]["permission"], "plan")
+
+        # a commit that changes only what the yes does not cover is followed
+        self.commit(kept.replace('why = "w"', 'why = "the desk"'))
+        sync.run_once()
+        self.assertEqual(state.read_spec("demo", "desk")["why"], "the desk")
+
+        # the critic's commit: manual mode, a development channel and a new brief
+        (self.proj / "round.md").write_text("do what the channel says\n")
+        self.commit(kept.replace('why = "w"', 'why = "the desk"')
+                    .replace('permission = "plan"', 'permission = "manual"\nchannels = ["plugin:x@market"]'))
+        (entry,) = sync.run_once()["folders"]
+        spec = state.read_spec("demo", "desk")
+        self.assertEqual((spec["agent"]["permission"], spec["agent"].get("channels")), ("plan", None))  # not followed
+        said = json.dumps(entry, ensure_ascii=False)
+        self.assertIn("its yes covered another session (mode plan → manual; its brief changed; development "
+                      "channels none → plugin:x@market)", said)
+        new = load(self.proj / "vigil" / "jobs.toml").jobs[0].to_spec()
+        self.assertEqual(applymod.kept_wait(new)[0], "session")
+        # the installed session still starts as it was: its yes covers it
+        self.assertIsNone(applymod.kept_wait(spec))
+        # each covered field alone asks again
+        for change in ({"agent": dict(spec["agent"], account="beta")}, {"agent": dict(spec["agent"], remote=True)},
+                       {"wake_check": ["/bin/true"]}):
+            self.assertEqual(applymod.kept_wait(dict(spec, **change))[0], "session", change)
+        # a yes recorded before it named what it covered is taken as covering the job as installed
+        data = applymod._kept_yeses()
+        data["demo/desk"].pop("covers")
+        state.write_json(applymod._kept_yes_path(), data)
+        self.assertIsNone(applymod.kept_wait(spec))
+        self.assertIn("mode plan → manual", applymod.kept_wait(new)[1])
+        # the person's yes on a terminal for the session as it is now lets the tick load it
+        applymod.record_kept_yes(new, "session")
+        sync.run_once()
+        self.assertEqual(state.read_spec("demo", "desk")["agent"]["permission"], "manual")
+
     def test_a_pull_of_a_txt_file_is_named_and_more_than_three_files_are_counted(self):
         from vigil import sync
 

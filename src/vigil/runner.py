@@ -812,6 +812,14 @@ def _kept_backoff(spec: dict, trigger: str, stop_flag: list, waited: list | None
     return not stop_flag
 
 
+def _kept_changed(wait: tuple[str, str]) -> str:
+    """" as it is now (what changed)" when a kept yes was given for the session as it was before a change, else ""."""
+    why = wait[1]
+    if wait[0] == "session" and why.startswith("its yes covered another session ("):
+        return " as it is now (" + why[len("its yes covered another session ("):].split("): a kept session", 1)[0] + ")"
+    return ""
+
+
 def _start_refusal(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dict]:
     """A kept session that waited (asleep until its wake, or in its back-off) is judged again before it starts, by
     the same judges a fresh fire asks: `_prestart_refusal` (spec, undo, moved folders, the folder hold, programs,
@@ -822,9 +830,9 @@ def _start_refusal(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dic
     refusal, spec = _prestart_refusal(spec)
     if refusal:
         raise _refused(refusal["error"], refusal.get("needs"), refusal.get("hold"))
-    if kept_wait(spec):
-        raise _refused(f"no yes is recorded for this kept session; `vigil apply` in {spec['root']} on a terminal "
-                       "asks for it", "apply", "held_change")
+    if (wait := kept_wait(spec)):
+        raise _refused(f"no yes is recorded for this kept session{_kept_changed(wait)}; `vigil apply` in "
+                       f"{spec['root']} on a terminal asks for it", "apply", "held_change")
     return _judge_files(spec, typed, log, extra)
 
 
@@ -844,9 +852,9 @@ def _hold_kept(spec: dict, run_spec: dict, env: dict, log, trigger: str, start, 
         raise agent.AgentError(problem, needs="login" if "never logged in" in problem else None)
     from vigil.apply import kept_wait
 
-    if kept_wait(spec):  # only a terminal apply's yes for this job loads it; without that record it never starts
-        raise agent.AgentError(f"no yes is recorded for this kept session; `vigil apply` in {spec['root']} on a "
-                               "terminal asks for it", needs="apply")
+    if (wait := kept_wait(spec)):  # only a terminal apply's yes for this job loads it; without it it never starts
+        raise agent.AgentError(f"no yes is recorded for this kept session{_kept_changed(wait)}; `vigil apply` in "
+                               f"{spec['root']} on a terminal asks for it", needs="apply")
     from vigil import wake
 
     while True:
