@@ -259,8 +259,7 @@ def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
         names += [n if not where else str(folder / n) for n in one[1]]
     if not (local or names or claude_local):
         return None
-    return {"leave_out_local": local, "files_changed": bool(names), "files": names, "claude_local": claude_local or False,
-            **({"local_words": local_left_out_words(spec)} if local else {})}
+    return {"leave_out_local": local, "files_changed": bool(names), "files": names, "claude_local": claude_local or False}
 
 
 def _tolerable(folder: Path, recorded: dict, now: dict, mode: str | None, why: list[str],
@@ -314,13 +313,13 @@ def new_skill_folders(spec: dict) -> list[str]:
     return sorted(out)
 
 
-def describe_tolerated(tol: dict, root: str) -> str:
+def describe_tolerated(tol: dict, root: str, spec: dict | None = None) -> str:
     """The run's note on what it left out and what runs unapproved, with the command that approves it."""
     parts = []
     if tol.get("claude_local"):
         parts.append(f"reads the changed {', '.join(tol['claude_local'][:4])}, which no commit holds")
     if tol["leave_out_local"]:
-        parts.append(f"left out {tol.get('local_words') or local_left_out_words({})}")
+        parts.append(f"left out {local_left_out_words(spec or {})}")
     if tol["files_changed"]:
         what = ", ".join(tol["files"][:8]) + (f" and {len(tol['files']) - 8} more" if len(tol["files"]) > 8 else "")
         parts.append(f"unapproved skills or commands with only a name, a description or an argument hint and no shell "
@@ -518,7 +517,7 @@ def drift_note(spec: dict, out: dict | None = None) -> str | None:
         return f"{reason}; approve with `vigil apply` in {spec['root']}"
     if v and v["unattended"]:
         lead = claude_local_note(spec)
-        return (f"{lead}; " if lead else "") + f"the next run goes ahead: {describe_tolerated(v['tolerated'], spec['root'])}"
+        return (f"{lead}; " if lead else "") + f"the next run goes ahead: {describe_tolerated(v['tolerated'], spec['root'], spec)}"
     lead = claude_local_note(spec)
     if v and local_left_out(spec):
         rest = f"the next run leaves out {local_left_out_words(spec)}; approve them with `vigil apply` in {spec['root']}"

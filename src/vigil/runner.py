@@ -618,7 +618,7 @@ def _judge_files(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dict]
     if tolerated:
         # only a local settings file, or (in auto) skills or commands that pass the strict rule: nothing in
         # them runs a command, so the run goes ahead, without the local file, and says so
-        extra["unapproved"] = agent.describe_tolerated(tolerated, spec["root"])
+        extra["unapproved"] = agent.describe_tolerated(tolerated, spec["root"], spec)
         log.write(f"# vigil: {extra['unapproved']}\n")
         if tolerated["leave_out_local"]:
             run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
