@@ -12078,7 +12078,7 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(out[3:5], [f"  ✓ {d}  trusted already", "  · tick  unchanged, installed as the file says"])
 
     def test_trust_list_names_every_followed_folder_what_waits_first(self):
-        """Max, 2026-12-11: "yes add vigil trust --list, make it pretty as well". One row per folder with a job file
+        """vigil trust --list: one row per folder with a job file
         (how far it is trusted, its installed jobs, what the tick found), a folder that waits on top with its reason,
         the folders without a job file counted on one line; it changes nothing."""
         from vigil import cli, config, setup as setupmod, sync
