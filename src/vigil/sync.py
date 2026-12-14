@@ -905,9 +905,15 @@ def _applied_record(root: Path, c, how: str, kinds: list[str],
     by_pull = [p for p in progs if p in (pulled or ()) and p not in fresh]
     if by_pull:
         unusual.append("its program changed by a pull (" + ", ".join(_in(root, p) for p in by_pull[:3]) + ")")
+    commit = _head(root)
+    consent = consent_of(root)
+    if consent == "scripts" and new is not None and new.get("kind") != "agent":
+        # nobody was asked: the folder's consent covers script jobs, and this one is new or changed
+        unusual.append(f"{'loaded' if c.action == 'add' else 'changed'} at commit {(commit or 'none')[:12]} in a folder "
+                       "trusted for script jobs only, without a question")
     return {"at": state.iso(state.now()), "folder": str(root), "job": f"{c.project}/{c.job}", "action": c.action,
-            "changed": _what_changed(old, new), "commit": _head(root), "arrived": how, "reflog": kinds,
-            "consent": consent_of(root), "unusual": unusual}
+            "changed": _what_changed(old, new), "commit": commit, "arrived": how, "reflog": kinds,
+            "consent": consent, "unusual": unusual}
 
 
 def _in(root: Path, path: str) -> str:

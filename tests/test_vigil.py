@@ -6015,8 +6015,12 @@ class ScriptsConsentTests(unittest.TestCase):
         s = sync.applied_summary(days=1)
         self.assertEqual((s["count"], s["by_arrival"], s["by_action"]),
                          (2, {"commit": 2}, {"settings": 1, "add": 1}))
-        # a new job's program is one the job's old record did not hold: named, whatever commit it came in
-        self.assertEqual([u["words"].split(": ", 1)[1] for u in s["unusual"]], ["demo/feed: starts a new program (feed.sh)"])
+        # a new job's program is one the job's old record did not hold: named, whatever commit it came in; and every
+        # script job the tick loads or changes in a scripts-only folder is named with its commit: nobody was asked
+        only = "in a folder trusted for script jobs only, without a question"
+        self.assertEqual([u["words"].split(": ", 1)[1] for u in s["unusual"]],
+                         [f"demo/tick: changed at commit {recs[0]['commit'][:12]} {only}",
+                          f"demo/feed: starts a new program (feed.sh); loaded at commit {recs[1]['commit'][:12]} {only}"])
         self.assertEqual(sync.applied_summary(days=1, now=state.now() + dt.timedelta(days=3))["count"], 0)
 
     def test_undo_holds_the_job_until_a_terminal_apply(self):
