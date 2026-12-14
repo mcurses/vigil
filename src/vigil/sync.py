@@ -1314,10 +1314,6 @@ def gated_paths(root: Path, project) -> list[Path]:
     return paths
 
 
-def _trusted_path() -> Path:
-    return state.state_root() / "trusted-files.json"
-
-
 def _shas(paths: list[Path]) -> dict[str, str]:
     from vigil.jobfile import _file_bytes, _sha
 
@@ -1339,15 +1335,13 @@ def record_trust(root: Path, snapshot: dict[str, str] | None) -> None:
     """After the consent: the bytes the person was asked about, so the tick applies those and no others."""
     if snapshot is None:
         return
-    data = state.read_json(_trusted_path()) or {}
-    data[str(root)] = snapshot
-    state.write_json(_trusted_path(), data)
+    config.record_trusted_files(root, snapshot)  # the record store under the config folder, which `vigil protect` covers
 
 
 def changed_since_trust(root: Path, project) -> str | None:
     """For a folder without a repository: what differs from the bytes `vigil trust` recorded, in one sentence; None
     when nothing does. A folder trusted before the record existed has none, and waits for `vigil trust` as well."""
-    recorded = (state.read_json(_trusted_path()) or {}).get(str(root))
+    recorded = config.trusted_files(root)
     if recorded is None:
         return f"no repository, and no record of what `vigil trust` saw (trusted by an older vigil): `vigil trust {_short(str(root))}` again"
     now = _shas(gated_paths(root, project))

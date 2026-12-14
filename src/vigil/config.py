@@ -337,21 +337,74 @@ def _remove_from_list(key: str, folder) -> str | None:
 
 
 _RECORDED = ("trusted_roots", "follow_scripts")
-# the record store's other lists: the wake commands a person allowed on a terminal (`vigil oncall allow`), and how each
-# kept session's yes was given
-_STORE = _RECORDED + ("oncall_allow", "kept_yes")
+# the record store's other lists: the wake commands a person allowed on a terminal (`vigil oncall allow`), and each
+# kept session's yes (what it covered, and how it was given), and for a folder without a repository the files `vigil
+# trust` showed (their shas: the tick applies those bytes and no others)
+_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files")
+RECORDS_FILE = "trust-records.json"
+# where an older vigil kept the records, in the state folder, which `vigil protect` does not cover: read once, at the
+# move (`_move_records`), never again
+_OLD_RECORDS = ("trust-records.json", "kept-yes.json", "trusted-files.json")
 
 
 def trust_records_path() -> Path:
-    """Where vigil keeps how each consent entry was given: its own file in the state folder, so the person's config
-    keeps plain path strings and stays theirs to read and edit."""
+    """The one file of records that stand for a person's yes: how each consent entry was given, each kept session's
+    yes, the allowed wake commands. It lies beside the config consent is read from (`consent_path`), in the folder
+    `vigil protect` denies sessions' edits to; the state folder holds nothing that grants. Its own file, so the
+    person's config keeps plain path strings and stays theirs to read and edit."""
+    return consent_path().parent / RECORDS_FILE
+
+
+def _move_records() -> None:
+    """Once, at the first read after the upgrade to a vigil that keeps the records in the config folder: when that
+    store is not there yet, the records an older vigil kept in the state folder (trust-records.json, the kept sessions'
+    yeses in kept-yes.json, the files `vigil trust` showed in trusted-files.json) are written into it and the old files
+    deleted. The store is written also when there was nothing to move, so from then on the state folder is never read
+    for a record: a file written there later grants nothing."""
     from vigil.state import state_root
 
-    return state_root() / "trust-records.json"
+    if trust_records_path().exists():
+        return
+    old = state_root()
+    records: dict = {}
+    try:
+        data = json.loads((old / _OLD_RECORDS[0]).read_text())
+    except (OSError, ValueError):
+        data = None
+    if isinstance(data, dict):
+        records = {k: v for k, v in data.items() if k in _STORE and isinstance(v, dict)}
+    try:
+        kept = json.loads((old / _OLD_RECORDS[1]).read_text())
+    except (OSError, ValueError):
+        kept = None
+    for name, given in (kept.items() if isinstance(kept, dict) else ()):
+        if not isinstance(given, dict) or not isinstance(given.get("root"), str):
+            continue
+        entry = records.setdefault("kept_yes", {}).get(name)
+        if not isinstance(entry, dict) or entry.get("root") != given["root"]:
+            entry = {"root": given["root"]}
+        entry["given"] = {k: given[k] for k in ("root", "remote", "covers", "covers_sha", "at") if k in given}
+        records["kept_yes"][name] = entry
+    try:
+        files = json.loads((old / _OLD_RECORDS[2]).read_text())
+    except (OSError, ValueError):
+        files = None
+    for root, shas in (files.items() if isinstance(files, dict) else ()):
+        if isinstance(shas, dict):
+            records.setdefault("trusted_files", {})[root] = shas
+    _write_records(records)
+    for name in _OLD_RECORDS:
+        try:
+            (old / name).unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass  # left where it is; it is never read again
 
 
 def _read_records() -> dict:
-    """{list name: {real folder path: {terminal, at, by}}}; a file that is missing or unreadable reads as no records."""
+    """{list name: {key: record}}; a file that is missing or unreadable reads as no records."""
+    _move_records()
     try:
         data = json.loads(trust_records_path().read_text())
     except (OSError, ValueError):
@@ -554,9 +607,11 @@ def wake_allow_verdict(argv: list[str] | None, cwd: str | None = None) -> tuple[
     return None
 
 
-def record_kept_yes_how(name: str, root, what: str, by: str, terminal: bool, channels: list[str] | None = None) -> None:
+def record_kept_yes_how(name: str, root, what: str, by: str, terminal: bool, channels: list[str] | None = None,
+                        given: dict | None = None) -> None:
     """How a kept session's yes (`what`: "session" or "remote") was given: on a terminal or not, when, by which
-    command, and the development channels it loads; read by the wake pass and named by the look-back."""
+    command, and the development channels it loads; read by the wake pass and named by the look-back. `given`: what
+    the yes covers (`apply.record_kept_yes`), kept in the same entry, so both are one write to the one store."""
     from vigil.state import iso, now
 
     records = _read_records()
@@ -566,6 +621,8 @@ def record_kept_yes_how(name: str, root, what: str, by: str, terminal: bool, cha
                  **({"how": "one press"} if by.endswith("--yes") else {}),
                  **({"channels": list(channels)} if channels else {})}
     rec["root"] = str(root)
+    if given is not None:
+        rec["given"] = given
     records.setdefault("kept_yes", {})[name] = rec
     _write_records(records)
 
@@ -575,6 +632,26 @@ def kept_yes_how(name: str, what: str = "session") -> dict | None:
     rec = _read_records().get("kept_yes", {}).get(name)
     rec = rec.get(what) if isinstance(rec, dict) else None
     return rec if isinstance(rec, dict) else None
+
+
+def trusted_files(root) -> dict | None:
+    """For a folder without a repository: {path: sha} of the files `vigil trust` showed; None when none is recorded."""
+    rec = _read_records().get("trusted_files", {}).get(str(root))
+    return rec if isinstance(rec, dict) else None
+
+
+def record_trusted_files(root, shas: dict) -> None:
+    records = _read_records()
+    records.setdefault("trusted_files", {})[str(root)] = dict(shas)
+    _write_records(records)
+
+
+def kept_yes_given(name: str) -> dict | None:
+    """What a kept session's yes covers ({root, remote, covers, covers_sha, at}), from the record store; None when no
+    yes was given for it."""
+    rec = _read_records().get("kept_yes", {}).get(name)
+    given = rec.get("given") if isinstance(rec, dict) else None
+    return given if isinstance(given, dict) else None
 
 
 def drop_kept_yes_how(name: str) -> None:

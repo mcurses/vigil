@@ -470,16 +470,6 @@ HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a 
 KEPT_SUFFIX = ("a kept session loads only on its own yes, which `vigil apply` on a terminal asks for this job alone; the "
                "tick, --yes and `vigil trust` never give it (only `vigil oncall add --yes` does, for the on-call job it "
                "adds in default or plan mode)")
-KEPT_YES_FILE = "kept-yes.json"
-
-
-def _kept_yes_path() -> Path:
-    return state.state_root() / KEPT_YES_FILE
-
-
-def _kept_yeses() -> dict:
-    return state.read_json(_kept_yes_path()) or {}
-
 
 def kept_covers(spec: dict | None) -> dict:
     """What a kept session's yes was given for, as the yes screen showed it: its mode, its profile, its brief (the file
@@ -529,7 +519,7 @@ def kept_wait(spec: dict) -> tuple[str, str] | None:
     if not agent.kept(spec):
         return None
     name = f"{spec['project']}/{spec['job']}"
-    rec = _kept_yeses().get(name)
+    rec = config.kept_yes_given(name)
     rec = rec if isinstance(rec, dict) and rec.get("root") == spec.get("root") else None
     a = spec.get("agent") or {}
     asked = (f"a kept session: one Claude session as you (profile {a.get('account', 'default')}, "
@@ -555,12 +545,10 @@ def kept_wait(spec: dict) -> tuple[str, str] | None:
 def record_kept_yes(spec: dict, what: str, by: str = "apply", terminal: bool = True) -> None:
     """The person's yes to one kept session ("session") or to its Remote Control ("remote"), for this folder only and
     for the session as it was shown (`kept_covers`, stored with its sha), and how it was given (on a terminal or not,
-    when, by which command) in vigil's record store (`config.record_kept_yes_how`)."""
+    when, by which command): one entry in vigil's record store under the config folder (`config.record_kept_yes_how`),
+    which `vigil protect` covers."""
     name = f"{spec['project']}/{spec['job']}"
-    config.record_kept_yes_how(name, spec.get("root"), what, by, terminal,
-                               (spec.get("agent") or {}).get("channels") if what == "session" else None)
-    data = _kept_yeses()
-    old = data.get(name)
+    old = config.kept_yes_given(name)
     rec = dict(old) if isinstance(old, dict) and old.get("root") == spec.get("root") else {"root": spec.get("root"),
                                                                                           "remote": False}
     if what == "remote":
@@ -571,15 +559,12 @@ def record_kept_yes(spec: dict, what: str, by: str = "apply", terminal: bool = T
         if not (spec.get("agent") or {}).get("remote"):
             rec["remote"] = False  # a later commit that turns Remote Control on asks for it again
     rec["at"] = state.iso(state.now())
-    data[name] = rec
-    state.write_json(_kept_yes_path(), data)
+    config.record_kept_yes_how(name, spec.get("root"), what, by, terminal,
+                               (spec.get("agent") or {}).get("channels") if what == "session" else None, given=rec)
 
 
 def forget_kept_yes(project: str, job: str) -> None:
     config.drop_kept_yes_how(f"{project}/{job}")
-    data = _kept_yeses()
-    if data.pop(f"{project}/{job}", None) is not None:
-        state.write_json(_kept_yes_path(), data)
 
 
 def _unrecordable(spec: dict, old_spec: dict | None) -> str | None:

@@ -41,6 +41,19 @@ from vigil import config as _config
 
 _REAL_UNDER_CLAUDE = _config.under_claude
 mock.patch("vigil.config.under_claude", return_value=False).start()
+# the record store lies beside the consent config; outside a sandbox that is the account's home, so a test that is not
+# sandboxed keeps it beside its own state folder instead, never in this Mac's config folder
+_REAL_RECORDS_PATH = _config.trust_records_path
+
+
+def _records_path_in_tests():
+    if _config.sandboxed():
+        return _REAL_RECORDS_PATH()
+    st = os.environ.get("VIGIL_STATE_DIR")
+    return (Path(st).parent if st else Path(_SANDBOX)) / "records-config" / "trust-records.json"
+
+
+mock.patch("vigil.config.trust_records_path", side_effect=_records_path_in_tests).start()
 
 
 def t(s: str) -> dt.datetime:
@@ -5001,9 +5014,9 @@ class SyncTests(unittest.TestCase):
                        {"wake_check": ["/bin/true"]}):
             self.assertEqual(applymod.kept_wait(dict(spec, **change))[0], "session", change)
         # a yes recorded before it named what it covered is taken as covering the job as installed
-        data = applymod._kept_yeses()
-        data["demo/desk"].pop("covers")
-        state.write_json(applymod._kept_yes_path(), data)
+        data = json.loads(config.trust_records_path().read_text())
+        data["kept_yes"]["demo/desk"]["given"].pop("covers")
+        config.trust_records_path().write_text(json.dumps(data))
         self.assertIsNone(applymod.kept_wait(spec))
         self.assertIn("mode plan → manual", applymod.kept_wait(new)[1])
         # the person's yes on a terminal for the session as it is now lets the tick load it
@@ -10136,6 +10149,48 @@ class KeptSessionRunTests(unittest.TestCase):
         applymod.forget_kept_yes("demo", "desk")
         self.assertEqual(applymod.kept_wait(spec)[0], "session")
 
+    def test_a_kept_yes_written_into_the_state_folder_grants_nothing_and_old_records_move_once(self):
+        """Security report 2026-12-14 (8), finding 1: the yes for a kept session and its Remote Control was a plain
+        file in the state folder, which `vigil protect` does not cover; written by hand it loaded an always-on session
+        with Remote Control on the next `apply --yes`. The records now live beside the consent config, in the folder
+        protect covers; the state folder's files are read once, at the move after the upgrade, never again."""
+        from vigil import protect
+
+        project = self.kept_project("remote = true\n")
+        spec = project.jobs[0].to_spec()
+        # where the store lies outside a test: the config folder, which protect's rules cover
+        real = _REAL_RECORDS_PATH()
+        self.assertEqual(real, config.consent_path().parent / "trust-records.json")
+        if not config.sandboxed():
+            home = config._account_home()
+            self.assertEqual(real, home / ".config" / "vigil" / "trust-records.json")
+            self.assertIn(f"Edit(/{home}/.config/vigil/**)", protect.deny_rules())
+        hand = {"demo/desk": {"root": spec["root"], "remote": True, "covers": applymod.kept_covers(spec),
+                              "covers_sha": applymod.covers_sha(applymod.kept_covers(spec))}}
+        # the move: a store not there yet takes the old files once and deletes them
+        old = state.state_root()
+        state.write_json(old / "kept-yes.json", hand)
+        state.write_json(old / "trust-records.json", {"kept_yes": {"demo/desk": {
+            "root": spec["root"], "session": {"terminal": True, "at": "2026-12-01T10:00:00+01:00", "by": "apply"}}}})
+        self.assertFalse(config.trust_records_path().exists())
+        self.assertIsNone(applymod.kept_wait(spec))  # moved: the person's yes from before the upgrade still holds
+        self.assertFalse((old / "kept-yes.json").exists())
+        self.assertFalse((old / "trust-records.json").exists())
+        self.assertEqual(config.kept_yes_how("demo/desk")["by"], "apply")
+        # after the move, a file written into the state folder by hand grants nothing
+        applymod.forget_kept_yes("demo", "desk")
+        state.write_json(old / "kept-yes.json", hand)
+        self.assertEqual(applymod.kept_wait(spec)[0], "session")
+        c = next(c for c in applymod.plan(project, by_hand=False).changes if c.job == "desk")
+        self.assertEqual((c.action, c.kept), ("conflict", "session"))
+        # a store with nothing to move is written at the first read, so a later old file is never moved either
+        config.trust_records_path().unlink()
+        (old / "kept-yes.json").unlink()
+        self.assertIsNone(config.kept_yes_given("demo/desk"))
+        self.assertTrue(config.trust_records_path().exists())
+        state.write_json(old / "kept-yes.json", hand)
+        self.assertEqual(applymod.kept_wait(spec)[0], "session")
+
     def test_a_terminal_apply_asks_each_kept_session_then_the_plan(self):
         from vigil import cli, config
 
@@ -10432,12 +10487,12 @@ class OncallTests(unittest.TestCase):
         self.assertIn("held: --mode acceptEdits changes files in", err)
         self.assertIn("--yes covers default and plan only", err)
         self.assertIsNone(state.read_spec("oncall", "mail"))
-        self.assertIsNone(applymod._kept_yeses().get("oncall/mail"))
+        self.assertIsNone(config.kept_yes_given("oncall/mail"))
         self.assertFalse(self.oncall.job_file().exists())
         self.assertIn("--yes never gives it", self.oncall.ACCEPT_EDITS_WORDS)
         code, _, err = self.add(mode="plan")
         self.assertEqual(code, 0, err)
-        self.assertIsNotNone(applymod._kept_yeses().get("oncall/mail"))
+        self.assertIsNotNone(config.kept_yes_given("oncall/mail"))
 
     def test_print_shows_the_words_and_writes_nothing(self):
         before = self.folder_snapshot()
@@ -10563,7 +10618,7 @@ class OncallTests(unittest.TestCase):
         self.assertNotIn("vigil.oncall.mail", (self.tmp / "sandbox" / "loaded.json").read_text())
         self.assertEqual(load(self.oncall.job_file()).jobs, [])
         self.assertFalse((self.tmp / "oncall" / "briefs" / "mail").exists())
-        self.assertIsNone(applymod._kept_yeses().get("oncall/mail"))
+        self.assertIsNone(config.kept_yes_given("oncall/mail"))
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["oncall", "remove", "mail"]), 1)
 

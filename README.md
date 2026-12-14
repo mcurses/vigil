@@ -314,7 +314,7 @@ when its whole command is one you allowed on a terminal for its folder: `vigil o
 [args...]` (or `vigil oncall allow [--in <folder>] -- <program> [args...]`) resolves the program (a path, or a name on
 the PATH a job runs with), hashes its file, and records the folder the check runs in (`--in`, the current folder by
 default), the path and sha, the exact arguments in order, and the sha of every file among the arguments, in
-`trust-records.json` in vigil's state folder. A wake check passes only when it runs in that folder and its argv equals
+`trust-records.json` in vigil's config folder. A wake check passes only when it runs in that folder and its argv equals
 an allowed one exactly (`python3 -m mailcheck` or `make check` take their code from the folder, so an allow for one
 folder covers no other):
 allowing `python3 ~/bin/has-mail.py` does not allow `python3 -c ...`, and each command with other arguments needs its
@@ -657,7 +657,7 @@ nothing wider: `vigil trust <folder> --yes` and `vigil setup --yes --trust <fold
 `follow_scripts`, say "Off a terminal --yes trusts for script jobs only", and refuse a folder with an agent job. Full
 trust is only ever written after vigil's own question was answered on a terminal (`vigil trust`, `vigil trust --widen`,
 `vigil setup`); a person on a terminal who passes `--yes` gives it without the question.
-Every entry vigil writes into `trusted_roots` or `follow_scripts` is recorded in `trust-records.json` in vigil's state folder
+Every entry vigil writes into `trusted_roots` or `follow_scripts` is recorded in `trust-records.json` in vigil's config folder
 (terminal or not, when, by which command; a full-trust entry can only say terminal), never in your config; a folder
 trusted before that shows "full trust, how it was given not recorded" in `vigil status -v` (and `trust_unrecorded` in
 `--json`) until your next terminal `vigil trust` or `vigil apply` there, and keeps its trust.
@@ -688,7 +688,17 @@ against a pull you did not look at, not against someone working against you on t
 
 **What consent protects, honestly.** Consent decides which folder's commits may change what runs as you. It does not
 stop someone with commit rights there (their commit, once here, is yours), nor a session on this Mac that edits vigil's
-files (the config, the state folder). `vigil protect` narrows that for the config only: the state folder (heads, holds, the undo mark, the applied record) is not covered. A commit by a session, in a folder whose consent
+files (the config, the state folder). Every record that stands for your yes lies in the config folder (`~/.config/vigil`):
+`trusted_roots` in the config, and in `trust-records.json` beside it how each entry was given, each kept session's
+yes and its Remote Control yes, the wake commands `vigil oncall allow` allowed, and the files `vigil trust` showed for
+a folder without a repository. An older vigil kept the last four in the state folder; the first vigil command after
+the upgrade moves them once and deletes the old files, and never reads the state folder for a yes again. `vigil
+protect` denies sessions' edits to that folder: with it installed, a session's Edit or Write there, or an obvious
+shell write (a redirect, `tee`, `sed -i`), is refused. Without it, the files are yours alone (0600 in a 0700 folder),
+which keeps other accounts out but not a session running as you. The state folder (heads, holds, the undo and stop
+marks, the applied record, the installed specs) is covered by neither, and holds no record of your yes: a mark
+there can hold a job. What it records of the installed state (a spec's recorded program hashes, the tick's last heads)
+a session can still rewrite, as it can a launch agent; that is the line `vigil protect` does not draw. A commit by a session, in a folder whose consent
 the tick follows, runs outside that session's sandbox: it runs as you, from launchd.
 
 **The applied record.** Each change the tick applies in a `--scripts` or fully trusted folder is one line in
