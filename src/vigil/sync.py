@@ -58,6 +58,36 @@ def connected() -> dict | None:
     return state.read_spec(PROJECT, JOB)
 
 
+FAILING_RUNS = 3  # this many failed or timed-out runs in a row say the tick is not applying anything
+
+
+def health(hb: dict | None = None) -> dict:
+    """Whether the tick's recent runs got through, from its heartbeat (an ok run of the tick leaves no run record, so
+    the heartbeat's streak and last ok are the record): `healthy` is False after FAILING_RUNS failed or timed-out runs
+    in a row, with how many ran so, the last result and `last_ok` (ISO or None)."""
+    hb = state.read_heartbeat(PROJECT, JOB) if hb is None else hb
+    n = hb.get("consecutive_failures")
+    n = n if isinstance(n, int) and not isinstance(n, bool) else 0
+    bad = hb.get("last_result") in ("failed", "timeout") and n >= FAILING_RUNS
+    return {"healthy": not bad, "failing_runs": n if bad else 0, "last_result": hb.get("last_result") if bad else None,
+            "last_ok": hb.get("last_ok")}
+
+
+def unhealthy_words(h: dict) -> str:
+    """The status header's sentence for a tick whose recent runs did not get through."""
+    what = "timed out" if h.get("last_result") == "timeout" else "failed"
+    ok = state.parse_iso(h.get("last_ok"))
+    return (f"on, but its last {h['failing_runs']} runs {what} (last ok {_hhmm_day(ok)}); committed changes are not being "
+            "applied")
+
+
+def _hhmm_day(t) -> str:
+    if not t:
+        return "never"
+    t = t.astimezone()
+    return t.strftime("%H:%M") if t.date() == state.now().astimezone().date() else t.strftime("%a %d %b %H:%M")
+
+
 def on(every_s: int | None = None) -> list[str]:
     from vigil import apply as applymod
 

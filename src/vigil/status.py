@@ -299,6 +299,16 @@ _FIELDS = (
 )
 
 
+def _sync_health() -> dict:
+    """The tick's own health for status --json: sync_healthy False after its last few runs failed or timed out, with
+    sync_last_ok (ISO or None) and sync_failing_runs."""
+    from vigil import sync
+
+    h = sync.health()
+    return {"sync_healthy": h["healthy"], "sync_last_ok": h["last_ok"], "sync_failing_runs": h["failing_runs"],
+            "sync_last_result": h["last_result"]}
+
+
 def collect(project: str | None = None, owner: str | None = None) -> dict:
     """Every installed job's status. owner keeps the jobs whose owner contains the text (case-insensitive), so
     `--owner human:ann` or `--owner ann` answers "which jobs are mine"."""
@@ -312,7 +322,7 @@ def collect(project: str | None = None, owner: str | None = None) -> dict:
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
             "launchctl": "ok" if loaded is not None else "unavailable",
             "scheduler": {"name": backend.name(), "notes": backend.notes()}, "jobs": jobs,
-            "sync": {"on": sync.connected() is not None, "report": sync.last_report()},
+            "sync": {"on": sync.connected() is not None, "report": sync.last_report(), **_sync_health()},
             "holds": holds.summary(), "answers_7d": state.answers_summary(7, now)}
 
 
@@ -455,6 +465,12 @@ def _changed_words(spec: dict) -> str | None:
     return "; ".join(parts)
 
 
+def _refused_for(since: dt.datetime, now: dt.datetime) -> str:
+    """" (refused for 3h)" once the refusal is a minute old; the first refused run's age."""
+    secs = (now - since).total_seconds()
+    return f" (refused for {format_duration(secs)})" if secs >= 60 else ""
+
+
 def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime, trust: bool = False) -> str:
     """The one item for a job whose next run is refused until the person's `vigil apply` (`vigil trust` with trust: its
     folder lacks his consent, which trust gives and applies with): which job, since when (the
@@ -464,7 +480,8 @@ def stopped_item(spec: dict, hb: dict, reasons: list[str], now: dt.datetime, tru
     name = f"{spec['project']}/{spec['job']}"
     since = _first_refused(spec["project"], spec["job"], hb)
     again = state.parse_iso(hb.get("refused_last_at"))
-    lead = (f"{name} is stopped since {_at(since, now)}" + (f", refused again at {_at(again, now)}" if again else "")
+    lead = (f"{name} is stopped since {_at(since, now)}" + _refused_for(since, now)
+            + (f", refused again at {_at(again, now)}" if again else "")
             if since else f"{name} is stopped, its next run will be refused")
     root = spec.get("root")
     cmd = (f"vigil trust {folder_arg(root)}" if trust and root else

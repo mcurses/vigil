@@ -910,8 +910,14 @@ def cmd_status(args) -> int:
         from vigil.sync import attention
 
         trouble = attention(sync.get("report"))
-        print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
-                              else "every consented folder's job file is applied as committed (vigil sync lists them)"))
+        if sync.get("sync_healthy") is False:  # the tick itself is not getting through: nothing is applied
+            from vigil.sync import unhealthy_words
+
+            print("sync: " + unhealthy_words({"failing_runs": sync["sync_failing_runs"], "last_ok": sync.get("sync_last_ok"),
+                                              "last_result": sync.get("sync_last_result")}))
+        else:
+            print("sync: on; " + ("; ".join(f"{t['label']} {t['detail']}" for t in trouble) if trouble
+                                  else "every consented folder's job file is applied as committed (vigil sync lists them)"))
         for f in (sync.get("report") or {}).get("folders") or []:  # a held pull: the files the person would approve
             for line in syncmod.pulled_lines(f, "  ", named=True):
                 print(line)

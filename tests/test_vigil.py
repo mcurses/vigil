@@ -4599,6 +4599,64 @@ class SyncTests(unittest.TestCase):
             code = main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml"), *args])
         return code, err.getvalue()
 
+    def test_the_tick_and_the_feeds_run_at_standard_priority_and_the_plist_says_so(self):
+        import plistlib
+
+        from vigil import board, sync
+
+        self.assertEqual(sync.tick_job().to_spec()["priority"], "standard")
+        for kind in board.KINDS:
+            self.assertEqual(board.feed_spec("b", None, kind)["priority"], "standard")
+        plist = plistlib.loads(launchd.render(sync.tick_job().to_spec()))
+        self.assertEqual(plist["ProcessType"], "Standard")
+        # an install from before: its recorded spec has no priority, so apply sees a change and re-renders the plist
+        old = sync.tick_job().to_spec()
+        del old["priority"]
+        self.assertEqual(applymod.changed_keys(old, sync.tick_job().to_spec()), ["priority"])
+
+    def test_status_says_the_tick_is_not_applying_when_its_last_runs_timed_out(self):
+        import contextlib
+        import io
+
+        from vigil import sync
+        from vigil.cli import main
+
+        main(["sync", "on"])
+        ok = state.iso(state.now() - dt.timedelta(hours=5))
+        state.update_heartbeat("this-mac", "sync", last_result="ok", consecutive_failures=0, last_ok=ok)
+        data = statusmod.collect()["sync"]
+        self.assertTrue(data["sync_healthy"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertIn("sync: on; every consented folder's job file is applied as committed", out.getvalue())
+        state.update_heartbeat("this-mac", "sync", last_result="timeout", consecutive_failures=2)
+        self.assertTrue(statusmod.collect()["sync"]["sync_healthy"])  # two in a row is not yet a streak
+        state.update_heartbeat("this-mac", "sync", last_result="timeout", consecutive_failures=4)
+        data = statusmod.collect()["sync"]
+        self.assertFalse(data["sync_healthy"])
+        self.assertEqual((data["sync_last_ok"], data["sync_failing_runs"], data["sync_last_result"]), (ok, 4, "timeout"))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        text = out.getvalue()
+        self.assertRegex(text, r"sync: on, but its last 4 runs timed out \(last ok [^)]+\); committed changes are not being applied")
+        self.assertNotIn("applied as committed", text)
+        state.update_heartbeat("this-mac", "sync", last_result="failed", consecutive_failures=3, last_ok=None)
+        self.assertIn("its last 3 runs failed (last ok never)", sync.unhealthy_words(sync.health()))
+        state.update_heartbeat("this-mac", "sync", last_result="ok", consecutive_failures=0)  # a run got through
+        self.assertTrue(statusmod.collect()["sync"]["sync_healthy"])
+
+    def test_a_stopped_item_says_how_long_the_job_has_been_refused(self):
+        now = state.now()
+        self.assertEqual(statusmod._refused_for(now - dt.timedelta(seconds=20), now), "")
+        self.assertEqual(statusmod._refused_for(now - dt.timedelta(hours=3), now), " (refused for 3h)")
+        spec = {"project": "demo", "job": "j", "root": str(self.proj)}
+        hb = {"last_result": "failed", "consecutive_failures": 2, "refused_error": "x",
+              "last_start": state.iso(now - dt.timedelta(hours=3))}
+        self.assertRegex(statusmod.stopped_item(spec, hb, ["a change"], now),
+                         r"^demo/j is stopped since \d\d:\d\d \(refused for 3h\): a change\. Run: ")
+
     TICK_LINE = "this folder is trusted and the change is committed, so vigil's next tick"
 
     def _pull_from_bob(self, text: str = "echo pulled\n"):
