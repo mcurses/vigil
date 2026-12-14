@@ -1023,7 +1023,8 @@ class ApplyTests(unittest.TestCase):
         old_claude = os.environ.pop("VIGIL_CLAUDE", None)
         try:
             with mock.patch.dict(os.environ, {"HOME": str(moved), "CLAUDE_PROFILE_HOME": str(self.tmp)}), \
-                    mock.patch.object(config, "_account_home", return_value=real):
+                    mock.patch.object(config, "_account_home", return_value=real), \
+                    mock.patch("vigil.cli._yes_covered", return_value=True):  # a folder trusted for --yes off a terminal
                 self.assertTrue(config.sandboxed())
                 code, out, err = self._apply_here("--yes")
         finally:
@@ -1344,10 +1345,10 @@ class ApplyTests(unittest.TestCase):
         for tty, flags in ((False, []), (False, ["--yes"]), (False, ["--yes", "--force"]), (True, ["--yes"])):
             with self.subTest(tty=tty, flags=flags):
                 err = io.StringIO()
-                with mock.patch("sys.stdin.isatty", return_value=tty), \
+                with mock.patch("sys.stdin.isatty", return_value=tty), mock.patch("vigil.cli._yes_covered", return_value=True), \
                         mock.patch("builtins.input", side_effect=AssertionError("asked")), \
                         contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
-                    self.assertEqual(main(["apply", "-f", f, *flags]), 1)
+                    self.assertEqual(main(["apply", "-f", f, *flags]), 1)  # held also where a trust covers --yes
                 self.assertIn("the jobs held above are the person's yes", err.getvalue())
                 self.assertIsNone(state.read_spec("demo", "snoop"))
         with mock.patch("sys.stdin.isatty", return_value=True), mock.patch("builtins.input", return_value="y"), \
@@ -1444,7 +1445,7 @@ class ApplyTests(unittest.TestCase):
             with self.assertRaises(backend.CheckoutError):  # every other writer of a launcher refuses the same
                 backend.write_launcher({"project": "demo", "job": "tick", "why": "w"})
             out = io.StringIO()
-            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), mock.patch("vigil.cli._yes_covered", return_value=True):
                 self.assertEqual(main(["apply", "-f", f, "--yes", "--from-checkout", "-v"]), 0)
             self.assertIn(f"launchers: each imports vigil from {backend.package_root()}, in the git working tree", out.getvalue())
         self.assertIsNotNone(state.read_spec("demo", "tick"))
@@ -2017,9 +2018,9 @@ class ApplyTests(unittest.TestCase):
         self.assertIn("the tick does not apply this folder either", err.getvalue())  # not a trusted folder
         self.assertIsNone(state.read_spec("demo", "tick"))
         out = io.StringIO()
-        with mock.patch("sys.stdin.isatty", return_value=False), \
+        with mock.patch("sys.stdin.isatty", return_value=False), mock.patch("vigil.cli._yes_covered", return_value=True), \
                 mock.patch("builtins.input", side_effect=AssertionError("asked")), contextlib.redirect_stdout(out):
-            self.assertEqual(main(["apply", "-f", f, "--yes"]), 0)
+            self.assertEqual(main(["apply", "-f", f, "--yes"]), 0)  # in a folder a trust covers
         text = out.getvalue()
         self.assertLess(text.index("+ tick  script  every 1 h, and at load"), text.index("1 change loaded"), text)
         self.assertIn("bootstrap", calls.read_text())
@@ -2640,7 +2641,8 @@ class ApplyTests(unittest.TestCase):
                 main(["once", "2020-01-01 10:00", "--agent", "--brief", "docs/plan.md", "--role", "desk", "-f", f])
             with self.assertRaises(SystemExit):
                 main(["once", at, "--agent", "--brief", "docs/plan.md", "-f", f])  # no owner
-            code = main(["once", at, "--agent", "--brief", "docs/plan.md", "--role", "desk", "-f", f, "--yes"])  # no terminal here
+            with mock.patch("vigil.cli._yes_covered", return_value=True):  # no terminal here, in a folder a trust covers
+                code = main(["once", at, "--agent", "--brief", "docs/plan.md", "--role", "desk", "-f", f, "--yes"])
             self.assertEqual(code, 0)
             text = (self.proj / "vigil" / "jobs.toml").read_text()
             self.assertIn("[job.once-" + at.replace("-", "").replace(" ", "-").replace(":", "") + "]", text)
@@ -9940,7 +9942,7 @@ class KeptSessionRunTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["apply"]), 0)
         self.assertTrue(state.read_spec("demo", "desk")["agent"]["remote"])
-        with mock.patch.object(config, "person_at_terminal", return_value=False), \
+        with mock.patch.object(config, "person_at_terminal", return_value=False), mock.patch("vigil.cli._yes_covered", return_value=True), \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["apply", "--yes"]), 0)  # recorded: --yes has nothing of it to ask
 
