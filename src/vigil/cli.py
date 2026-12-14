@@ -1770,7 +1770,8 @@ def main(argv: list[str] | None = None) -> int:
                                      "Claude Code plugin; off a terminal it refuses and prints the plan")
     p.add_argument("--code", help="the folder that holds your repositories (default: code_root from the config; asked once on a terminal when none is recorded)")
     p.add_argument("--yes", action="store_true", help="for an installer that asked the person itself: no questions; trusts only "
-                                                      "the folders named with --trust (script jobs and attended modes only)")
+                                                      "the folders named with --trust (off a terminal for script jobs "
+                                                      "only, as `trust --yes`)")
     p.add_argument("--trust", action="append", metavar="DIR", help="a folder to trust (with --yes: the only ones trusted; "
                                                                    "on a terminal: added to the repositories under the code folder)")
     p.add_argument("--no-plugin", action="store_true", help="skip the Claude Code plugin step")
@@ -1790,8 +1791,9 @@ def main(argv: list[str] | None = None) -> int:
                                                        "installed jobs, and whether its commits run or wait (and why)")
     p.add_argument("--widen", action="store_true", help="move every --scripts folder to full trust: one screen with "
                                                         "their jobs and who can push to them, one question; terminal only")
-    p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: script jobs and attended modes only; "
-                                                      "an unattended agent mode needs the question on a terminal")
+    p.add_argument("--yes", action="store_true", help="the person said yes elsewhere: off a terminal it trusts for script jobs "
+                                                      "only, as --scripts (agent jobs and pulls wait); full trust is "
+                                                      "the question on a terminal")
     p.add_argument("--print", action="store_true", help="print the question's words (for a tool that asks in its own window)")
     p.add_argument("-v", "--verbose", action="store_true", help="every detail: each job's fields, each settings file and "
                                                                 "rule, the full consent, the commit and job file hashes, "

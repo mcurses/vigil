@@ -77,9 +77,9 @@ A tool installed on this Mac (an app, a CLI) that needs a job kept alive or run 
 in a folder of its own that the person can read (its state folder, say), and in its own setup step runs
 `vigil trust <that folder>`: on a terminal vigil asks the person once with the jobs named; an app without a terminal
 asks in its own window with the words `vigil trust <folder> --print` gives, then runs `vigil trust <folder> --yes`
-and says so. `--yes` covers script jobs and attended modes only: a job that would act as the person without a prompt,
-one with `protected = true` (the Full Disk Access interpreter) or a folder whose Claude files run commands (a hook, an
-MCP server) is the person's yes on a terminal. The tool never writes under vigil's config or state.
+and says so. Off a terminal `--yes` trusts the folder for script jobs only (as `--scripts`): an agent job, one with
+`protected = true` (the Full Disk Access interpreter) or a folder whose Claude files run commands (a hook, an MCP
+server) is the person's yes on a terminal, and so is full trust. The tool never writes under vigil's config or state.
 
 `vigil setup` is the person's command, once per machine (it trusts folders, turns the tick on, makes vigil's
 interpreters): do not run it for them; name it.

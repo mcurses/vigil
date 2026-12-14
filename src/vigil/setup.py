@@ -3,7 +3,8 @@
 - `vigil trust <folder>` is the one consent command: it reads the folder's job file, asks once with the jobs named and
   the modes in words, writes the folder into trusted_roots and applies the file now; from then on the tick keeps it
   current. It is also how a tool registers a job it ships (its own folder, a yes collected in the tool's own words,
-  `--yes`): script jobs and attended modes only, because an unattended agent mode is the person's yes on a terminal.
+  `--yes`): off a terminal that yes is the narrower consent below, never full trust, because full trust follows
+  pulls, agent jobs and every later commit, and only the person's yes to vigil's own screen on a terminal gives it.
   `vigil trust <folder> --scripts` is the narrower consent (follow_scripts): the tick follows the folder's commits for
   script jobs only, agent jobs wait for a terminal apply, and nothing there may act without a prompt, and a change that
   arrived by pull, merge or rebase waits too (unless the folder was listed in follow_pulls before 0.7.52; `--widen`
@@ -31,6 +32,11 @@ from vigil.jobfile import _CONTROL, _NAME_RE, JOB_FILE, JobFileError, folder_set
 
 class SetupError(RuntimeError):
     pass
+
+
+# what an off-terminal --yes gave instead of full trust, and how the person gives full trust
+NARROWED_LINE = ("Off a terminal --yes trusts for script jobs only: agent jobs and pulls wait. Full trust is "
+                 "`vigil trust {where}` on a terminal.")
 
 
 def preview(file: Path, data: bytes | None = None) -> list[dict]:
@@ -287,6 +293,12 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     from vigil import sync
 
     where = config.short(folder)
+    tty = config.person_at_terminal() if tty is None else tty
+    # off a terminal, --yes (and the --print that gives its words) is the narrower consent: full trust follows pulls,
+    # agent jobs and every later commit, and only the person's yes to vigil's own screen on a terminal gives that. A
+    # folder trusted fully already keeps its trust: nothing new is written for it
+    narrowed = (yes or print_only) and not tty and not scripts and not config.consented(folder)
+    scripts = scripts or narrowed
     if scripts and config.consented(folder):
         s = consent.Screen()
         s.title("vigil", f"trust {where} --scripts")
@@ -297,10 +309,10 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         acting = [j["name"] for j in jobs if j["unattended"]]
         if acting:
             raise SetupError(f"{', '.join(acting)} would act as you without a prompt: that needs the full `vigil trust "
-                             f"{where}`; --scripts does not cover it")
+                             f"{where}`" + (f" on a terminal; off a terminal --yes trusts for script jobs only; "
+                                           f"{config.NOT_A_TERMINAL}" if narrowed else "; --scripts does not cover it"))
     project = _check(folder, jobs, file_bytes)
     seen = sync.trust_snapshot(folder)  # the bytes the question shows: the tick applies those and no others
-    tty = config.person_at_terminal() if tty is None else tty
     by_hand = not yes  # the terminal's words, also for --print and off a terminal: what the person's own yes loads
     prepared = prepare(folder, by_hand=by_hand, scripts=scripts, file_bytes=file_bytes)  # the plan the yes executes
     st = states(project, jobs, prepared, scripts)
@@ -324,12 +336,14 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         if scripts:  # the narrower consent loads no session without the person at a terminal, as its tick does not
             held += [f"{j['name']}: an agent job" for j in jobs if j["here"] and j["kind"] == "agent"]
         if held:
+            covers = ("script jobs only" + (" off a terminal" if narrowed else "") if scripts else
+                      "script jobs and attended modes only")
             raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {where}`; "
-                             "--yes covers script jobs and attended modes only, without protected data or Claude files that run commands; "
+                             f"--yes covers {covers}, without protected data or Claude files that run commands; "
                              f"{config.NOT_A_TERMINAL}")
     elif not tty:
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
-                         f"words (`vigil trust --print` gives the words; script jobs and attended modes only); "
+                         f"words (`vigil trust --print` gives the words; off a terminal that trusts for script jobs only); "
                          f"{config.NOT_A_TERMINAL}.\n" + "\n".join(printed(build(verbose))))
     elif not _asked(lambda v: build(v or verbose), ask, "trust", str(folder), len(jobs)):
         s = consent.Screen()  # under the question it answers: the result alone, no second title
@@ -337,11 +351,14 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
         s.line()
         return s
     result = consent_and_apply(folder, by_hand=not yes, seen=seen, scripts=scripts,
-                               prepared=prepared)
+                               prepared=prepared, tty=tty)
     s = consent.Screen()
     if yes:  # no question was shown: the result is a screen of its own
-        s.title("vigil", f"trust {where}")
+        s.title("vigil", f"trust {where}" + (" --scripts" if scripts else ""))
     after(s, folder, jobs, st, result, scripts, verbose)
+    if narrowed:
+        s.line()
+        s.note(NARROWED_LINE.format(where=where))
     s.line()
     return s
 
@@ -614,16 +631,21 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
 
 
 def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None, scripts: bool = False,
-                      prepared: dict | None = None) -> dict:
+                      prepared: dict | None = None, tty: bool = False) -> dict:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
     load minutes later what nobody saw applied. A conflict is not a
     failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there.
     `prepared` (`prepare`): the plan made before the question, executed as it is; without one it is made here.
-    Returns {consent: the config lines written, early: the conflict lines or None, done: what execute did}."""
+    Returns {consent: the config lines written, early: the conflict lines or None, done: what execute did}. Full
+    trust is written only with `tty` (a person at a terminal); without one, only the narrower consent."""
     import contextlib
 
     from vigil import sync
+
+    if not scripts and not tty and not config.consented(folder):
+        raise SetupError(f"full trust is the person's yes on a terminal: `vigil trust {config.short(folder)}`; "
+                         f"nothing changed; {config.NOT_A_TERMINAL}")
 
     if seen is not None and sync.trust_snapshot(folder) != seen:  # a folder without a repository: the bytes the question named
         raise SetupError(f"{config.short(folder)} changed while the question waited: nothing changed, run "
@@ -786,12 +808,14 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     """Once per machine; every step says what it did; a second run finds everything done. On a terminal the
     repositories under the code folder that hold a job file are the candidates, named in one question (plus any
     `--trust` folder). With `--yes` (an installer, nobody reads the output first) only the `--trust` folders are
-    trusted, and only when no job there needs the person's own word; every other repository stays "new" in the
+    trusted, and only when no job there needs the person's own word; off a terminal for script jobs only, as `vigil
+    trust --yes` does there (agent jobs refuse the folder); every other repository stays "new" in the
     tick's report (a cloned stranger's job file must not ride on
     another tool's installer)."""
     from vigil import interp, sync
 
     tty = config.person_at_terminal() if tty is None else tty
+    narrow = yes and not tty  # an installer's --yes trusts its --trust folders for script jobs only (`trust`)
     trust_dirs = [Path(config.expand(d)).resolve() for d in (trust_dirs or [])]
     for d in trust_dirs:
         if not (d / JOB_FILE).is_file():
@@ -838,26 +862,32 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
 
         seen = {d: sync.trust_snapshot(d) for d in candidates}  # the bytes this question names
         if yes:
-            held = {d: h for d in candidates if (h := held_jobs(d, data=read[d]))}
-            for d in candidates:  # a `--scripts` folder: full trust follows pulls and agent jobs, which --scripts kept waiting
-                if config.follows_scripts(d, standing=True):
+            held = {d: h for d in candidates if (h := held_jobs(d, full=not narrow, data=read[d]))}
+            for d in candidates:
+                if narrow:  # off a terminal the narrower consent: it loads no session
+                    agents = [f"{j['name']}: an agent job" for j in previews[d] if j["here"] and j["kind"] == "agent"]
+                    if agents:
+                        held[d] = held.get(d, []) + agents
+                elif config.follows_scripts(d, standing=True):  # full trust follows pulls and agent jobs, which --scripts kept waiting
                     held[d] = ["widening a `--scripts` folder to full trust is the person's yes on a terminal"] + held.get(d, [])
             candidates = [d for d in candidates if d not in held]
         prepared = {}
         for d in candidates:  # the plan the yes executes, made before the question waits
             try:
-                prepared[d] = prepare(d, by_hand=not yes, file_bytes=read[d])
+                prepared[d] = prepare(d, by_hand=not yes, scripts=narrow, file_bytes=read[d])
             except SetupError as e:
                 prepared[d] = e
         if candidates:
             names = {d: _project_name(d, previews[d], read[d]) for d in candidates}
-            st = {d: states(names[d], previews[d], None if isinstance(prepared[d], SetupError) else prepared[d])
+            st = {d: states(names[d], previews[d], None if isinstance(prepared[d], SetupError) else prepared[d], narrow)
                   for d in candidates}
 
             def build(v: bool, asking: bool = True) -> consent.Screen:
                 return setup_screen(candidates, previews, st, prepared, names, verbose=v, asking=asking)
 
-            if yes:
+            if narrow:  # no screen of full trust: it is not what this gives; each folder says so after its result
+                agreed = True
+            elif yes:
                 out += [line for line in build(verbose, asking=False) if line]
                 agreed = True
             else:
@@ -868,13 +898,16 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                     try:
                         if isinstance(prepared[d], SetupError):
                             raise prepared[d]
-                        result = consent_and_apply(d, by_hand=not yes, seen=seen[d], prepared=prepared[d])
+                        result = consent_and_apply(d, by_hand=not yes, seen=seen[d], prepared=prepared[d],
+                                                   scripts=narrow, tty=tty)
                     except SetupError as e:
                         out.append(f"✗ {config.short(d)}: {e}")
                         continue
                     shown = consent.Screen()
-                    after(shown, d, previews[d], st[d], result, False, verbose)
+                    after(shown, d, previews[d], st[d], result, narrow, verbose)
                     out += [line.removeprefix("  ") for line in shown]
+                    if narrow:
+                        out.append(NARROWED_LINE.format(where=config.short(d)))
             else:
                 out.append("nothing trusted; `vigil trust <folder>` does one folder later")
         for d, h in held.items():
