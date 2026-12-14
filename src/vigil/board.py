@@ -597,11 +597,15 @@ def fixes_widget(jobs: list[dict], sync: dict | None, ctx: dict | None, order: i
     """The "Needs a look" List of both boards: an item per job or folder that needs a look, with whose fix it is,
     the command where it needs a terminal, and the buttons the feed carries out (press.py). Its layout goes with the
     push, as a board connected before the list had buttons has a Status list in its place; refs (the item keys) stay with vigil."""
-    from vigil.press import fix_items
+    from vigil.press import _cut, fix_items
 
     from vigil import holds as holdsmod
 
     items, refs = fix_items(jobs, sync, ctx)
+    rebuilt = config.rebuilt()  # shown until a person's `vigil status` has said it
+    if rebuilt:
+        items = [{"title": "Record store rebuilt", "state": "warn" if rebuilt["held"] else "info",
+                  "detail": _cut(config.rebuilt_words(rebuilt))}] + items
     items = items or [{"title": "nothing needs a look", "state": "ok"}]
     line = holdsmod.words(holds, now)  # the history of holds as one item; none when nothing waited
     if line:

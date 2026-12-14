@@ -349,7 +349,10 @@ _RECORDED = ("trusted_roots", "follow_scripts")
 # compared, never what it is compared against.
 # and what the one-time move found in the state folder and did not take as the person's (`not_adopted`), which `vigil
 # status` names once
-_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files", "stopped", "installed", "interpreter", "not_adopted")
+# and when the store was found missing and written again from the state folder (`rebuilt`: when, what was adopted and
+# what held), which `vigil status` says once and the board shows until then
+_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files", "stopped", "installed", "interpreter", "not_adopted",
+                      "rebuilt")
 RECORDS_FILE = "trust-records.json"
 # where an older vigil kept the records, in the state folder, which `vigil protect` does not cover: read once, at the
 # move (`_move_records`), never again
@@ -499,7 +502,7 @@ def _read_records() -> dict:
     data = _load_records()
     if data is None:
         return {}
-    if "installed" not in data:  # once, after the upgrade: the references a start compares against move here
+    if "installed" not in data and not _moving[0]:  # once, after the upgrade or a lost store: the references move here
         with _records_lock():
             data = _load_records()
             if data is None:
@@ -509,6 +512,7 @@ def _read_records() -> dict:
     return {k: v for k, v in data.items() if k in _STORE and isinstance(v, dict)}
 
 
+_moving = [False]  # set while `_move_references` judges the specs
 _OLD_TREE_SHA = ("python", "granted.tree-sha")  # where an older vigil kept the granted interpreter's hash
 
 
@@ -534,14 +538,26 @@ def _move_references(records: dict) -> dict:
             return records
     missed = records.setdefault("not_adopted", {})
     records["installed"] = {}
-    for sp in specs:
-        name = f"{sp['project']}/{sp['job']}"
-        if _adoptable(sp, loaded or {}):
-            records["installed"][name] = _installed_entry(sp)
-        else:
+    held = []
+    _moving[0] = True  # a read of the store while the specs are judged (a job file's load) does not start the move again
+    try:
+        for sp in specs:
+            name = f"{sp['project']}/{sp['job']}"
+            why = _not_adoptable(sp, loaded or {})
+            if why is None:
+                records["installed"][name] = _installed_entry(sp)
+                continue
+            held.append(name)
             fix = ("`vigil sync on`, `vigil board connect` or `vigil fleet connect`" if sp.get("builtin")
                    else f"`vigil apply` in {short(sp.get('root') or '?')} on a terminal")
-            missed[f"spec {name}"] = f"{name}; {fix}"
+            missed[f"spec {name}"] = f"{name} ({why}); {fix}"
+    finally:
+        _moving[0] = False
+    from vigil.state import iso, now
+
+    # said once by `vigil status`, and on the board until then: the store was missing and was written again
+    if specs:
+        records["rebuilt"] = {"at": iso(now()), "adopted": sorted(records["installed"]), "held": sorted(held)}
     old = state.state_root().joinpath(*_OLD_TREE_SHA)
     try:
         sha = old.read_text().strip()
@@ -565,22 +581,92 @@ def _move_references(records: dict) -> dict:
     return records
 
 
-def _adoptable(spec: dict, loaded: dict) -> bool:
-    """Whether the upgrade takes an older vigil's spec as the one it wrote: its launch agent is loaded under the job's
-    label, and the launch agent and the launcher on disk are the ones the spec records (by sha)."""
+def _not_adoptable(spec: dict, loaded: dict) -> str | None:
+    """Why the rebuild does not take a spec in the state folder as the one vigil wrote, None when it does: its launch
+    agent is loaded under the job's label, the launch agent and the launcher on disk are the ones the spec records (by
+    sha), and the spec is what its source renders now (`rendered_differs`). Neither file carries the job's command, so
+    without the last check a spec whose run was rewritten would be adopted and fired."""
     from vigil import backend
 
     label = spec.get("label")
     if label != f"vigil.{spec.get('project')}.{spec.get('job')}" or label not in loaded:
-        return False
+        return "its launch agent is not loaded"
     plist = backend.read_installed(label)
     if plist is None or not spec.get("installed_sha") or backend.sha(plist) != spec["installed_sha"]:
-        return False
+        return "its launch agent is not the one it records"
     try:
         launcher = backend.launcher_path(spec["project"], spec["job"]).read_bytes()
     except OSError:
-        return False
-    return bool(spec.get("launcher_sha")) and backend.sha(launcher) == spec["launcher_sha"]
+        return "its launcher is missing"
+    if not spec.get("launcher_sha") or backend.sha(launcher) != spec["launcher_sha"]:
+        return "its launcher is not the one it records"
+    return rendered_differs(spec)
+
+
+def rendered_differs(spec: dict) -> str | None:
+    """Why a spec in the state folder is not what its source renders now, None when it is, field for field as an
+    apply compares specs (`apply.changed_keys`). A builtin job of vigil's own (the tick, the feeds) is rendered from
+    vigil's own template; any other from its folder's job file, and only when that file is the one committed at the
+    folder's HEAD (an uncommitted edit, or a folder outside git, renders nothing)."""
+    from vigil import apply as applymod
+
+    try:
+        now = _render_now(spec)
+    except Exception as e:  # a job file that no longer loads, a git that fails: nothing to compare with
+        return f"its source does not render: {str(e).splitlines()[0][:160] if str(e) else type(e).__name__}"
+    if isinstance(now, str):
+        return now
+    keys = applymod.changed_keys(spec, now)
+    return f"differs from what its source renders now in: {', '.join(keys)}" if keys else None
+
+
+def _render_now(spec: dict) -> dict | str:
+    """The spec the job's source gives now, or why there is none."""
+    import subprocess
+
+    from vigil.gitcmd import git
+    from vigil.jobfile import RESERVED_PROJECT, load
+
+    project, job = spec.get("project"), spec.get("job")
+    if spec.get("builtin"):
+        if project != RESERVED_PROJECT:
+            return "a builtin job outside vigil's own project"
+        every = None if spec.get("default_every") else (spec.get("schedule") or {}).get("every_s")
+        from vigil import board, sync
+
+        if job == sync.JOB:
+            return sync.tick_job(every).to_spec()
+        kind = next((k for k, v in board.KINDS.items() if v["job"] == job), None)
+        if kind is None or not isinstance(spec.get("board"), str):
+            return "a builtin job vigil has no template for"
+        return board.feed_job(spec["board"], every, kind).to_spec()
+    root = spec.get("root")
+    if not isinstance(root, str) or not root:
+        return "no folder recorded"
+    path = Path(root) / "vigil" / "jobs.toml"
+    try:
+        top = git(root, "rev-parse", "--show-toplevel", capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"git failed: {e}"
+    if top.returncode != 0 or not top.stdout.strip():
+        return "its folder is not in a git repository"
+    repo = Path(top.stdout.strip()).resolve()
+    real = path.resolve()
+    if not real.is_relative_to(repo):
+        return "its job file lies outside its folder's repository"
+    try:
+        blob = git(repo, "cat-file", "blob", f"HEAD:{real.relative_to(repo)}", capture_output=True, timeout=30)
+        on_disk = real.read_bytes()
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"its job file cannot be read: {e}"
+    if blob.returncode != 0:
+        return "its job file is not in the folder's last commit"
+    if blob.stdout != on_disk:
+        return "its job file has uncommitted changes"
+    found = [j for j in load(path, blob.stdout.decode()).jobs if j.name == job]
+    if not found:
+        return "its folder's committed job file has no such job"
+    return found[0].to_spec()
 
 
 def not_adopted() -> list[str]:
@@ -593,6 +679,37 @@ def clear_not_adopted() -> None:
     """`vigil status` named them once."""
     records = _read_records()
     if records.pop("not_adopted", None) is not None:
+        _write_records(records)
+
+
+def rebuilt() -> dict | None:
+    """When the record store was found missing and written again from the state folder, until `vigil status` said so:
+    {"at": ISO, "adopted": [project/job], "held": [project/job]}, or None."""
+    rec = _read_records().get("rebuilt")
+    if not isinstance(rec, dict) or not isinstance(rec.get("at"), str):
+        return None
+    lists = {k: [n for n in rec.get(k) or [] if isinstance(n, str)] if isinstance(rec.get(k), list) else []
+             for k in ("adopted", "held")}
+    return {"at": rec["at"], **lists}
+
+
+def rebuilt_words(rec: dict) -> str:
+    """The one sentence for a rebuild, for `vigil status` and the board."""
+    from vigil.state import parse_iso
+
+    t = parse_iso(rec.get("at"))
+    when = t.astimezone().strftime("%a %d %b %H:%M") if t else rec.get("at") or "?"
+    held = rec.get("held") or []
+    return (f"the record store ({short(trust_records_path())}) was missing and was rebuilt from the state folder on "
+            f"{when}: {len(rec.get('adopted') or [])} job{'s' if len(rec.get('adopted') or []) != 1 else ''} adopted, "
+            f"{len(held)} held until `vigil apply` on a terminal" + (f": {', '.join(held)}" if held else ""))
+
+
+@_locked
+def clear_rebuilt() -> None:
+    """`vigil status` said it once."""
+    records = _read_records()
+    if records.pop("rebuilt", None) is not None:
         _write_records(records)
 
 

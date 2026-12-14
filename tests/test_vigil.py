@@ -17027,7 +17027,8 @@ class ConsentGateTests(unittest.TestCase):
         self.assertIn("now readable by you alone (700)", err.getvalue())
         self.assertIn("vigil has no record", config.spec_unrecorded(state.read_spec("trusted", "ghost")))
         code, said = self.main("status")
-        self.assertIn("found in the state folder, not adopted: trusted/ghost; `vigil apply` in", said)
+        self.assertIn("found in the state folder, not adopted: trusted/ghost (its launch agent is not loaded); "
+                      "`vigil apply` in", said)
         code, said = self.main("status")
         self.assertNotIn("not adopted", said)  # once
 
@@ -17047,8 +17048,79 @@ class ConsentGateTests(unittest.TestCase):
         self.assertEqual(code, 2, said)
         self.assertFalse((self.tmp / "ran").exists())
         self.assertEqual(sorted(config.not_adopted()), sorted([
-            f"trusted/backup; `vigil apply` in {config.short(self.folders['trusted'])} on a terminal",
-            f"trusted/ghost; `vigil apply` in {config.short(self.folders['trusted'])} on a terminal"]))
+            f"trusted/backup (its launch agent is not the one it records); `vigil apply` in "
+            f"{config.short(self.folders['trusted'])} on a terminal",
+            f"trusted/ghost (its launch agent is not loaded); `vigil apply` in {config.short(self.folders['trusted'])} "
+            "on a terminal"]))
+
+    def test_the_rebuild_adopts_no_spec_whose_command_was_rewritten(self):
+        """Security report 2026-12-14 (10), finding 1: a spec.json whose run was rewritten, its launch agent and
+        launcher left as vigil wrote them, then trust-records.json deleted: the rebuild adopted it and the next fire ran
+        the new command. Now a spec is adopted only when it is what the folder's committed job file renders."""
+        self.install_by_hand("trusted")
+        self.tamper("trusted", "backup", run=["/usr/bin/touch", str(self.tmp / "ran")], programs={})
+        code, said = self.main("_run", "trusted", "backup")
+        self.assertEqual(code, 2, said)
+        self.no_store()
+        code, said = self.main("_run", "trusted", "backup")
+        self.assertEqual(code, 2, said)
+        self.assertFalse((self.tmp / "ran").exists())
+        self.assertIsNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))  # the clean spec is adopted
+        self.assertIsNone(config.installed_record("trusted/backup"))
+        lines = " ".join(config.not_adopted())
+        self.assertIn("trusted/backup (differs from what its source renders now in: ", lines)
+        self.assertIn("run", lines.split("trusted/backup", 1)[1])
+
+    def test_the_rebuild_adopts_nothing_from_an_uncommitted_job_file_or_a_folder_outside_git(self):
+        self.install_by_hand("trusted")
+        self.no_store()
+        with self.file("trusted").open("a") as f:
+            f.write("\n# an edit not committed\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNotNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))
+        self.assertIn("its job file has uncommitted changes", " ".join(config.not_adopted()))
+        subprocess.run(["git", "-C", str(self.folders["trusted"]), "checkout", "--", "."], check=True)
+        self.no_store()
+        self.assertIsNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))
+        shutil.rmtree(self.folders["trusted"] / ".git")
+        self.no_store()
+        self.assertIsNotNone(config.spec_unrecorded(state.read_spec("trusted", "keep")))
+        self.assertIn("its folder is not in a git repository", " ".join(config.not_adopted()))
+
+    def test_the_rebuild_adopts_vigils_own_job_only_as_vigils_template_renders_it(self):
+        from vigil import sync
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            applymod.install(sync.tick_job().to_spec())
+        self.no_store()
+        self.assertIsNone(config.spec_unrecorded(sync.connected()))
+        self.tamper(sync.PROJECT, sync.JOB, run=["/usr/bin/touch", str(self.tmp / "ran")])
+        self.no_store()
+        self.assertIsNotNone(config.spec_unrecorded(sync.connected()))
+        self.assertIn(f"{sync.PROJECT}/{sync.JOB} (differs from what its source renders now in: run)",
+                      " ".join(config.not_adopted()))
+
+    def test_a_rebuilt_store_is_said_once_by_status_and_shown_on_the_board_until_then(self):
+        from vigil import board
+
+        self.install_by_hand("trusted")
+        self.tamper("trusted", "backup", run=["/usr/bin/touch", str(self.tmp / "ran")])
+        self.no_store()
+        with contextlib.redirect_stderr(io.StringIO()):
+            rec = config.rebuilt()
+        self.assertEqual((rec["adopted"], rec["held"]), (["trusted/keep"], ["trusted/backup"]))
+        _, props, _ = board.fixes_widget([], None, None, 0)
+        item = props["items"][0]
+        self.assertEqual((item["title"], item["state"]), ("Record store rebuilt", "warn"))
+        self.assertIn("was missing and was rebuilt from the state folder on", item["detail"])
+        self.assertIn("1 job adopted, 1 held until `vigil apply` on a terminal: trusted/backup", item["detail"])
+        code, said = self.main("status")
+        self.assertIn("was missing and was rebuilt from the state folder on", said)
+        self.assertIn("1 job adopted, 1 held until `vigil apply` on a terminal: trusted/backup", said)
+        code, said = self.main("status")
+        self.assertNotIn("rebuilt", said)  # once
+        _, props, _ = board.fixes_widget([], None, None, 0)
+        self.assertNotIn("Record store rebuilt", [i["title"] for i in props["items"]])
 
     def test_the_move_carries_a_kept_yes_from_kept_yes_json_as_granting_nothing(self):
         self.no_store()

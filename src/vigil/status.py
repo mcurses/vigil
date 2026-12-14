@@ -397,7 +397,7 @@ def collect(project: str | None = None, owner: str | None = None, leftovers: boo
             "scheduler": {"name": backend.name(), "notes": backend.notes()}, "jobs": jobs,
             "sync": {"on": sync.connected() is not None, "report": sync.last_report(), **_sync_health()},
             "holds": holds.summary(), "trust_unrecorded": config.trust_unrecorded(),
-            "not_adopted": config.not_adopted(), "answers_7d": state.answers_summary(7, now),
+            "not_adopted": config.not_adopted(), "rebuilt": config.rebuilt(), "answers_7d": state.answers_summary(7, now),
             **({"leftovers": seen} if seen else {})}
 
 

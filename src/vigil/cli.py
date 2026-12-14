@@ -904,7 +904,13 @@ def _trust_unrecorded_lines(data: dict) -> list[str]:
 
 
 def _not_adopted_lines(data: dict) -> None:
-    """Once, after the upgrade: what the move found in the state folder and did not take as the person's."""
+    """Once, after the upgrade or a lost record store: that the store was rebuilt, and what the move found in the state
+    folder and did not take as the person's."""
+    if data.get("rebuilt"):
+        from vigil import termlook
+
+        print(termlook.visible(config.rebuilt_words(data["rebuilt"]), one_line=True))
+        config.clear_rebuilt()
     for line in data.get("not_adopted") or []:
         print(f"found in the state folder, not adopted: {line}")
     if data.get("not_adopted"):
