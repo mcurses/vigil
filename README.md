@@ -625,6 +625,10 @@ nothing wider: `vigil trust <folder> --yes` and `vigil setup --yes --trust <fold
 `follow_scripts`, say "Off a terminal --yes trusts for script jobs only", and refuse a folder with an agent job. Full
 trust is only ever written after vigil's own question was answered on a terminal (`vigil trust`, `vigil trust --widen`,
 `vigil setup`); a person on a terminal who passes `--yes` gives it without the question.
+Every entry vigil writes into `trusted_roots` or `follow_scripts` is recorded in `trust-records.json` in vigil's state folder
+(terminal or not, when, by which command; a full-trust entry can only say terminal), never in your config; a folder
+trusted before that shows "full trust, how it was given not recorded" in `vigil status -v` (and `trust_unrecorded` in
+`--json`) until your next terminal `vigil trust` or `vigil apply` there, and keeps its trust.
 
 **How a change arrived.** In a `--scripts` folder the tick reads `git reflog show HEAD` back to the commit vigil
 last recorded for the folder (written at every apply: the tick's, a terminal's, `vigil trust`'s) and sorts each step by

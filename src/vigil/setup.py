@@ -631,14 +631,15 @@ def prepare(folder: Path, by_hand: bool, scripts: bool = False, file_bytes: byte
 
 
 def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = None, scripts: bool = False,
-                      prepared: dict | None = None, tty: bool = False) -> dict:
+                      prepared: dict | None = None, tty: bool = False, by: str = "trust") -> dict:
     """The file applied under a consent that holds in this process only, then the folder written into trusted_roots:
     an apply that fails outright (launchd unreachable, a file that does not load) consents nothing, so the tick cannot
     load minutes later what nobody saw applied. A conflict is not a
     failure: the folder is consented and the tick reports it until a person resolves it with vigil apply there.
     `prepared` (`prepare`): the plan made before the question, executed as it is; without one it is made here.
     Returns {consent: the config lines written, early: the conflict lines or None, done: what execute did}. Full
-    trust is written only with `tty` (a person at a terminal); without one, only the narrower consent."""
+    trust is written only with `tty` (a person at a terminal); without one, only the narrower consent. `by`: the command
+    named in the entry's record (`config.record_trust`)."""
     import contextlib
 
     from vigil import sync
@@ -666,7 +667,12 @@ def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = No
     if applied["early"] and applied["early"][0].startswith("not applied: "):
         raise SetupError(f"{applied['early'][0]}; the folder is not consented, nothing changed")
     sync.record_trust(folder, seen)
-    lines = [config.add_follow_scripts(folder) if scripts else config.add_trusted(folder)]
+    if scripts:
+        lines = [config.add_follow_scripts(folder, by, tty)]
+    elif tty:
+        lines = [config.add_trusted(folder, by, True)]
+    else:  # no terminal got here only for a folder already in trusted_roots: nothing is written, nothing recorded
+        lines = [f"{config.short(folder)} is already in trusted_roots"]
     return dict(applied, consent=lines)
 
 
@@ -899,7 +905,7 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
                         if isinstance(prepared[d], SetupError):
                             raise prepared[d]
                         result = consent_and_apply(d, by_hand=not yes, seen=seen[d], prepared=prepared[d],
-                                                   scripts=narrow, tty=tty)
+                                                   scripts=narrow, tty=tty, by="setup")
                     except SetupError as e:
                         out.append(f"✗ {config.short(d)}: {e}")
                         continue

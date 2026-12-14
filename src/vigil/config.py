@@ -17,6 +17,7 @@ everywhere.
 
 from __future__ import annotations
 
+import json
 import os
 import pwd
 import re
@@ -331,14 +332,94 @@ def _remove_from_list(key: str, folder) -> str | None:
         raise ConfigError(f"{p}: {key} spans more than one line; take {short(folder)!r} out of it by hand")
     line = f"{key} = [" + ", ".join(_toml_str(r) for r in keep) + "]"
     _write(p, pattern.sub(lambda m: line + (m.group(2) or ""), text, count=1))
+    _drop_record(key, folder)
     return f"{short(folder)} taken out of {key} in {p}"
+
+
+_RECORDED = ("trusted_roots", "follow_scripts")
+
+
+def trust_records_path() -> Path:
+    """Where vigil keeps how each consent entry was given: its own file in the state folder, so the person's config
+    keeps plain path strings and stays theirs to read and edit."""
+    from vigil.state import state_root
+
+    return state_root() / "trust-records.json"
+
+
+def _read_records() -> dict:
+    """{list name: {real folder path: {terminal, at, by}}}; a file that is missing or unreadable reads as no records."""
+    try:
+        data = json.loads(trust_records_path().read_text())
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if k in _RECORDED and isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
+def trust_record(key: str, folder) -> dict | None:
+    """How the entry for folder in `trusted_roots` or `follow_scripts` was given: {terminal, at (ISO), by (the command)};
+    None for an entry written before vigil recorded it."""
+    rec = _read_records().get(key, {}).get(_real(folder))
+    return rec if isinstance(rec, dict) else None
+
+
+def _write_records(records: dict) -> None:
+    from vigil.state import ensure_dir, private_open
+
+    p = trust_records_path()
+    ensure_dir(p.parent)
+    tmp = p.with_name(p.name + ".tmp")
+    with private_open(tmp, "w", fresh=True) as f:
+        json.dump(records, f, indent=2, sort_keys=True)
+        f.write("\n")
+    os.replace(tmp, p)
+
+
+def record_trust(key: str, folder, by: str, terminal: bool) -> None:
+    """Record how an entry of `trusted_roots` or `follow_scripts` was given: on a terminal or not, when, by which
+    command (trust, setup, apply, widen). Full trust is a person's yes on a terminal, so that entry may only say so."""
+    if key not in _RECORDED:
+        raise ValueError(f"no trust record for {key}")
+    if key == "trusted_roots" and terminal is not True:
+        raise AssertionError("a trusted_roots entry is given on a terminal only")
+    from vigil.state import iso, now
+
+    records = _read_records()
+    records.setdefault(key, {})[_real(folder)] = {"terminal": bool(terminal), "at": iso(now()), "by": by}
+    _write_records(records)
+
+
+def _drop_record(key: str, folder) -> None:
+    records = _read_records()
+    if records.get(key, {}).pop(_real(folder), None) is not None:
+        _write_records(records)
+
+
+def trust_unrecorded() -> list[str]:
+    """The folders of `trusted_roots` that no record says how they were given: trusted before vigil recorded it. They
+    keep their trust; a terminal `vigil trust` or `vigil apply` there gives them a record."""
+    try:
+        folders = _trusted_roots()
+    except ConfigError:
+        return []
+    return [short(f) for f in folders if trust_record("trusted_roots", f) is None]
+
+
+def backfill_trust(folder, by: str) -> bool:
+    """A person on a terminal ran a command in a folder of `trusted_roots` that has no record: it gets one now.
+    Whether it was in the list is read from the file, not from this process's provisional consent."""
+    want = _real(folder)
+    if not any(_real(p) == want for p in _trusted_roots()) or trust_record("trusted_roots", folder):
+        return False
+    record_trust("trusted_roots", folder, by, True)
+    return True
 
 
 def widen(folder) -> list[str]:
     """Move a `--scripts` folder to full trust: into trusted_roots, out of follow_scripts and follow_pulls (full trust
     follows pulls). trusted_roots is written first, so a failure in between leaves more consent written, never less
     than the person had."""
-    out = [add_trusted(folder)]
+    out = [add_trusted(folder, "widen", True)]
     for key in ("follow_scripts", "follow_pulls"):
         gone = _remove_from_list(key, folder)
         if gone:
@@ -346,16 +427,25 @@ def widen(folder) -> list[str]:
     return out
 
 
-def add_trusted(folder) -> str:
-    """Put a folder into trusted_roots (see `_add_to_list`)."""
+def add_trusted(folder, by: str, terminal: bool) -> str:
+    """Put a folder into trusted_roots (see `_add_to_list`) and record how it was given (`record_trust`). Only a person
+    on a terminal gives full trust: with `terminal` False this refuses before it writes anything."""
+    if terminal is not True:
+        raise AssertionError("a trusted_roots entry is given on a terminal only")
     if consented(folder):
+        backfill_trust(folder, by)
         return f"{short(folder)} is already in trusted_roots"
-    return _add_to_list("trusted_roots", folder)
+    out = _add_to_list("trusted_roots", folder)
+    record_trust("trusted_roots", folder, by, True)
+    return out
 
 
-def add_follow_scripts(folder) -> str:
-    """Put a folder into follow_scripts, the consent of `vigil trust --scripts`."""
-    return _add_to_list("follow_scripts", folder)
+def add_follow_scripts(folder, by: str, terminal: bool) -> str:
+    """Put a folder into follow_scripts, the consent of `vigil trust --scripts`, and record how it was given."""
+    out = _add_to_list("follow_scripts", folder)
+    if trust_record("follow_scripts", folder) is None:
+        record_trust("follow_scripts", folder, by, terminal)
+    return out
 
 
 def set_code_root(folder) -> str:

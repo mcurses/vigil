@@ -6102,6 +6102,82 @@ class ScriptsConsentTests(unittest.TestCase):
             f.write(json.dumps(old) + "\n")
         self.assertEqual(statusmod.collect(None, None)["answers_7d"]["asked"], 2)  # older than 7 days: not counted
 
+    def test_every_trust_records_how_it_was_given_in_vigils_state_not_in_the_config(self):
+        """Each entry vigil writes into trusted_roots or follow_scripts has a record in the state folder (terminal or
+        not, when, which command); the config keeps plain path strings; full trust may only say "terminal"."""
+        import json
+
+        from vigil import config, setup as setupmod
+
+        self.scripts_trust()  # off a terminal: follow_scripts
+        rec = config.trust_record("follow_scripts", self.proj)
+        self.assertEqual((rec["terminal"], rec["by"]), (False, "trust"))
+        self.assertRegex(rec["at"], r"^\d{4}-\d\d-\d\dT")
+        self.assertNotIn("terminal", self.cfg.read_text())
+        self.assertEqual(config.follow_scripts(), [config.short(self.proj)])
+        self.assertIsNone(config.trust_record("trusted_roots", self.proj))
+        with self.assertRaises(AssertionError):  # the writer: no full trust without a terminal
+            config.record_trust("trusted_roots", self.proj, "trust", False)
+        with self.assertRaises(AssertionError):
+            config.add_trusted(self.proj, "trust", False)
+        self.assertFalse(config.consented(self.proj))
+        list(setupmod.trust_widen(tty=True, ask=lambda _p: "y"))  # the person's yes: full trust, by widen
+        rec = config.trust_record("trusted_roots", self.proj)
+        self.assertEqual((rec["terminal"], rec["by"]), (True, "widen"))
+        self.assertIsNone(config.trust_record("follow_scripts", self.proj))  # the narrower entry left, so did its record
+        data = json.loads(config.trust_records_path().read_text())
+        self.assertEqual(list(data["trusted_roots"]), [str(self.proj.resolve())])
+        self.assertEqual(config.trust_unrecorded(), [])
+
+    def test_trust_unrecorded_names_folders_trusted_before_records_and_a_terminal_trust_or_apply_clears_them(self):
+        import contextlib
+        import io
+        import json
+        from unittest import mock
+
+        from vigil import config, setup as setupmod
+        from vigil.cli import main
+
+        (self.proj / "feed.sh").write_text("echo one\n")
+        self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')  # an entry from before vigil recorded how
+        self.commit(self.JOB)
+        self.assertTrue(config.consented(self.proj))  # it keeps its trust
+        self.assertEqual(config.trust_unrecorded(), [config.short(self.proj)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(main(["status", "--json"]), 0)
+        self.assertEqual(json.loads(out.getvalue())["trust_unrecorded"], [config.short(self.proj)])
+        line = f"full trust, how it was given not recorded: {config.short(self.proj)}"
+        for flags, shown in (([], False), (["-v"], True)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                main(["status", *flags])
+            self.assertEqual(line in out.getvalue(), shown, flags)
+        with mock.patch.object(config, "person_at_terminal", return_value=False):  # off a terminal: no record
+            list(setupmod.trust(self.proj, yes=True, tty=False))
+        self.assertEqual(config.trust_unrecorded(), [config.short(self.proj)])
+        with mock.patch.object(config, "person_at_terminal", return_value=True), \
+                mock.patch("builtins.input", return_value="y"), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["apply", "-f", str(self.proj / "vigil" / "jobs.toml")]), 0)
+        rec = config.trust_record("trusted_roots", self.proj)
+        self.assertEqual((rec["terminal"], rec["by"]), (True, "apply"))
+        self.assertEqual(config.trust_unrecorded(), [])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertNotIn("how it was given not recorded", out.getvalue())
+
+    def test_a_terminal_trust_in_a_folder_without_a_record_gives_it_one(self):
+        from vigil import config, setup as setupmod
+
+        (self.proj / "feed.sh").write_text("echo one\n")
+        self.cfg.write_text(f'trusted_roots = ["{self.proj}"]\n')
+        self.commit(self.JOB)
+        list(setupmod.trust(self.proj, yes=True, tty=True))
+        rec = config.trust_record("trusted_roots", self.proj)
+        self.assertEqual((rec["terminal"], rec["by"]), (True, "trust"))
+        self.assertEqual(config.trust_unrecorded(), [])
+
     def test_widen_moves_every_scripts_folder_to_full_trust_on_a_terminal_only(self):
         """`vigil trust --widen`: one screen naming each --scripts folder, its jobs and who can push to it, one
         question; the yes moves the folder into trusted_roots and out of follow_scripts and follow_pulls. Without a
@@ -12221,9 +12297,9 @@ class SetupTests(unittest.TestCase):
         b = self.repo("beta")
         setupmod.trust(b, yes=True, scripts=True, tty=False)
         (self.code / "empty").mkdir()
-        config.add_trusted(self.code / "empty")
+        config.add_trusted(self.code / "empty", "trust", True)
         g = self.repo("gamma")
-        config.add_trusted(g)
+        config.add_trusted(g, "trust", True)
         sync.run_once()
         (g / "vigil" / "jobs.toml").write_text(self.JOB + "\n# edited, not committed\n")
         sync.run_once()
@@ -12667,7 +12743,7 @@ class SetupTests(unittest.TestCase):
                     self.assertFalse(config.consented(self.tmp / "named"), (k, v))
                     self.assertTrue(config.consented(self.tmp / "kept"), (k, v))
             os.environ.pop("VIGIL_LAUNCHCTL")
-            msg = config.add_trusted(self.tmp / "new")
+            msg = config.add_trusted(self.tmp / "new", "trust", True)
             self.assertIn(str(mine), msg)
             self.assertIn(str(self.tmp / "new"), mine.read_text())
             self.assertNotIn("new", self.cfg.read_text())

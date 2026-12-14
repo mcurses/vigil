@@ -488,6 +488,8 @@ def cmd_apply(args) -> int:
               "say to the person what it installs and why, and on their yes run `vigil apply --yes`")
         return 1
     done = applymod.execute(plan, person=tty and not yes, judged=judged)
+    if tty:
+        config.backfill_trust(project.root, "apply")  # a folder trusted before vigil recorded it gets its record now
     if tty and not yes:
         syncmod.release_folders([project.root])  # the person's apply ends a `vigil undo <folder>` hold
     rows = consent.Screen()
@@ -864,6 +866,10 @@ def cmd_around(args) -> int:
     return 0
 
 
+def _trust_unrecorded_lines(data: dict) -> list[str]:
+    return [f"full trust, how it was given not recorded: {f}" for f in data.get("trust_unrecorded") or []]
+
+
 def cmd_status(args) -> int:
     if getattr(args, "around", None):
         return cmd_around(args)
@@ -903,6 +909,9 @@ def cmd_status(args) -> int:
                   "and `vigil apply` installs its jobs")
         _scheduler_lines(data)
         _protect_line()
+        if args.verbose:
+            for line in _trust_unrecorded_lines(data):
+                print(line)
         return 0
     widths = [max(len(r[i]) for r in rows) for i in range(len(rows[0]))]
     for r in rows:
@@ -976,6 +985,8 @@ def cmd_status(args) -> int:
             print(line)
     _protect_line()
     if args.verbose:
+        for line in _trust_unrecorded_lines(data):
+            print(line)
         for line in statusmod.quiet_lines(data["jobs"]):  # an older vigil's records: the jobs run as they are
             print(line)
         for j in data["jobs"]:
