@@ -26,7 +26,7 @@ import textwrap
 import tomllib
 from pathlib import Path
 
-from vigil import config, consent, state
+from vigil import config, consent, gate, state
 from vigil.consent import plain_text, wrap
 from vigil.jobfile import _CONTROL, _NAME_RE, JOB_FILE, JobFileError, folder_settings, load, name_of, settings_hold
 
@@ -293,11 +293,12 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
     from vigil import sync
 
     where = config.short(folder)
-    tty = config.person_at_terminal() if tty is None else tty
+    tty = gate.at_terminal(tty)
     # off a terminal, --yes (and the --print that gives its words) is the narrower consent: full trust follows pulls,
     # agent jobs and every later commit, and only the person's yes to vigil's own screen on a terminal gives that. A
     # folder trusted fully already keeps its trust: nothing new is written for it
-    narrowed = (yes or print_only) and not tty and not scripts and not config.consented(folder)
+    narrowed = ((yes or print_only) and not scripts and not config.consented(folder)
+                and gate.check("trust", folder=folder, yes=True, tty=tty).by != gate.TERMINAL_YES)
     scripts = scripts or narrowed
     if scripts and config.consented(folder):
         s = consent.Screen()
@@ -341,7 +342,7 @@ def trust(folder: Path, yes: bool = False, print_only: bool = False, tty: bool |
             raise SetupError("; ".join(held) + f": that yes is theirs, on a terminal: `vigil trust {where}`; "
                              f"--yes covers {covers}, without protected data or Claude files that run commands; "
                              f"{config.NOT_A_TERMINAL}")
-    elif not tty:
+    elif not gate.check("trust", folder=folder, tty=tty, scripts=scripts):
         raise SetupError("vigil trust asks the person: run it on a terminal, or pass --yes after asking them in your own "
                          f"words (`vigil trust --print` gives the words; off a terminal that trusts for script jobs only); "
                          f"{config.NOT_A_TERMINAL}.\n" + "\n".join(printed(build(verbose))))
@@ -526,8 +527,7 @@ def widen_screen(folders: list[Path]) -> consent.Screen:
 def trust_widen(tty: bool | None = None, ask=input) -> consent.Screen:
     """`vigil trust --widen`: every `--scripts` folder to full trust with one question on a terminal (`config.widen`
     each). The tick then follows what reaches them; a new unattended agent and new protected data still wait."""
-    tty = config.person_at_terminal() if tty is None else tty
-    if not tty:
+    if not gate.check("widen", tty=tty):
         raise SetupError("vigil trust --widen asks the person: full trust follows pulls and agent jobs, and only their "
                          f"yes on a terminal gives it; {config.NOT_A_TERMINAL}")
     folders = widen_candidates()
@@ -644,9 +644,9 @@ def consent_and_apply(folder: Path, by_hand: bool = True, seen: dict | None = No
 
     from vigil import sync
 
-    if not scripts and not tty and not config.consented(folder):
-        raise SetupError(f"full trust is the person's yes on a terminal: `vigil trust {config.short(folder)}`; "
-                         f"nothing changed; {config.NOT_A_TERMINAL}")
+    verdict = gate.check("trust", folder=folder, yes=True, tty=tty, scripts=scripts)
+    if not verdict and not config.consented(folder):
+        raise SetupError(verdict.why)
 
     if seen is not None and sync.trust_snapshot(folder) != seen:  # a folder without a repository: the bytes the question named
         raise SetupError(f"{config.short(folder)} changed while the question waited: nothing changed, run "
@@ -820,8 +820,9 @@ def setup(code: Path | None = None, yes: bool = False, tty: bool | None = None, 
     another tool's installer)."""
     from vigil import interp, sync
 
-    tty = config.person_at_terminal() if tty is None else tty
-    narrow = yes and not tty  # an installer's --yes trusts its --trust folders for script jobs only (`trust`)
+    tty = gate.at_terminal(tty)
+    # an installer's --yes trusts its --trust folders for script jobs only (`trust`): the gate's named grant
+    narrow = yes and gate.check("trust", yes=True, tty=tty, scripts=True).by == gate.NARROW_SCRIPTS
     trust_dirs = [Path(config.expand(d)).resolve() for d in (trust_dirs or [])]
     for d in trust_dirs:
         if not (d / JOB_FILE).is_file():

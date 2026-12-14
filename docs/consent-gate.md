@@ -29,8 +29,8 @@ command that loads it.
 | `vigil apply --yes` | the same | applies what the folder's consent covers, as off a terminal | as `vigil apply` off a terminal | as `vigil apply` off a terminal | refused, as `vigil apply` off a terminal |
 | `vigil apply --all` | every installed folder's jobs | asks once, then applies | per folder: loads, reloads and removes nothing, records only | the same | the folder refused |
 | `vigil once` | adds a job to the job file, then `vigil apply` | the typed entry loads; the rest as `vigil apply` | as `vigil apply` | as `vigil apply` | the entry is written; nothing applied |
-| `vigil run` | starts a job now | runs as typed (looser instruction check) | runs as a fire does: committed instructions only | script jobs as a fire does; agent jobs refused | refused; vigil's own jobs run |
-| `vigil stop` | ends a run; unloads a long-lived job and holds it | stops; the hold sticks until a terminal `vigil apply` | stops and holds, as on a terminal | the same | refused; names `vigil stop` on a terminal |
+| `vigil run` | starts a job now | runs as typed (looser instruction check) | runs as a fire does: committed instructions only, its precheck kept | script jobs as a fire does; agent jobs refused, except a kept session its own yes covers | refused, except vigil's own jobs and a kept session its own yes covers |
+| `vigil stop` | ends a run; unloads a long-lived job and holds it | stops; a long-lived job stays held (the tick and every apply without a terminal leave it) until a terminal `vigil apply` | stops and holds, as on a terminal | script jobs as on a terminal; agent jobs refused | refused, except vigil's own jobs and a kept session its own yes covers; names `vigil stop` on a terminal |
 | `vigil undo` | holds a job or a folder, unloads it | holds | refused | refused | refused |
 | `vigil trust <folder>` | writes `trusted_roots` (a record of the person's yes) | asks, writes full trust, applies | (trusted already) | `--yes` refused: widening is the terminal's | `--yes`: scripts-only trust (named grant); without `--yes` refused |
 | `vigil trust --widen` | moves `follow_scripts` folders to `trusted_roots` | asks | refused | refused | refused |
@@ -39,16 +39,16 @@ command that loads it.
 | `vigil oncall allow <command>` | records an allowed wake command | records it | refused | refused | refused |
 | `vigil oncall allow --remove` | takes an allowed command off | takes it off | takes it off (only narrows) | the same | the same |
 | `vigil oncall remove` | unloads an on-call session, drops its yes | removes | only a session whose yes was given off a terminal (`oncall add --yes`) | (the same) | (the same) |
-| `vigil board connect` / `disconnect` | installs, removes vigil's board feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
-| `vigil fleet connect` / `disconnect` | installs, removes vigil's fleet feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
-| `vigil sync on` / `off` | installs, removes the tick | installs, removes | installs, removes (vigil's own job) | the same | the same |
-| `vigil python install` / `remove` | copies, removes vigil's interpreters | installs, removes | installs, removes (vigil's own files) | the same | the same |
+| `vigil board connect`, `vigil board disconnect` | installs, removes vigil's board feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
+| `vigil fleet connect`, `vigil fleet disconnect` | installs, removes vigil's fleet feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
+| `vigil sync on`, `vigil sync off` | installs, removes the tick | installs, removes | installs, removes (vigil's own job) | the same | the same |
+| `vigil python install`, `vigil python remove` | copies, removes vigil's interpreters | installs, removes | installs, removes (vigil's own files) | the same | the same |
 | `vigil protect` | writes the managed-settings drop-in (sudo) | writes it | refused | refused | refused |
-| tick (`vigil sync run`, the tick's job) | loads, reloads, removes committed jobs | as off a terminal | applies what consent covers; held: kept sessions without their yes, undone and stopped jobs, new agent jobs that act unattended | script jobs only | not followed |
+| the tick (`vigil sync run`, the tick's job) | loads, reloads, removes committed jobs | as off a terminal | applies what consent covers; held: kept sessions without their yes, undone and stopped jobs, new agent jobs that act unattended | script jobs only | not followed; a folder whose consent went is reported, nothing applied |
 | a fire (`vigil _run`) | starts a job's run | (not typed) | runs when the folder's consent holds; a kept session only with its yes record; committed instructions only | the same | the same; consent of an untrusted folder is the person's terminal apply |
 | a kept session's start | starts the always-on session | (not typed) | only when its yes record covers the session as it is now | the same | the same |
 | a wake check's start | runs the on-call wake command | (not typed) | a session added off a terminal: only when `vigil oncall allow` covers the exact command in its folder | (the same) | (the same) |
-| `vigil diff`, `status`, `cost`, `logs`, `paths`, `attach`, `init`, `oncall list`, `board`, `fleet`, `board feed`, `fleet feed`, `python`, `sync`, `trust --list` | nothing that runs (they read, write a template, push to a board, or join a session already running) | as off a terminal | runs | runs | runs |
+| `vigil diff`, `vigil status`, `vigil cost`, `vigil logs`, `vigil paths`, `vigil attach`, `vigil init`, `vigil oncall list`, `vigil board`, `vigil board feed`, `vigil fleet`, `vigil fleet feed`, `vigil python`, `vigil sync`, `vigil trust --list` | nothing that runs (they read, write a template, push to a board, or join a session already running) | as off a terminal | runs | runs | runs |
 
 `tests/test_vigil.py` `ConsentGateTests` checks one line of this table per test, and fails when a subcommand of the CLI
 is missing here.

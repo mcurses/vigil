@@ -775,8 +775,11 @@ def tick_every() -> str:
 
 def _one_folder(root: Path, file: Path, entry: dict) -> None:
     """The tick's pass over one consented folder: load, gate, plan and apply; `entry` records what came of it."""
-    from vigil import apply as applymod
+    from vigil import apply as applymod, gate
 
+    if not (verdict := gate.check("apply", folder=root, tty=False)):  # the tick is never a person: consent covers it
+        entry.update(state="no longer consented", detail=verdict.why[:300])
+        return
     try:
         project = load(file)
     except Exception as e:  # any error, not only the parser's own: one folder's file never stops the others

@@ -15944,3 +15944,428 @@ class ConfigFolderModeTests(unittest.TestCase):
         config._write(old / "config.toml", "code_root = \"/x\"\n")
         self.assertEqual(0o755, stat.S_IMODE(old.stat().st_mode))
         self.assertEqual(0o600, stat.S_IMODE((old / "config.toml").stat().st_mode))
+
+
+class ConsentGateTests(unittest.TestCase):
+    """docs/consent-gate.md, line by line: every command and tick path that loads, reloads, removes, starts or stops a
+    job, or writes a record that stands for a yes, asks `gate.check`, which answers "a person at a terminal" or "this
+    record covers it". One test per line of the table (ROWS), and one that fails when a subcommand is missing there."""
+
+    JOBS = textwrap.dedent("""\
+        project = "{name}"
+
+        [job.keep]
+        kind = "script"
+        host = "any"
+        run = ["/bin/sh", "keep.sh"]
+        keepalive = true
+        owner = "role:dev"
+        why = "w"
+
+        [job.backup]
+        kind = "script"
+        host = "any"
+        run = ["/bin/sh", "keep.sh"]
+        every = "1h"
+        owner = "role:dev"
+        why = "w"
+    """)
+
+    # the table's first cells, each with the test that checks its line
+    ROWS = {
+        "`vigil apply`": "test_row_apply",
+        "`vigil apply --yes`": "test_row_apply_yes",
+        "`vigil apply --all`": "test_row_apply_all",
+        "`vigil once`": "test_row_once",
+        "`vigil run`": "test_row_run",
+        "`vigil stop`": "test_row_stop",
+        "`vigil undo`": "test_row_undo",
+        "`vigil trust <folder>`": "test_row_trust",
+        "`vigil trust --widen`": "test_row_trust_widen",
+        "`vigil setup`": "test_row_setup",
+        "`vigil oncall add`": "test_row_oncall_add",
+        "`vigil oncall allow <command>`": "test_row_oncall_allow",
+        "`vigil oncall allow --remove`": "test_row_oncall_allow_remove",
+        "`vigil oncall remove`": "test_row_oncall_remove",
+        "`vigil board connect`, `vigil board disconnect`": "test_row_board",
+        "`vigil fleet connect`, `vigil fleet disconnect`": "test_row_fleet",
+        "`vigil sync on`, `vigil sync off`": "test_row_sync_on_off",
+        "`vigil python install`, `vigil python remove`": "test_row_python",
+        "`vigil protect`": "test_row_protect",
+        "the tick (`vigil sync run`, the tick's job)": "test_row_tick",
+        "a fire (`vigil _run`)": "test_row_fire",
+        "a kept session's start": "test_row_kept_start",
+        "a wake check's start": "test_row_wake_start",
+        "`vigil diff`, `vigil status`, `vigil cost`, `vigil logs`, `vigil paths`, `vigil attach`, `vigil init`, "
+        "`vigil oncall list`, `vigil board`, `vigil board feed`, `vigil fleet`, `vigil fleet feed`, `vigil python`, "
+        "`vigil sync`, `vigil trust --list`": "test_row_reads",
+    }
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.folders = {}
+        for kind in ("trusted", "scripts", "untrusted"):
+            d = self.tmp / kind
+            (d / "vigil").mkdir(parents=True)
+            (d / "keep.sh").write_text("sleep 1\n")
+            (d / "vigil" / "jobs.toml").write_text(self.JOBS.format(name=kind))
+            for args in (("init", "-q"), ("config", "user.email", "t@example.invalid"), ("config", "user.name", "t"),
+                         ("add", "-A"), ("commit", "-q", "-m", "jobs")):
+                subprocess.run(["git", "-C", str(d), *args], check=True, capture_output=True)
+            self.folders[kind] = d
+        self.cfg = self.tmp / "config.toml"
+        self.cfg.write_text(f'trusted_roots = ["{self.folders["trusted"]}"]\n'
+                            f'follow_scripts = ["{self.folders["scripts"]}"]\n')
+        env = {"VIGIL_STATE_DIR": str(self.tmp / "state"), "VIGIL_LAUNCH_AGENTS_DIR": str(self.tmp / "agents"),
+               "VIGIL_LAUNCHCTL": str(_fake_launchctl(self.tmp)), "VIGIL_CONFIG": str(self.cfg)}
+        old = {k: os.environ.get(k) for k in env}
+        os.environ.update(env)
+        self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.update({k: v})
+                                 for k, v in old.items()])
+        self.assertTrue(config.sandboxed())
+
+    def file(self, kind: str) -> Path:
+        return self.folders[kind] / "vigil" / "jobs.toml"
+
+    def install_by_hand(self, kind: str) -> None:
+        """The jobs installed as a person's terminal apply installs them."""
+        done = applymod.execute(applymod.plan(load(self.file(kind)), by_hand=True), person=True)
+        self.assertTrue(any("keep" in line for line in done), done)
+
+    def main(self, *argv, tty=False, answer="y"):
+        from vigil import sync
+        from vigil.cli import main
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("sys.stdin.isatty", return_value=tty), mock.patch("builtins.input", return_value=answer), \
+                mock.patch.object(sync, "connected", return_value=None), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(list(argv))
+        return code, out.getvalue() + err.getvalue()
+
+    def check(self, act, tty=False, **kw):
+        from vigil import gate
+
+        return gate.check(act, tty=tty, **kw)
+
+    def spec(self, kind: str, job: str = "keep") -> dict:
+        return state.read_spec(kind, job) or next(j for j in load(self.file(kind)).jobs if j.name == job).to_spec()
+
+    def loaded(self, label: str) -> bool:
+        return label in backend.loaded_labels()
+
+    # -- the table and the CLI -----------------------------------------------------------------------------------
+
+    def table(self) -> list[str]:
+        text = (Path(__file__).resolve().parents[1] / "docs" / "consent-gate.md").read_text()
+        rows = [line.split("|")[1].strip() for line in text.splitlines() if line.startswith("| ")]
+        return [r for r in rows if r != "Command or path"]
+
+    def test_every_line_of_the_table_has_its_test_and_every_test_its_line(self):
+        self.assertEqual(sorted(self.table()), sorted(self.ROWS))
+        for name in self.ROWS.values():
+            self.assertTrue(callable(getattr(self, name, None)), name)
+
+    def test_every_subcommand_of_the_cli_is_in_the_table(self):
+        import argparse
+
+        from vigil.cli import build_parser
+
+        def subparsers(p):
+            return [a for a in p._actions if isinstance(a, argparse._SubParsersAction)]
+
+        names = []
+        for name, p in subparsers(build_parser())[0].choices.items():
+            names.append(f"vigil {name}")
+            for nested in subparsers(p):
+                names += [f"vigil {name} {n}" for n in nested.choices]
+        cells = " ".join(self.table())
+        missing = [n for n in names if f"`{n}`" not in cells and f"`{n} " not in cells]
+        self.assertEqual(missing, [], "subcommands missing from docs/consent-gate.md")
+
+    # -- one test per line ----------------------------------------------------------------------------------------
+
+    def test_row_apply(self):
+        """Security report 2026-12-14 (8), finding 3: off a terminal, without --yes, in a folder no trust covers,
+        `vigil apply` reloaded a stopped job and removed a job after an uncommitted edit. Now nothing is applied."""
+        from vigil import gate
+
+        self.install_by_hand("untrusted")
+        backend.unload("vigil.untrusted.keep")  # stopped
+        code, said = self.main("apply", "-f", str(self.file("untrusted")))
+        self.assertEqual(code, 1, said)
+        self.assertIn("nothing applied", said)
+        self.assertIn("vigil trust", said)
+        self.assertFalse(self.loaded("vigil.untrusted.keep"))
+        # an uncommitted edit that drops a job removes nothing either
+        self.file("untrusted").write_text(self.JOBS.format(name="untrusted").split("[job.backup]")[0])
+        code, said = self.main("apply", "-f", str(self.file("untrusted")))
+        self.assertEqual(code, 1, said)
+        self.assertIsNotNone(state.read_spec("untrusted", "backup"))
+        self.assertTrue(backend.unit_path("vigil.untrusted.backup").exists())
+        # what covers it elsewhere
+        self.assertEqual(self.check("apply", folder=self.folders["trusted"]).by, gate.TRUSTED)
+        self.assertEqual(self.check("apply", folder=self.folders["scripts"]).by, gate.SCRIPTS)
+        self.assertTrue(self.check("apply", folder=self.folders["untrusted"], tty=True).person)
+
+    def test_row_apply_yes(self):
+        from vigil import gate
+
+        self.install_by_hand("untrusted")
+        backend.unload("vigil.untrusted.keep")
+        code, said = self.main("apply", "--yes", "-f", str(self.file("untrusted")))
+        self.assertEqual(code, 1, said)
+        self.assertIn(f"vigil trust {config.short(self.folders['untrusted'])} --yes", said)
+        self.assertFalse(self.loaded("vigil.untrusted.keep"))
+        v = self.check("apply", folder=self.folders["untrusted"], yes=True, tty=True)
+        self.assertEqual((v.ok, v.by, v.person), (True, gate.TERMINAL_YES, False))
+        self.assertEqual(self.check("apply", folder=self.folders["trusted"], yes=True).by, gate.TRUSTED)
+
+    def test_row_apply_all(self):
+        self.install_by_hand("untrusted")
+        backend.unload("vigil.untrusted.keep")
+        code, said = self.main("apply", "--all")
+        self.assertEqual(code, 1, said)
+        self.assertIn(config.short(self.folders["untrusted"]), said)
+        self.assertFalse(self.loaded("vigil.untrusted.keep"))
+
+    def test_row_once(self):
+        code, said = self.main("once", "-f", str(self.file("untrusted")), "2099-01-01 10:00",
+                               "--run", self.wake_program(), "--owner", "role:dev")
+        self.assertEqual(code, 1, said)
+        self.assertIn("[job.once-20990101-1000]", self.file("untrusted").read_text())  # the entry is written
+        self.assertIsNone(state.read_spec("untrusted", "once-20990101-1000"))  # nothing applied
+
+    def test_row_run(self):
+        from vigil import gate
+
+        self.install_by_hand("untrusted")
+        code, said = self.main("run", "untrusted/backup")
+        self.assertEqual(code, 1, said)
+        self.assertIn("not run", said)
+        self.assertIsNone(state.read_heartbeat("untrusted", "backup").get("last_trigger"))
+        self.assertEqual(self.check("run", spec=self.spec("trusted")).by, gate.TRUSTED)
+        self.assertEqual(self.check("run", spec=self.spec("scripts")).by, gate.SCRIPTS)
+        self.assertFalse(self.check("run", spec=dict(self.spec("scripts"), kind="agent")))
+        self.assertEqual(self.check("run", spec=dict(self.spec("untrusted"), builtin=True)).by, gate.OWN)
+        self.assertTrue(self.check("run", spec=self.spec("untrusted"), tty=True).person)
+
+    def test_row_stop(self):
+        from vigil import gate
+
+        self.install_by_hand("untrusted")
+        code, said = self.main("stop", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("nothing stopped", said)
+        self.assertTrue(self.loaded("vigil.untrusted.keep"))
+        self.assertEqual(self.check("stop", spec=self.spec("trusted")).by, gate.TRUSTED)
+        self.assertEqual(self.check("stop", spec=self.spec("scripts")).by, gate.SCRIPTS)
+        self.assertTrue(self.check("stop", spec=self.spec("untrusted"), tty=True).person)
+
+    def test_row_undo(self):
+        self.install_by_hand("untrusted")
+        self.assertFalse(self.check("undo"))
+        code, said = self.main("undo", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("run it on a terminal", said)
+        self.assertTrue(self.check("undo", tty=True))
+
+    def test_row_trust(self):
+        from vigil import gate
+
+        self.assertEqual(self.check("trust", folder=self.folders["untrusted"], yes=True, scripts=True).by,
+                         gate.NARROW_SCRIPTS)
+        self.assertFalse(self.check("trust", folder=self.folders["untrusted"], scripts=True))  # no --yes: no grant
+        self.assertIn("vigil trust", self.check("trust", folder=self.folders["untrusted"], yes=True).why)
+        code, said = self.main("trust", str(self.folders["untrusted"]))
+        self.assertEqual(code, 1, said)
+        self.assertFalse(config.consented(self.folders["untrusted"]))
+        self.assertTrue(self.check("trust", folder=self.folders["untrusted"], tty=True).person)
+
+    def test_row_trust_widen(self):
+        self.assertFalse(self.check("widen"))
+        code, said = self.main("trust", "--widen")
+        self.assertEqual(code, 1, said)
+        self.assertTrue(config.follows_scripts(self.folders["scripts"]))
+        self.assertFalse(config.consented(self.folders["scripts"]))
+
+    def test_row_setup(self):
+        from vigil import setup as setupmod
+
+        with self.assertRaises(setupmod.SetupError):  # agent-free --trust folder: scripts-only, off a terminal
+            list(setupmod.setup(self.tmp, yes=True, plugin=False, trust_dirs=[self.tmp / "nowhere"], tty=False))
+        lines = list(setupmod.setup(self.tmp, yes=True, plugin=False, trust_dirs=[self.folders["untrusted"]], tty=False))
+        self.assertTrue(lines)
+        self.assertFalse(config.consented(self.folders["untrusted"]))  # never full trust off a terminal
+        self.assertTrue(config.follows_scripts(self.folders["untrusted"]))  # the named grant
+        self.assertEqual(config.trust_record("follow_scripts", self.folders["untrusted"])["terminal"], False)
+
+    def test_row_oncall_add(self):
+        from vigil import gate
+
+        self.assertEqual(self.check("oncall add", yes=True, mode="default").by, gate.NARROW_ONCALL)
+        self.assertEqual(self.check("oncall add", yes=True, mode="plan").by, gate.NARROW_ONCALL)
+        refused = self.check("oncall add", yes=True, mode="acceptEdits", folder=self.folders["untrusted"])
+        self.assertFalse(refused)
+        self.assertIn("--mode acceptEdits", refused.why)
+        self.assertIn("no terminal to ask on", self.check("oncall add").why)
+        self.assertTrue(self.check("oncall add", tty=True).person)
+
+    def test_row_oncall_allow(self):
+        from vigil import oncall
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(oncall.allow(self.wake_program(), tty=False, cwd=str(self.tmp)), 1)
+        self.assertIn("only a person on a terminal", err.getvalue())
+        self.assertEqual(config.allowed_programs(), {})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(oncall.allow(self.wake_program(), tty=True, cwd=str(self.tmp)), 0)
+        self.assertEqual(len(config.allowed_programs()), 1)
+
+    def test_row_oncall_allow_remove(self):
+        from vigil import oncall
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            oncall.allow(self.wake_program(), tty=True, cwd=str(self.tmp))
+        with mock.patch("sys.stdin.isatty", return_value=False), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(oncall.allow(remove_program=self.wake_program()), 0)  # only narrows: off a terminal too
+        self.assertEqual(config.allowed_programs(), {})
+
+    def test_row_oncall_remove(self):
+        from vigil import gate, oncall
+
+        config.record_kept_yes_how("oncall/desk", self.tmp, "session", "oncall add", True)
+        refused = self.check("oncall remove", spec={"project": "oncall", "job": "desk"})
+        self.assertFalse(refused)
+        self.assertIn("on a terminal", refused.why)
+        config.record_kept_yes_how("oncall/desk", self.tmp, "session", "oncall add --yes", False)
+        self.assertEqual(self.check("oncall remove", spec={"project": "oncall", "job": "desk"}).by,
+                         gate.NARROW_ONCALL)
+        self.assertTrue(self.check("oncall remove", spec={"project": "oncall", "job": "desk"}, tty=True))
+        with mock.patch.object(oncall, "_read", return_value={}), mock.patch.object(state, "read_spec",
+                                                                                     return_value={"x": 1}):
+            config.record_kept_yes_how("oncall/desk", self.tmp, "session", "oncall add", True)
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                self.assertEqual(oncall.remove("desk", tty=False), 1)
+            self.assertIn("on a terminal", err.getvalue())
+
+    def own_row(self, argv, target):
+        from vigil import gate
+
+        seen = []
+        real = gate.check
+
+        def spy(act, **kw):
+            seen.append(act)
+            return real(act, **kw)
+
+        with mock.patch.object(gate, "check", side_effect=spy), mock.patch(target, return_value=[]) as done:
+            code, said = self.main(*argv)
+        self.assertEqual(code, 0, said)
+        self.assertEqual(seen, ["own"])
+        self.assertTrue(done.called)
+        self.assertEqual(gate.check("own", tty=False).by, gate.OWN)
+
+    def test_row_board(self):
+        self.own_row(["board", "disconnect"], "vigil.board.disconnect")
+        self.own_row(["board", "connect", "--board", "ann/shop/b"], "vigil.board.connect")
+
+    def test_row_fleet(self):
+        self.own_row(["fleet", "disconnect"], "vigil.board.disconnect")
+        self.own_row(["fleet", "connect", "--board", "ann/shop/f"], "vigil.board.connect")
+
+    def test_row_sync_on_off(self):
+        self.own_row(["sync", "off"], "vigil.sync.off")
+        self.own_row(["sync", "on"], "vigil.sync.on")
+
+    def test_row_python(self):
+        if backend.name() != "launchd":
+            self.skipTest("vigil python is macOS only")
+        self.own_row(["python", "remove"], "vigil.interp.remove")
+        self.own_row(["python", "install"], "vigil.interp.install")
+
+    def test_row_protect(self):
+        from vigil import protect
+
+        self.assertFalse(self.check("protect"))
+        with mock.patch("sys.stdin.isatty", return_value=False), self.assertRaises(protect.ProtectError):
+            protect._terminal_only()
+
+    def test_row_tick(self):
+        from vigil import sync
+
+        entry = {"root": str(self.folders["untrusted"]), "state": "unchanged", "detail": "", "done": []}
+        sync._one_folder(self.folders["untrusted"], self.file("untrusted"), entry)
+        self.assertEqual(entry["state"], "no longer consented")
+        self.assertIsNone(state.read_spec("untrusted", "keep"))
+        report = sync.run_once()
+        roots = {f["root"] for f in report["folders"]}
+        self.assertIn(str(self.folders["trusted"]), roots)
+        self.assertNotIn(str(self.folders["untrusted"]), roots)
+        self.assertIsNotNone(state.read_spec("trusted", "keep"))
+        self.assertIsNone(state.read_spec("untrusted", "keep"))
+
+    def wake_program(self) -> str:
+        p = self.tmp / "has-mail.sh"
+        if not p.exists():
+            p.write_text("#!/bin/sh\nexit 1\n")
+            p.chmod(0o755)
+        return str(p)
+
+    def kept_spec(self):
+        spec = self.spec("trusted")
+        return dict(spec, kind="agent", schedule={"keepalive": True},
+                    agent={"permission": "plan", "account": "default", "brief": "b.md", "brief_sha": "0" * 64})
+
+    def test_row_fire(self):
+        """A fire of a kept session asks the gate with no person (`runner._hold_kept`, `_start_refusal`): only its own
+        yes record starts it (end to end: KeptSessionRunTests, "no yes is recorded for this kept session")."""
+        spec = self.kept_spec()
+        self.assertFalse(self.check("kept", spec=spec, tty=False))
+        import inspect
+
+        self.assertIn('gate.check("kept", spec=spec, tty=False)', inspect.getsource(runner._hold_kept))
+        self.assertIn('gate.check("kept", spec=spec, tty=False)', inspect.getsource(runner._start_refusal))
+
+    def test_row_kept_start(self):
+        from vigil import gate
+
+        spec = self.kept_spec()
+        refused = self.check("kept", spec=spec)
+        self.assertEqual((refused.ok, refused.what), (False, "session"))
+        applymod.record_kept_yes(spec, "session")
+        self.assertEqual(self.check("kept", spec=spec).by, gate.KEPT_YES)
+        changed = dict(spec, agent=dict(spec["agent"], permission="acceptEdits"))
+        self.assertEqual(self.check("kept", spec=changed).what, "session")
+
+    def test_row_wake_start(self):
+        from vigil import gate, wake
+
+        spec = dict(self.kept_spec(), project="oncall", job="desk", wake_check=[self.wake_program()], cwd=str(self.tmp))
+        config.record_kept_yes_how("oncall/desk", spec["root"], "session", "oncall add --yes", False)
+        self.assertFalse(self.check("wake", spec=spec))
+        with contextlib.redirect_stdout(io.StringIO()):
+            from vigil import oncall
+
+            oncall.allow(self.wake_program(), tty=True, cwd=str(self.tmp))
+        self.assertEqual(self.check("wake", spec=spec).by, gate.ALLOWED)
+        config.record_kept_yes_how("oncall/desk", spec["root"], "session", "oncall add", True)
+        config.remove_allowed(self.wake_program())
+        self.assertEqual(self.check("wake", spec=spec).by, gate.KEPT_YES)  # a terminal's yes saw the wake check
+        with mock.patch("vigil.oncall.is_oncall", return_value=True):
+            config.record_kept_yes_how("oncall/desk", spec["root"], "session", "oncall add --yes", False)
+            self.assertIn("never allowed on a terminal", wake.off_terminal_allow(spec))
+
+    def test_row_reads(self):
+        """The commands that change nothing that runs do not ask the gate and run off a terminal anywhere."""
+        from vigil import gate
+
+        self.install_by_hand("untrusted")
+        with mock.patch.object(gate, "check", side_effect=AssertionError("asked the gate")):
+            for argv in (["status"], ["diff", "-f", str(self.file("untrusted"))], ["cost"], ["oncall", "list"],
+                         ["sync"], ["trust", "--list"], ["paths", str(self.folders["untrusted"])]):
+                code, said = self.main(*argv)
+                self.assertIn(code, (0, 1), (argv, said))
+                self.assertNotIn("asked the gate", said, argv)

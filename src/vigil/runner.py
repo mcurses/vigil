@@ -825,12 +825,13 @@ def _start_refusal(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dic
     the same judges a fresh fire asks: `_prestart_refusal` (spec, undo, moved folders, the folder hold, programs,
     vigil's interpreter, consent), its kept yes, and the folder's files (`_judge_files`). Raises the refusal; returns
     (the spec as recorded, the spec the session starts with)."""
-    from vigil.apply import kept_wait
+    from vigil import gate
 
     refusal, spec = _prestart_refusal(spec)
     if refusal:
         raise _refused(refusal["error"], refusal.get("needs"), refusal.get("hold"))
-    if (wait := kept_wait(spec)):
+    if not (verdict := gate.check("kept", spec=spec, tty=False)):
+        wait = (verdict.what, verdict.why)
         raise _refused(f"no yes is recorded for this kept session{_kept_changed(wait)}; `vigil apply` in "
                        f"{spec['root']} on a terminal asks for it", "apply", "held_change")
     return _judge_files(spec, typed, log, extra)
@@ -850,9 +851,10 @@ def _hold_kept(spec: dict, run_spec: dict, env: dict, log, trigger: str, start, 
     problem = agent.check_profile(account)
     if problem:
         raise agent.AgentError(problem, needs="login" if "never logged in" in problem else None)
-    from vigil.apply import kept_wait
+    from vigil import gate
 
-    if (wait := kept_wait(spec)):  # only a terminal apply's yes for this job loads it; without it it never starts
+    if not (verdict := gate.check("kept", spec=spec, tty=False)):  # only its own yes record starts it, never a fire
+        wait = (verdict.what, verdict.why)
         raise agent.AgentError(f"no yes is recorded for this kept session{_kept_changed(wait)}; `vigil apply` in "
                                f"{spec['root']} on a terminal asks for it", needs="apply")
     from vigil import wake
@@ -874,7 +876,7 @@ def _hold_kept(spec: dict, run_spec: dict, env: dict, log, trigger: str, start, 
             spec, run_spec = _start_refusal(spec, trigger == "manual" or started_by == "person", log, extra)
             break
         except agent.AgentError as e:
-            if not since or started_by not in ("mail", "person"):
+            if not since or started_by not in ("mail", "person", "session"):
                 raise
             wake.refuse_wake(project, job, since, started_by, str(e))
             log.write(f"# vigil: woken by {started_by}, not started: {e}; it sleeps on\n")

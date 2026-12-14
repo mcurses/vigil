@@ -316,7 +316,7 @@ def _kept_status(spec: dict, hb: dict, running: bool) -> dict | None:
             tpath = str(claudefiles.transcript_path(spec["agent"].get("account", "default"), spec["cwd"], sid))
     return {"folder": spec.get("cwd"), "host": spec.get("host"), "session_id": sid,
             "transcript": hb.get("transcript") or tpath, "state": st, "since": since,
-            "started_by": hb.get("started_by") if hb.get("started_by") in ("keepalive", "mail", "person") else None,
+            "started_by": hb.get("started_by") if hb.get("started_by") in ("keepalive", "mail", "person", "session") else None,
             # the last wake the start's judges refused while it slept on: {"by", "at", "why"}; None once it started
             "wake_refused": (wake.read(project, job).get("wake_refused") if st == "asleep"
                              and isinstance(hb.get("wake_refused"), str) else None)}

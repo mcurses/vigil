@@ -150,7 +150,9 @@ def _confirm(question: str, ask) -> bool:
 
 
 def _terminal_only() -> None:
-    if not config.person_at_terminal():
+    from vigil import gate
+
+    if not gate.check("protect"):
         raise ProtectError("vigil protect changes root's files: " + config.NOT_A_TERMINAL
                            + " (`vigil protect --print` shows what it would write)")
 

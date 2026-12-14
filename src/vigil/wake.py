@@ -86,6 +86,11 @@ def fall_asleep(project: str, job: str) -> None:
     log_line(project, job, "asleep: no new turn for its sleep_after; the session was ended")
 
 
+# who may wake a sleeping session: its wake check ("mail"), a person's `vigil run` on a terminal ("person"), and a
+# `vigil run` off a terminal that the gate let through ("session"), which starts it as a fire does
+WAKERS = ("mail", "person", "session")
+
+
 def request_wake(project: str, job: str, by: str) -> bool:
     """Ask the sleeping session's wrapper to start it; False when it does not sleep."""
     woke = []
@@ -108,7 +113,7 @@ def take_wake(project: str, job: str) -> str | None:
 
     def change(d):
         w = d.get("wake")
-        if isinstance(w, dict) and w.get("by") in ("mail", "person"):
+        if isinstance(w, dict) and w.get("by") in WAKERS:
             taken.append(w["by"])
             d.pop("wake", None)
             d.pop("asleep_since", None)
@@ -263,15 +268,12 @@ def sleeping(specs: list[dict] | None = None) -> list[dict]:
 def off_terminal_allow(spec: dict) -> str | None:
     """Why an on-call job added off a terminal may not run its wake check: its program was never allowed on a terminal,
     or changed since; None when allowed, or when the job's yes was given on a terminal (or before vigil recorded how)."""
-    from vigil import config, oncall
+    from vigil import gate, oncall
 
     if not oncall.is_oncall(spec):
         return None
-    how = config.kept_yes_how(f"{spec['project']}/{spec['job']}")
-    if not how or how.get("terminal") is not False:
-        return None
-    verdict = config.wake_allow_verdict(spec.get("wake_check"), spec.get("cwd"))
-    return verdict[1] if verdict else None
+    verdict = gate.check("wake", spec=spec, tty=False)  # a fire or the tick: never a person
+    return None if verdict else verdict.why
 
 
 def refusal(spec: dict) -> str | None:

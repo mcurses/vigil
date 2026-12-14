@@ -31,7 +31,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from vigil import config, state
+from vigil import config, gate, state
 from vigil.termlook import visible
 
 PROJECT = "oncall"
@@ -42,7 +42,7 @@ MODES = {"default": "manual", "plan": "plan", "acceptEdits": "acceptEdits"}
 ACCEPT_EDITS_WORDS = ("In acceptEdits it changes files in {folder} without asking, also while nobody is attached; "
                       "that yes is yours on a terminal: --yes never gives it.")
 # the modes `oncall add --yes` may give without a terminal: the session asks before it changes a file
-YES_MODES = ("default", "plan")
+YES_MODES = gate.YES_MODES  # the modes `vigil oncall add --yes` covers (the gate's named grant)
 SHARE_LINE = ("To share this job, move its entry (and its brief) into the repository's vigil/jobs.toml by hand; "
               "`vigil oncall add` writes nothing there.")
 
@@ -317,7 +317,8 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
     if print_only:
         screen(spec, raw, verbose=True, asking=False, printing=True).show()
         return 0
-    tty = (config.person_at_terminal() and os.isatty(1)) if tty is None else tty
+    tty = gate.at_terminal() and os.isatty(1) if tty is None else tty
+    verdict = gate.check("oncall add", folder=folder, yes=yes, tty=tty, mode=mode)
     unallowed = None
     if yes and not tty and spec.get("wake_check"):
         # off a terminal a wake check runs only where a terminal's record covers its exact argv (`vigil oncall allow`);
@@ -326,10 +327,8 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
         if unallowed:
             raw = entry(folder, name, mode, profile, channels, None, sleep_after)
             spec = _spec(raw, name, brief)
-    if yes and mode not in YES_MODES:
-        print(f"vigil: oncall add {name}: held: --mode {mode} changes files in {config.short(folder)} without asking; "
-              "that yes is the person's on a terminal: run the same `vigil oncall add` without --yes and answer its "
-              f"question; --yes covers {' and '.join(YES_MODES)} only", file=sys.stderr)
+    if not verdict:
+        print(f"vigil: oncall add {name}: {'held: ' if yes else ''}{verdict.why}", file=sys.stderr)
         return 1
     if yes:
         held = _hold(spec)
@@ -337,10 +336,6 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
             print(f"vigil: oncall add {name}: held: {held}; on a terminal, run the same `vigil oncall add` without "
                   "--yes and answer its question", file=sys.stderr)
             return 1
-    elif not tty:
-        print(f"vigil: oncall add {name}: no terminal to ask on; `vigil oncall add ... --print` shows what a yes "
-              "keeps, and --yes gives it where a yes without a terminal may", file=sys.stderr)
-        return 1
     else:
         from vigil import setup as setupmod
 
@@ -413,8 +408,7 @@ def allow(program: str | None = None, list_only: bool = False, remove_program: s
             print(f"{visible(command, one_line=True)} is no longer allowed; an on-call wake check added off a terminal "
                   "that runs it does not run")
         return 0
-    tty = config.person_at_terminal() if tty is None else tty
-    if not tty:
+    if not gate.check("allow", tty=tty):
         print("vigil: oncall allow: only a person on a terminal allows a wake command; run it in a terminal tab "
               f"({config.NOT_A_TERMINAL})", file=sys.stderr)
         return 1
@@ -465,14 +459,19 @@ def list_jobs(as_json: bool = False) -> int:
     return 0
 
 
-def remove(name: str) -> int:
-    """Unload the job, then delete its entry and its brief; no question."""
+def remove(name: str, tty: bool | None = None) -> int:
+    """Unload the job, then delete its entry and its brief; no question. Off a terminal only a session whose yes was
+    given off a terminal (`vigil oncall add --yes`): one a person added on a terminal is theirs to remove (the gate)."""
     from vigil import apply as applymod
     from vigil.jobfile import load
 
     jobs = _read()
     if name not in jobs and state.read_spec(PROJECT, name) is None:
         print(f"vigil: oncall remove: no on-call job {name}", file=sys.stderr)
+        return 1
+    verdict = gate.check("oncall remove", spec={"project": PROJECT, "job": name}, tty=tty)
+    if not verdict:
+        print(f"vigil: oncall remove {name}: {verdict.why}", file=sys.stderr)
         return 1
     jobs.pop(name, None)
     _write(jobs)
