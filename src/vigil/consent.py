@@ -275,14 +275,16 @@ def claims(view: dict) -> dict:
     `reads` (rank 5), `raw` (rules shown as written), `other` (the other reasons a file carries a command, as
     written), `files` (the settings files with allow rules), `rules` [(file, rule)], `each` [(file, rule, words,
     wide)]: every rule with its words and whether it lets the session run any command (or is shown as written)."""
-    from vigil.jobfile import folder_settings, settings_rules, unfollowed_commands
+    from vigil.jobfile import folder_settings, local_settings_files, settings_rules, unfollowed_commands
 
     out = {"words": [], "reads": [], "raw": [], "other": [], "files": [], "rules": [], "each": []}
     rest: list[str] = []  # the reasons of skill, command and agent files: they follow the settings and MCP ones
     for folder, added in view["folders"]:
         where = f"{config.short(folder)}/" if added else ""
         said = f"in the added folder {config.short(folder)}: " if added else ""  # as apply and the tick say it
-        for rel, local in ((".claude/settings.json", False), (".claude/settings.local.json", True)):
+        # the local settings a session there loads: the repository top's (`../.claude/settings.local.json`) and its own
+        files = [(".claude/settings.json", False)] + [(os.path.relpath(f, folder), True) for f in local_settings_files(folder)]
+        for rel, local in files:
             rules, reasons = settings_rules(folder / rel, local)
             label = where + rel
             if rules:

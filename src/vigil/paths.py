@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from vigil import __version__, config, consent
-from vigil.jobfile import JOB_FILE, Job, folder_settings, host_matches, load, program_files
+from vigil.jobfile import JOB_FILE, Job, folder_settings, host_matches, load, local_settings_files, program_files
 
 GLOBS = ["vigil/**"]  # the job file itself is covered by this glob, never listed
 UNLISTED = "files a script sources or imports are not listed: vigil does not record them"
@@ -25,8 +25,7 @@ def _claude_files(folder: Path) -> list[str]:
     out = [os.path.normpath(os.path.join(folder, rel)) for rel in fs.get("each") or {}]
     for key in fs.get("hook_files") or {}:
         out.append(os.path.normpath(os.path.join(home, key[2:]) if key.startswith("~/") else os.path.join(folder, key)))
-    if fs.get("local"):
-        out.append(str(folder / ".claude" / "settings.local.json"))
+    out += [str(f) for f in local_settings_files(folder)]
     return out
 
 

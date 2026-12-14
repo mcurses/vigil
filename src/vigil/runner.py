@@ -629,8 +629,8 @@ def _judge_files(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dict]
     if run_spec is spec and agent.local_left_out(spec):
         # an attended mode too: neither an allow rule nor an env block of an unapproved local settings file
         # reaches a session
-        log.write(f"# vigil: left out the folder's local Claude settings (.claude/settings.local.json changed "
-                  f"since apply); approve them with `vigil apply` in {spec['root']}\n")
+        log.write(f"# vigil: left out {agent.local_left_out_words(spec)}; approve them with `vigil apply` in "
+                  f"{spec['root']}\n")
         run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
     return spec, run_spec
 

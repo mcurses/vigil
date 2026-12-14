@@ -89,7 +89,7 @@ def folder_settings_changed(spec: dict) -> str | None:
     """A sentence when the Claude files of a folder the session loads from (the one it works in, and each added one)
     differ from what apply recorded (added, removed or changed), else None. A folder without a recording to compare
     with (an older vigil's) is not compared."""
-    from vigil.jobfile import folder_settings, local_changed, session_folders, tree_changes
+    from vigil.jobfile import folder_settings, local_changed, local_label, session_folders, tree_changes
 
     parts = []
     for where, folder, recorded in session_folders(spec):
@@ -104,7 +104,8 @@ def folder_settings_changed(spec: dict) -> str | None:
                 parts.append(f"{where}{what} changed since apply ({', '.join(names[:6])}"
                              + (f" and {len(names) - 6} more)" if len(names) > 6 else ")"))
         if local_changed(recorded, now):
-            parts.append(f"{where}the folder's local Claude settings file (.claude/settings.local.json) changed since apply")
+            parts.append(f"{where}the folder's local Claude settings ({local_label(now if now.get('local') else recorded)}) "
+                         "changed since apply")
     return "; ".join(parts) or None
 
 
@@ -202,11 +203,30 @@ def claude_local_note(spec: dict) -> str | None:
 def local_left_out(spec: dict) -> bool:
     """The folder's local settings file changed since apply: every run, in every mode, starts without it
     (`--setting-sources user,project`) until the person's `vigil apply` records it, so neither an allow rule nor an
-    env block of it reaches a session unapproved."""
-    from vigil.jobfile import folder_settings, local_changed, session_folders
+    env block of it reaches a session unapproved. The repository top's file is of the same source, so the flag
+    leaves it out as well."""
+    return bool(local_changed_names(spec))
 
-    return any(recorded is not None and local_changed(recorded, folder_settings(folder) or {})
-               for _where, folder, recorded in session_folders(spec))
+
+def local_changed_names(spec: dict) -> list[str]:
+    """The local settings files that changed since apply, by their paths from each session folder (the repository
+    top's as `../.claude/settings.local.json`), an added folder's with its `where`."""
+    from vigil.jobfile import folder_settings, local_changed, local_label, session_folders
+
+    out = []
+    for where, folder, recorded in session_folders(spec):
+        if recorded is None:
+            continue
+        now = folder_settings(folder) or {}
+        if local_changed(recorded, now):
+            out.append(where + local_label(now if now.get("local") else recorded))
+    return out
+
+
+def local_left_out_words(spec: dict) -> str:
+    """`the folder's local Claude settings (<files> changed since apply)`, for the run's notes."""
+    names = local_changed_names(spec) or [".claude/settings.local.json"]
+    return f"the folder's local Claude settings ({', '.join(names)} changed since apply)"
 
 
 def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
@@ -239,7 +259,8 @@ def tolerable_drift(spec: dict, why: list[str] | None = None) -> dict | None:
         names += [n if not where else str(folder / n) for n in one[1]]
     if not (local or names or claude_local):
         return None
-    return {"leave_out_local": local, "files_changed": bool(names), "files": names, "claude_local": claude_local or False}
+    return {"leave_out_local": local, "files_changed": bool(names), "files": names, "claude_local": claude_local or False,
+            **({"local_words": local_left_out_words(spec)} if local else {})}
 
 
 def _tolerable(folder: Path, recorded: dict, now: dict, mode: str | None, why: list[str],
@@ -279,12 +300,13 @@ def new_skill_folders(spec: dict) -> list[str]:
             continue
         rec = recorded.get("each") or {}
         seen_dirs = {str(Path(n).parent) for n in rec} | {str(q) for n in rec for q in Path(n).parents}
-        skills = {Path(n).parts[2] for n in rec if claude_file_kind(n) == "skill"}
+        lead = lambda parts: next(i for i, p in enumerate(parts) if p != "..")  # a parent's skill: ../.claude/skills/
+        skills = {Path(n).parts[:lead(Path(n).parts) + 3] for n in rec if claude_file_kind(n) == "skill"}
         for n in (folder_settings(folder) or {}).get("each") or {}:
             parts = Path(n).parts
-            if n in rec or claude_file_kind(n) != "skill" or parts[2] not in skills:
+            if n in rec or claude_file_kind(n) != "skill" or parts[:lead(parts) + 3] not in skills:
                 continue
-            for i in range(4, len(parts)):  # the topmost folder below the skill's own that apply never saw
+            for i in range(lead(parts) + 4, len(parts)):  # the topmost folder below the skill's own that apply never saw
                 d = str(Path(*parts[:i]))
                 if d not in seen_dirs:
                     out.add(d if not where else str(folder / d))
@@ -298,7 +320,7 @@ def describe_tolerated(tol: dict, root: str) -> str:
     if tol.get("claude_local"):
         parts.append(f"reads the changed {', '.join(tol['claude_local'][:4])}, which no commit holds")
     if tol["leave_out_local"]:
-        parts.append("left out the folder's local Claude settings (.claude/settings.local.json changed since apply)")
+        parts.append(f"left out {tol.get('local_words') or local_left_out_words({})}")
     if tol["files_changed"]:
         what = ", ".join(tol["files"][:8]) + (f" and {len(tol['files']) - 8} more" if len(tol["files"]) > 8 else "")
         parts.append(f"unapproved skills or commands with only a name, a description or an argument hint and no shell "
@@ -499,20 +521,24 @@ def drift_note(spec: dict, out: dict | None = None) -> str | None:
         return (f"{lead}; " if lead else "") + f"the next run goes ahead: {describe_tolerated(v['tolerated'], spec['root'])}"
     lead = claude_local_note(spec)
     if v and local_left_out(spec):
-        rest = (f"the next run leaves out the folder's local Claude settings (.claude/settings.local.json changed "
-                f"since apply); approve them with `vigil apply` in {spec['root']}")
+        rest = f"the next run leaves out {local_left_out_words(spec)}; approve them with `vigil apply` in {spec['root']}"
         return f"{lead}; {rest}" if lead else rest
     return lead
 
 
 def local_allows(cwd: str, tools: set[str], blocked: bool = False) -> list[str]:
-    """The allow rules of the folder's local settings file that would have let one of these tools through; with
-    `blocked` (the session sat on a prompt whose tool is not named), every rule, since any of them might have."""
-    try:
-        cfg = json.loads((Path(cwd) / ".claude" / "settings.local.json").read_text())
-        rules = [r for r in ((cfg.get("permissions") or {}).get("allow") or []) if isinstance(r, str)]
-    except (OSError, ValueError, AttributeError):
-        return []
+    """The allow rules of the folder's local settings files (the repository top's and its own) that would have let
+    one of these tools through; with `blocked` (the session sat on a prompt whose tool is not named), every rule,
+    since any of them might have."""
+    from vigil.jobfile import local_settings_files
+
+    rules = []
+    for f in local_settings_files(Path(cwd)):
+        try:
+            cfg = json.loads(f.read_text())
+            rules += [r for r in ((cfg.get("permissions") or {}).get("allow") or []) if isinstance(r, str) and r not in rules]
+        except (OSError, ValueError, AttributeError):
+            continue
     if blocked and not tools:
         return rules
     out = []

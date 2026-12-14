@@ -803,12 +803,13 @@ def changed_programs(spec: dict) -> str | None:
 def folder_settings(folder: Path) -> dict | None:
     """What apply records of the Claude files a session in this folder loads (one byte hash decides drift). `tree`: one sha over every file of the tree
     (`claude_files`: everything under `.claude/` but the local settings, `CLAUDE.md`, `CLAUDE.local.md`, `.mcp.json`,
-    the parents' `CLAUDE.md` and `CLAUDE.local.md` up to the root and `.claude/rules/` up to the repository's top,
-    keyed `../CLAUDE.md` and so on; `untracked` names those no commit holds),
+    the parents' `CLAUDE.md` and `CLAUDE.local.md` up to the root and their skills, agents, commands and rules up to
+    the repository's top, keyed `../CLAUDE.md` and so on; `untracked` names those no commit holds),
     with `each`, the per-file shas, so a run can tell which changed; `carry`: the files that carry a command by the
     strict rule (`carries_command`), the consent reasons; `hook_files`: the files the hooks run outside the tree, each
-    with its sha; `local`: `.claude/settings.local.json` apart, untracked,
-    with its own sha and rule (`hold`). Nothing else is parsed. None when the folder has none of them."""
+    with its sha; `local`: the local settings files a session there loads (`local_settings_files`: the repository
+    top's and the folder's own), apart, untracked, with one sha and their rule (`hold`), and `files`, their paths from
+    the folder, when they are not the folder's own file alone. Nothing else is parsed. None when the folder has none of them."""
     files = claude_files(folder)
     each = {os.path.relpath(q, folder): _sha(_file_bytes(q)) for q in files}
     carry = {}
@@ -819,11 +820,19 @@ def folder_settings(folder: Path) -> dict | None:
             carry[rel] = why
     out: dict = {"tree": _sha(repr(sorted(each.items())).encode()) if each else None, "each": each, "carry": carry}
     run = _settings(folder / ".claude" / "settings.json")[1]
-    local_path = folder / ".claude" / "settings.local.json"
-    if local_path.exists() or local_path.is_symlink():
-        hold, local_run = _settings(local_path, local=True)
-        out["local"] = {"sha": _sha(_file_bytes(local_path)), "hold": hold}
-        run += local_run
+    locals_ = local_settings_files(folder)
+    if locals_:
+        hold: list[str] = []
+        for q in locals_:
+            reasons, local_run = _read_settings(q, True, folder)[:2]
+            hold += [r for r in reasons if r not in hold]
+            run += local_run
+        rels = [os.path.relpath(q, folder) for q in locals_]
+        own = rels == [LOCAL_FILES[1]]  # the folder's own file alone: its sha as an older vigil recorded it
+        out["local"] = {"sha": _sha(_file_bytes(locals_[0])) if own else
+                        _sha(repr([(r, _sha(_file_bytes(q))) for r, q in zip(rels, locals_)]).encode()), "hold": hold}
+        if not own:
+            out["local"]["files"] = rels
     outside = {_hook_key(f, folder): _sha(_file_bytes(f)) for f in run}
     for key in list(outside):
         if key in each:  # in the tree: its sha is there, and the hook makes it carry one
@@ -871,6 +880,8 @@ _INERT_SETTINGS = {"$schema", "permissions", "hooks", "model", "language", "them
 # every scheduled task), the local settings (untracked, its own rule), and Finder's .DS_Store: not in the tree
 _NOT_CLAUDE_FILES = {".claude/settings.local.json", ".claude/worktrees", ".claude/scheduled_tasks.lock"}
 UNTRACKED_CLAUDE_FILES = ("CLAUDE.local.md",)  # in the tree, but untracked by design: the tick's commit gate leaves it out
+# what Claude Code loads of each parent's `.claude/` up to the repository's top (skills, subagents, rules; commands too)
+PARENT_CLAUDE_DIRS = ("skills", "agents", "commands", "rules")
 
 
 def claude_files(folder: Path) -> list[Path]:
@@ -878,9 +889,11 @@ def claude_files(folder: Path) -> list[Path]:
     with their scripts, agents, commands, rules, hook scripts, anything a session there may read or run), `.mcp.json`,
     and `CLAUDE.md` and `CLAUDE.local.md`, which every session there loads like the brief; of each parent folder up to
     the filesystem's root, the `CLAUDE.md` and `CLAUDE.local.md`, which Claude Code loads from every folder above the
-    one it works in (also outside a
-    repository); and of each parent up to the repository's top, everything under `.claude/rules/` (none outside a
-    repository). Nested `CLAUDE.md` files below the folder stay out. Left out: the local settings (their own rule),
+    one it works in (also outside a repository); and of each parent up to the repository's top, everything under
+    `.claude/skills/`, `.claude/agents/`, `.claude/commands/` and `.claude/rules/`, which Claude Code loads from every
+    folder up to the top (none outside a repository; commands are not documented to, and are taken like skills).
+    A parent's `.claude/settings.json` and `.mcp.json` stay out: Claude Code reads them from the folder it works in
+    only; the repository top's local settings are `local_settings_files`. Nested `CLAUDE.md` files below the folder stay out. Left out: the local settings (their own rule),
     what Claude Code writes there itself (`worktrees/`, `scheduled_tasks.lock`) and `.DS_Store`. A symlinked directory
     counts as the link itself. Sorted, so the tree's sha is stable."""
     out = [folder / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES, ".mcp.json")
@@ -891,7 +904,8 @@ def claude_files(folder: Path) -> list[Path]:
     for d in folder.parents:
         out += [d / n for n in ("CLAUDE.md", *UNTRACKED_CLAUDE_FILES) if (d / n).is_file() or (d / n).is_symlink()]
         if in_repo:
-            out += _walk(d / ".claude" / "rules", d)
+            for sub in PARENT_CLAUDE_DIRS:
+                out += _walk(d / ".claude" / sub, d)
             in_repo = d != top
     return sorted(out)
 
@@ -899,6 +913,53 @@ def claude_files(folder: Path) -> list[Path]:
 def repo_top(folder: Path) -> Path | None:
     """The top of the repository the folder is in (the nearest folder with a `.git`), or None outside one."""
     return next((d for d in (folder, *folder.parents) if (d / ".git").exists()), None)
+
+
+def local_settings_files(folder: Path) -> list[Path]:
+    """The `.claude/settings.local.json` files a session in this folder loads, those there now: the one at the
+    repository's top (in a worktree, the main checkout's top), which Claude Code reads and writes even when it starts
+    in a subfolder, and the folder's own beside it, which it still reads when an earlier version left one there. The
+    folder's own only outside a repository, when the top is the home folder, or when the top, its `.git` or its
+    `.claude` is not this account's (Claude Code keeps the file with the folder's settings then)."""
+    own = folder / ".claude" / "settings.local.json"
+    top = _local_settings_top(folder)
+    files = ([top / ".claude" / "settings.local.json"] if top is not None and top != folder else []) + [own]
+    return [f for f in files if f.exists() or f.is_symlink()]
+
+
+def _local_settings_top(folder: Path) -> Path | None:
+    top = repo_top(folder)
+    if top is None:
+        return None
+    top = _main_checkout(top)
+    if top == config._account_home():
+        return None
+    for p in (top, top / ".git", top / ".claude"):
+        try:
+            if os.lstat(p).st_uid != os.getuid():
+                return None
+        except OSError:
+            if p == top / ".claude":
+                continue
+            return None
+    return top
+
+
+def _main_checkout(top: Path) -> Path:
+    """A worktree's main checkout (its `.git` file names a git dir whose `commondir` leads to the main `.git`); any
+    other top as it is (a submodule's git dir has no `commondir`)."""
+    dot = top / ".git"
+    if not dot.is_file():
+        return top
+    try:
+        line = dot.read_text().strip()
+        if not line.startswith("gitdir:"):
+            return top
+        gitdir = Path(top, line[len("gitdir:"):].strip())
+        common = Path(os.path.normpath(gitdir / (gitdir / "commondir").read_text().strip()))
+    except (OSError, UnicodeDecodeError):
+        return top
+    return common.parent if common.name == ".git" and common.is_dir() else top
 
 
 def uncommitted_claude_files(folder: Path, files: list[Path]) -> list[Path]:
@@ -992,10 +1053,12 @@ def _recorded(fs: dict, marked: bool) -> dict | None:
 
 def claude_file_kind(rel: str) -> str:
     """skill, command, agent, settings (.claude/settings.json), mcp (.mcp.json), or other (CLAUDE.md, a rule, a hook
-    script, anything else), from the path in the folder."""
+    script, anything else), from the path in the folder (a parent's path, `../.claude/skills/...`, as its own)."""
     if rel in (".claude/settings.json", ".mcp.json"):
         return "settings" if rel.endswith("settings.json") else "mcp"
     parts = Path(rel).parts
+    while parts and parts[0] == "..":  # a parent's file: its kind from the folder that holds its `.claude`
+        parts = parts[1:]
     if len(parts) >= 3 and parts[0] == ".claude":
         if parts[1] == "skills" and len(parts) >= 4:
             return "skill"
@@ -1145,12 +1208,13 @@ def unfollowed_commands(path: Path, local: bool = False) -> list[str]:
     return _read_settings(path, local)[2]
 
 
-def _read_settings(path: Path, local: bool = False) -> tuple[list[str], list[Path], list[str]]:
+def _read_settings(path: Path, local: bool = False, base: Path | None = None) -> tuple[list[str], list[Path], list[str]]:
     """A Claude Code settings file read for what runs a command: (the reasons it carries one, the files its hooks run).
     Both files carry one with a hook, any allow rule or any key not known to be inert (`_INERT_SETTINGS`); the project
     file also with `additionalDirectories`. Unreadable JSON or hooks of unknown shape
     carry one too. The reasons hold counts and key names, never a rule's or a command's text (they reach notes and
-    boards); the third value is the hook commands vigil cannot follow, as written, for the screens a person reads."""
+    boards); the third value is the hook commands vigil cannot follow, as written, for the screens a person reads.
+    `base`: the folder the session works in, where its hooks run (the file's own folder when not given)."""
     import json
 
     try:
@@ -1170,7 +1234,7 @@ def _read_settings(path: Path, local: bool = False) -> tuple[list[str], list[Pat
             out.append("has hooks, commands Claude Code runs without a prompt")
         for h in hooks:
             if isinstance(h, dict) and h.get("command"):
-                named = hook_files(str(h["command"]), path.parent.parent)
+                named = hook_files(str(h["command"]), base or path.parent.parent)
                 files += named or []
                 if named is None:
                     unresolved.append(str(h["command"]))
@@ -1233,7 +1297,13 @@ def settings_hold(fs: dict | None) -> list[str]:
     file of the tree that carries a command, and the local settings' own rule."""
     fs = fs or {}
     return ([f"{rel} {why}" for rel, why in (fs.get("carry") or {}).items()]
-            + [f".claude/settings.local.json {why}" for why in (fs.get("local") or {}).get("hold") or []])
+            + [f"{local_label(fs)} {why}" for why in (fs.get("local") or {}).get("hold") or []])
+
+
+def local_label(fs: dict | None) -> str:
+    """The local settings files of a recording, by their paths from the folder: `.claude/settings.local.json` for
+    the folder's own, `../../.claude/settings.local.json` for the repository top's."""
+    return ", ".join(((fs or {}).get("local") or {}).get("files") or [LOCAL_FILES[1]])
 
 
 def tree_changes(old: dict, now: dict) -> list[str]:
@@ -1265,7 +1335,7 @@ def local_files_changed(old: dict | None, now: dict | None) -> list[str]:
     out = [rel for rel in sorted({LOCAL_FILES[0], *(old.get("untracked") or []), *(now.get("untracked") or [])})
            if not sha_matches(a.get(rel), b.get(rel))]
     if local_changed(old, now):
-        out.append(LOCAL_FILES[1])
+        out.append(local_label(now if now.get("local") else old))
     return out
 
 
@@ -1283,7 +1353,7 @@ def changed_holds(old: dict | None, now: dict | None, known: bool = True, run: b
     out = [f"{rel} {carry[rel]}" for rel in changed if rel in carry]
     out += [f"{k} is run by a hook" for k in changed if k in {**(old.get("hook_files") or {}), **(now.get("hook_files") or {})}]
     if local_changed(old, now):
-        out += [f".claude/settings.local.json {why}" for why in (now.get("local") or {}).get("hold") or []
+        out += [f"{local_label(now if now.get('local') else old)} {why}" for why in (now.get("local") or {}).get("hold") or []
                 if not (run and why.startswith("allows "))]
     return out
 

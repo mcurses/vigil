@@ -173,7 +173,8 @@ def _agent_field(a: dict, sub: str) -> str:
                          + (f" and {k - 4} more" if k > 4 else ""))
         if v.get("local"):
             hold = v["local"].get("hold") or []
-            parts.append(f"the folder's local Claude settings (sha {(v['local']['sha'] or '-')[:12]})" + (": " + "; ".join(hold) if hold else ""))
+            files = f"{', '.join(v['local']['files'])}, " if v["local"].get("files") else ""
+            parts.append(f"the folder's local Claude settings ({files}sha {(v['local']['sha'] or '-')[:12]})" + (": " + "; ".join(hold) if hold else ""))
         from vigil.consent import plain_text
 
         return plain_text("; ".join(parts), 4000)  # a recorded reason may hold a rule an older vigil kept as written
@@ -675,7 +676,7 @@ def _claude_reasons(spec: dict, old_spec: dict | None) -> list[tuple[str, str]]:
 def _arrives(reason: str) -> bool:
     """A Claude-files reason a commit of the folder carries (a file of the tree the commit gate covers), not a file a
     hook runs outside the tree or the untracked local settings, which the tick holds in a trusted folder too."""
-    return not (reason.endswith(" is run by a hook") or reason.startswith(".claude/settings.local.json"))
+    return not (reason.endswith(" is run by a hook") or reason.split(" ", 1)[0].rstrip(",").endswith(".claude/settings.local.json"))
 
 
 def followed_kinds(spec: dict | None, old_spec: dict | None) -> list[str]:

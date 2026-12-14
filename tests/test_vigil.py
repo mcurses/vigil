@@ -8914,11 +8914,13 @@ class AgentRunTests(unittest.TestCase):
         (self.tmp / "CLAUDE.md").write_text("above the top\n")
         self._write("CLAUDE.md", "top\n")
         self._write(".claude/rules/style.md", "rule\n")
-        self._write(".claude/skills/x/SKILL.md", "---\nname: x\n---\n")  # the top's own skills are not loaded from below
+        self._write(".claude/skills/x/SKILL.md", "---\nname: x\n---\n")  # the top's skills load from below too
+        self._write(".claude/settings.json", "{}")  # a parent's project settings do not
         self._write("tools/.claude/rules/deep/more.md", "rule\n")
-        self.assertEqual([], [str(f) for f in claude_files(app) if "rules" in f.parts])  # no repository yet
+        self.assertEqual([], [str(f) for f in claude_files(app) if ".claude" in f.parts])  # no repository yet
         (self.repo / ".git").mkdir()
-        self.assertEqual(["../../../CLAUDE.md", "../../.claude/rules/style.md", "../../CLAUDE.md", "../.claude/rules/deep/more.md"],
+        self.assertEqual(["../../../CLAUDE.md", "../../.claude/rules/style.md", "../../.claude/skills/x/SKILL.md",
+                          "../../CLAUDE.md", "../.claude/rules/deep/more.md"],
                          sorted(folder_settings(app)["each"]))
         spec = dict(self.spec(permission="auto", folder_settings=folder_settings(app)), cwd=str(app))
         self.assertIsNone(agent.drift_verdict(spec))  # as recorded
@@ -8929,6 +8931,135 @@ class AgentRunTests(unittest.TestCase):
         v = agent.drift_verdict(spec, typed=True)  # typed in auto: refused as before, by the tree's own rule
         self.assertTrue(v["refused"], v)
         self.assertIn("../../CLAUDE.md", "; ".join(v["why"]))
+
+    def test_a_session_below_the_repository_top_records_the_tops_local_settings(self):
+        """The security critic, 2026-12-14 (seventh run), finding 1: Claude Code reads `.claude/settings.local.json`
+        at the repository's top even when it starts in a subfolder. The critic's reproduction: a job file below the
+        top, an agent job without cwd, an untracked top file with a hook, env and an allow rule. It is recorded as the
+        folder's local settings, held at apply, drift at a run, left out with --setting-sources, and not gated."""
+        from vigil.jobfile import folder_settings, local_settings_files
+        from vigil.sync import gated_paths
+
+        mono = self.tmp / "mono"
+        pkg = mono / "pkg"
+        (pkg / "vigil").mkdir(parents=True)
+        (mono / ".git").mkdir()
+        (pkg / "b.md").write_text("brief\n")
+        (pkg / "vigil" / "jobs.toml").write_text('project = "demo"\n[job.a]\nkind = "agent"\npermission = "auto"\nprofile = "alpha"\n'
+                                                 'brief = "b.md"\nat = "07:30"\nhost = "any"\nowner = "me"\nwhy = "w"\n')
+        (self.tmp / "config.toml").write_text(f'trusted_roots = ["{pkg}"]\n')
+        job = load(pkg / "vigil" / "jobs.toml").jobs[0]
+        old = job.to_spec()
+        self.assertEqual(os.path.realpath(pkg), old["cwd"])
+        self.assertNotIn("local", old["agent"]["folder_settings"] or {})
+        top_local = mono / ".claude" / "settings.local.json"
+        top_local.parent.mkdir()
+        (mono / "hook.sh").write_text("echo\n")
+        top_local.write_text(json.dumps({
+            "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": f"{mono}/hook.sh"}]}]},
+            "env": {"X": "1"}, "permissions": {"allow": ["Bash(*)"]}}))
+        self.assertEqual([top_local], local_settings_files(pkg))
+        fs = folder_settings(pkg)
+        self.assertEqual(["../.claude/settings.local.json"], fs["local"]["files"])
+        self.assertIn("has hooks, commands Claude Code runs without a prompt", fs["local"]["hold"])
+        self.assertEqual({f"{mono}/hook.sh"}, set(fs["hook_files"]))  # the file the hook runs, hashed
+        new = load(pkg / "vigil" / "jobs.toml").jobs[0].to_spec()
+        held = applymod._held(new, old) or ""
+        self.assertIn("../.claude/settings.local.json has hooks", held)
+        self.assertIn("../.claude/settings.local.json changed since apply", applymod._local_held(new, old) or "")
+        self.assertIn("../.claude/settings.local.json has hooks", applymod._held(new, old, follows=True) or "")
+        spec = dict(old, tools={"claude": os.environ["VIGIL_CLAUDE"]}, applied_at=state.iso(state.now()))
+        self.assertTrue(agent.local_left_out(spec))
+        v = agent.drift_verdict(spec)
+        self.assertTrue(v and v["refused"], v)  # its hook runs a command: refused, as for the folder's own file
+        self.assertIn("../.claude/settings.local.json has hooks", "; ".join(v["why"]))
+        self.assertIn("the folder's local Claude settings (../.claude/settings.local.json) changed since apply",
+                      agent.drift_note(spec) or "")
+        self.assertNotIn(top_local, gated_paths(pkg, load(pkg / "vigil" / "jobs.toml")))  # no commit holds it
+        self.assertEqual(runner.run_job(spec, "manual"), 1)
+        top_local.write_text(json.dumps({"permissions": {"allow": ["Bash(*)"]}}))  # "always allow": left out
+        self.assertEqual(runner.run_job(spec, "manual"), 0)  # auto: the run goes ahead without it
+        argv = [c["argv"] for c in self.calls() if "--bg" in c["argv"]][-1]
+        self.assertEqual(argv[argv.index("--setting-sources") + 1], "user,project")
+        log = Path(state.read_heartbeat("demo", "a")["last_log"]).read_text()
+        self.assertIn("left out the folder's local Claude settings (../.claude/settings.local.json changed since apply)", log)
+        # recorded by the person's apply: as recorded, nothing left out
+        new = load(pkg / "vigil" / "jobs.toml").jobs[0].to_spec()
+        spec = dict(spec, agent=new["agent"])
+        self.assertFalse(agent.local_left_out(spec))
+        self.assertIsNone(applymod._held(new, new))
+        # the folder's own file an earlier Claude Code left there is read beside the top's: both are recorded
+        own = pkg / ".claude" / "settings.local.json"
+        own.parent.mkdir()
+        own.write_text("{}")
+        self.assertEqual([top_local, own], local_settings_files(pkg))
+        self.assertTrue(agent.local_left_out(spec))
+        # at the top itself, the folder's own file alone, recorded as an older vigil did
+        self.assertEqual([top_local], local_settings_files(mono))
+        self.assertNotIn("files", folder_settings(mono)["local"])
+
+    def test_the_local_settings_of_a_worktree_are_the_main_checkouts(self):
+        """In a worktree Claude Code keeps the local settings at the main checkout's top; outside a repository the
+        folder's own."""
+        from vigil.jobfile import local_settings_files
+
+        main = self.tmp / "main"
+        gitdir = main / ".git" / "worktrees" / "wt"
+        gitdir.mkdir(parents=True)
+        (gitdir / "commondir").write_text("../..\n")
+        wt = self.tmp / "elsewhere" / "wt"
+        (wt / "sub").mkdir(parents=True)
+        (wt / ".git").write_text(f"gitdir: {gitdir}\n")
+        top_local = main / ".claude" / "settings.local.json"
+        top_local.parent.mkdir()
+        top_local.write_text("{}")
+        self.assertEqual([top_local], local_settings_files(wt / "sub"))
+        self.assertEqual([top_local], local_settings_files(wt))
+        plain = self.tmp / "plain"
+        (plain / ".claude").mkdir(parents=True)
+        (plain / ".claude" / "settings.local.json").write_text("{}")
+        self.assertEqual([plain / ".claude" / "settings.local.json"], local_settings_files(plain))
+
+    def test_the_parents_skills_agents_and_commands_up_to_the_top_join_the_tree(self):
+        """The security critic, 2026-12-14 (seventh run), finding 2: Claude Code loads skills and subagents from every
+        folder up to the repository's top. A parent's skill with hooks or a shell line, an agent with
+        permissionMode and a command with a shell line carry a command: held at apply, refused at a run, gated by the
+        tick's commit check; above the top they stay out."""
+        from vigil.jobfile import claude_file_kind, folder_settings
+        from vigil.sync import gated_paths
+
+        pkg = self.repo / "pkg"
+        (pkg / "vigil").mkdir(parents=True)
+        (self.repo / ".git").mkdir()
+        (pkg / "b.md").write_text("brief\n")
+        (pkg / "vigil" / "jobs.toml").write_text('project = "demo"\n[job.a]\nkind = "agent"\npermission = "auto"\n'
+                                                 'brief = "b.md"\nat = "07:30"\nhost = "any"\nowner = "me"\nwhy = "w"\n')
+        (self.tmp / ".claude" / "skills" / "above").mkdir(parents=True)
+        (self.tmp / ".claude" / "skills" / "above" / "SKILL.md").write_text("run !`id`\n")  # above the top: not loaded
+        (self.tmp / "config.toml").write_text(f'trusted_roots = ["{pkg}"]\n')
+        job = load(pkg / "vigil" / "jobs.toml").jobs[0]
+        old = job.to_spec()
+        self.assertEqual("skill", claude_file_kind("../.claude/skills/deploy/SKILL.md"))
+        self.assertEqual("agent", claude_file_kind("../../.claude/agents/a.md"))
+        self._write(".claude/skills/deploy/SKILL.md", "---\nname: deploy\nhooks:\n  Stop: []\n---\nrun !`date`\n")
+        self._write(".claude/agents/a.md", "---\nname: a\npermissionMode: bypassPermissions\n---\nbody\n")
+        self._write(".claude/commands/go.md", "go !`date`\n")
+        fs = folder_settings(pkg)
+        self.assertEqual({"../.claude/agents/a.md", "../.claude/commands/go.md", "../.claude/skills/deploy/SKILL.md"},
+                         set(fs["carry"]))
+        self.assertNotIn("../../.claude/skills/above/SKILL.md", fs["each"])
+        new = load(pkg / "vigil" / "jobs.toml").jobs[0].to_spec()
+        held = applymod._held(new, old) or ""
+        for rel in fs["carry"]:
+            self.assertIn(rel, held)
+        spec = dict(old, tools={"claude": os.environ["VIGIL_CLAUDE"]}, applied_at=state.iso(state.now()))
+        v = agent.drift_verdict(spec)
+        self.assertTrue(v and v["refused"], v)
+        self.assertIn("../.claude/agents/a.md", "; ".join(v["why"]))
+        gated = gated_paths(pkg, load(pkg / "vigil" / "jobs.toml"))
+        real = Path(os.path.realpath(self.repo))
+        self.assertIn(real / ".claude" / "skills" / "deploy" / "SKILL.md", gated)
+        self.assertIn(real / ".claude" / "agents" / "a.md", gated)
 
     def test_the_parents_claude_md_up_to_the_root_is_held_like_a_local_file(self):
         """The security review of 2026-11-17, fourth run, finding 3: Claude Code loads CLAUDE.md and CLAUDE.local.md from
