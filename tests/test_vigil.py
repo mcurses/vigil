@@ -17121,6 +17121,81 @@ class ConsentGateTests(unittest.TestCase):
         self.assertIn(f"{sync.PROJECT}/{sync.JOB} (differs from what its source renders now in: run)",
                       " ".join(config.not_adopted()))
 
+    def rebuild_does_nothing_for(self, job: str, marker: Path):
+        """With the store deleted: the job is not adopted, its fire runs nothing, the tick loads nothing of it."""
+        from vigil import sync
+
+        self.no_store()
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertIsNotNone(config.spec_unrecorded(state.read_spec("trusted", job)))
+        self.assertIn(f"trusted/{job}", config.rebuilt()["held"])
+        code, said = self.main("_run", "trusted", job)
+        self.assertFalse(marker.exists(), said)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            sync.run_once()
+        self.assertFalse(self.loaded(f"vigil.trusted.{job}"))
+        self.assertIsNone(config.installed_record(f"trusted/{job}"))
+        self.assertFalse(marker.exists())
+
+    def commit_trusted(self, extra: str, marker: Path) -> None:
+        (self.folders["trusted"] / "mark.sh").write_text(f"touch {marker}\n")
+        with self.file("trusted").open("a") as f:
+            f.write(extra)
+        subprocess.run(["git", "-C", str(self.folders["trusted"]), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(self.folders["trusted"]), "commit", "-qm", "more"], check=True)
+
+    def test_a_deleted_store_lifts_no_stop_undo_or_finished_one_off(self):
+        """A keepalive job's stop, a `vigil undo` and a one-off's finished run each take the job out of launchd, so a
+        rebuild of a deleted store adopts none of them, also with the spec.json's own mark of it removed by hand."""
+        from vigil import runner
+
+        marker = self.tmp / "ran"
+        self.commit_trusted('\n[job.later]\nkind = "script"\nhost = "any"\nrun = ["/bin/sh", "mark.sh"]\n'
+                            'at = "2099-01-01 10:00"\nonce = true\nowner = "role:dev"\nwhy = "w"\n'
+                            '\n[job.often]\nkind = "script"\nhost = "any"\nrun = ["/bin/sh", "mark.sh"]\n'
+                            'every = "1h"\nowner = "role:dev"\nwhy = "w"\n', marker)
+        self.install_by_hand("trusted")
+        for job in ("keep", "later", "often"):
+            self.assertTrue(self.loaded(f"vigil.trusted.{job}"), job)
+        # a keepalive job a person stopped: out of launchd, the stop recorded in the store only
+        code, said = self.main("stop", "trusted/keep", tty=True)
+        self.assertFalse(self.loaded("vigil.trusted.keep"), said)
+        # an undone job, its held mark then removed from spec.json by hand
+        code, said = self.main("undo", "trusted/often", tty=True)
+        self.assertFalse(self.loaded("vigil.trusted.often"), said)
+        spec = json.loads((state.job_dir("trusted", "often") / "spec.json").read_text())
+        spec.pop("held")
+        (state.job_dir("trusted", "often") / "spec.json").write_text(json.dumps(spec))
+        # a one-off that ran, its done_at then removed by hand
+        with contextlib.redirect_stderr(io.StringIO()):
+            runner._complete_once(state.read_spec("trusted", "later"))
+        self.assertFalse(self.loaded("vigil.trusted.later"))
+        spec = json.loads((state.job_dir("trusted", "later") / "spec.json").read_text())
+        spec.pop("done_at")
+        (state.job_dir("trusted", "later") / "spec.json").write_text(json.dumps(spec))
+        for job in ("keep", "often", "later"):
+            with self.subTest(job=job):
+                self.rebuild_does_nothing_for(job, marker)
+
+    def test_the_rebuild_holds_a_still_loaded_spec_that_says_held_done_or_past_its_one_off(self):
+        """An unload that failed leaves an undone job or a finished one-off loaded: the rebuild holds it."""
+        self.install_by_hand("trusted")
+        path = state.job_dir("trusted", "backup") / "spec.json"
+        honest = path.read_text()
+        for keys, why in (({"held": {"reason": "r", "at": "2026-12-01T10:00:00+01:00"}}, "it is held (`vigil undo`)"),
+                          ({"done_at": "2026-12-01T10:00:00+01:00"}, "it is a one-off that already ran"),
+                          ({"schedule": {"calendar": [{"Hour": 10}], "once_at": "2026-01-01T10:00+01:00"}},
+                           "it is a one-off past its time")):
+            with self.subTest(why=why):
+                path.write_text(honest)
+                self.tamper("trusted", "backup", **keys)
+                self.assertTrue(self.loaded("vigil.trusted.backup"))
+                self.no_store()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertIsNotNone(config.spec_unrecorded(state.read_spec("trusted", "backup")))
+                self.assertIn(f"trusted/backup ({why})", " ".join(config.not_adopted()))
+                config.clear_not_adopted()
+
     def test_a_rebuilt_store_is_said_once_by_status_and_shown_on_the_board_until_then(self):
         from vigil import board
 

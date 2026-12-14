@@ -600,6 +600,22 @@ def _not_adoptable(spec: dict, loaded: dict) -> str | None:
         return "its launcher is missing"
     if not spec.get("launcher_sha") or backend.sha(launcher) != spec["launcher_sha"]:
         return "its launcher is not the one it records"
+    # an undone job and a one-off that ran are taken out of launchd; one still loaded (an unload that failed) is not
+    # vigil's to judge without the store, and neither is a one-off past its time whose spec says nothing of its run
+    if spec.get("held"):
+        return "it is held (`vigil undo`)"
+    if spec.get("done_at"):
+        return "it is a one-off that already ran"
+    once = (spec.get("schedule") or {}).get("once_at")
+    if once:
+        from vigil.state import now, parse_iso
+
+        try:
+            past = parse_iso(once) <= now()
+        except (TypeError, ValueError):
+            past = True
+        if past:
+            return "it is a one-off past its time"
     return rendered_differs(spec)
 
 
