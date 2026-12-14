@@ -524,6 +524,37 @@ _SANDBOX_LAUNCHCTL = str(_fake_launchctl(Path(_SANDBOX)))
 os.environ["VIGIL_LAUNCHCTL"] = _SANDBOX_LAUNCHCTL
 
 
+def _fake_ps(dirpath: Path, procs: list[dict] | None = None, env_shown: bool = True) -> Path:
+    """A ps stand-in for the leftovers look-back: `-E` lists the caller (its own environment shown, or not) and the
+    given processes with their environment; `-p` gives the named ones' command lines, without it."""
+    fix = dirpath / "ps.json"
+    fix.write_text(json.dumps(procs or []))
+    own = " PATH=/usr/bin HOME=/h" if env_shown else ""
+    script = dirpath / "ps"
+    script.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import json, os, sys
+        procs = json.load(open({str(fix)!r}))
+        args = sys.argv[1:]
+        me = os.getppid()
+        if "-E" in args:
+            print(f"{{me}} 1 {{me}} 00:05 python -m vigil status" + {own!r})
+            for p in procs:
+                print(f"{{p['pid']}} {{p.get('ppid', 1)}} {{p['pgid']}} {{p['etime']}} {{p['cmd']}} {{p['env']}}")
+        else:
+            pids = args[args.index("-p") + 1].split(",")
+            for p in procs:
+                if str(p["pid"]) in pids and not p.get("gone"):
+                    print(f"{{p['pid']}} {{p['cmd']}}")
+    """))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return script
+
+
+# and no test reads this Mac's processes: a ps that lists the caller alone, with its environment
+os.environ["VIGIL_PS"] = str(_fake_ps(Path(_SANDBOX)))
+
+
 @unittest.skipUnless(sys.platform == "darwin", "launchd rendering is macOS-only so far")
 def board_press_items(rows):
     from vigil import press
@@ -10363,6 +10394,155 @@ class ProcessIdentityTests(unittest.TestCase):
         finally:
             proc.kill()
             proc.wait()
+
+
+@unittest.skipUnless(sys.platform == "darwin", "the leftovers look-back reads ps -E, macOS only")
+class LeftoverTests(unittest.TestCase):
+    """status names the processes a script job's runs left running (a child that detached with setsid, say), found
+    by the run's marker in their environment; it never signals one."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self._old = {k: os.environ.get(k) for k in ("VIGIL_STATE_DIR", "VIGIL_PS")}
+        os.environ["VIGIL_STATE_DIR"] = str(self.tmp / "state")
+        self.now = state.now()
+
+    def tearDown(self):
+        for k, v in self._old.items():
+            os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    def ps(self, procs, env_shown=True):
+        os.environ["VIGIL_PS"] = str(_fake_ps(self.tmp, procs, env_shown))
+
+    def spec(self, job="x", kind="script"):
+        return {"project": "shop", "job": job, "label": f"vigil.shop.{job}", "kind": kind,
+                "schedule": {"every_s": None, "keepalive": True}, "host": ["any"], "owner": "ann", "why": "w",
+                "root": str(self.tmp), "run": ["/bin/sh", "serve.sh"], "cwd": str(self.tmp), "timeout_s": None,
+                "run_at_load": True, "restart_delay_s": 10, "precheck": None, "agent": {},
+                "applied_at": state.iso(self.now - dt.timedelta(days=3))}
+
+    def running(self):
+        """shop/x runs now (run R2, its script pid 500); the run before (R1) ended an hour ago, and one two days ago
+        has a run record."""
+        from vigil import cost
+
+        logs = self.tmp / "state" / "shop" / "x" / "logs"
+        state.write_spec(self.spec())
+        state.update_heartbeat("shop", "x", state="running", pid=500, pid_start="x", wrapper_pid=os.getpid(),
+                               wrapper_start=runner._proc_start(os.getpid()), run_id="R2",
+                               current_start=state.iso(self.now - dt.timedelta(minutes=10)),
+                               last_log=str(logs / "R1.log"), last_end=state.iso(self.now - dt.timedelta(hours=1)),
+                               last_start=state.iso(self.now - dt.timedelta(hours=5)), last_result="failed")
+        cost.append_run("shop", "x", {"start": state.iso(self.now - dt.timedelta(days=2, minutes=1)),
+                                      "end": state.iso(self.now - dt.timedelta(days=1)), "log": str(logs / "R0.log"),
+                                      "result": "failed"})
+        mark = "VIGIL_PROJECT=shop VIGIL_JOB=x"
+        self.ps([
+            {"pid": 501, "ppid": 500, "pgid": 500, "etime": "09:00", "cmd": "python3 worker.py",
+             "env": f"{mark} VIGIL_RUN=shop/x/R2 TOKEN=s3cret"},  # the current run's own
+            {"pid": 502, "pgid": 502, "etime": "08:00", "cmd": "node detached.js",
+             "env": f"{mark} VIGIL_RUN=shop/x/R2 TOKEN=s3cret"},  # the current run's, left its group
+            {"pid": 503, "pgid": 503, "etime": "04:19:00", "cmd": "python3 long.py --forever",
+             "env": f"HOME=/h {mark} VIGIL_RUN=shop/x/R1 TOKEN=s3cret"},  # outlived the run before
+            {"pid": 504, "pgid": 504, "etime": "2-00:00:00", "cmd": "python3 older.py",
+             "env": f"{mark} TOKEN=s3cret"},  # an older vigil's run: no run id, found by its start
+            {"pid": 505, "pgid": 505, "etime": "01:00:00", "cmd": "python3 other.py",
+             "env": "VIGIL_PROJECT=demo VIGIL_JOB=gone"},  # no installed job of that name
+            {"pid": 506, "pgid": 506, "etime": "03:00:00", "cmd": "python3 ended.py", "gone": True,
+             "env": f"{mark} VIGIL_RUN=shop/x/R1"},  # ended between the two ps calls
+            {"pid": 507, "pgid": 507, "etime": "03:00:00", "cmd": "sh -c VIGIL_PROJECT=shop VIGIL_JOB=x",
+             "env": "VIGIL_PROJECT=demo VIGIL_JOB=other"},  # the marker in its arguments only
+        ])
+
+    def test_find_names_what_left_the_group_and_what_outlived_its_run(self):
+        from vigil import leftovers
+
+        self.running()
+        rows = statusmod.collect(leftovers=True)["jobs"]
+        (row,) = rows
+        self.assertEqual(row["state"], "running")
+        found = {i["pid"]: i for i in row["leftovers"]}
+        self.assertEqual(sorted(found), [502, 503, 504])
+        self.assertEqual(found[502]["why"], "left_group")
+        self.assertEqual(found[502]["words"], "left job's group")
+        self.assertEqual(found[503]["why"], "outlived")
+        end = (self.now - dt.timedelta(hours=1)).astimezone().strftime("%H:%M")
+        self.assertEqual(found[503]["words"], f"outlived its run (run ended {end})")
+        self.assertEqual(found[504]["run_end"], state.iso(self.now - dt.timedelta(days=1)))
+        self.assertEqual(found[503]["command"], "python3 long.py --forever")
+        self.assertNotIn("s3cret", json.dumps(row["leftovers"]))  # never a variable of the process
+        self.assertEqual([i["pid"] for i in row["leftovers"]], [504, 503, 502])  # oldest first
+        self.assertEqual([i["pid"] for i in leftovers.earlier(row["leftovers"])], [504, 503])
+
+    def test_status_says_it_in_one_line_and_v_lists_them_and_json_carries_them(self):
+        from vigil.cli import main
+
+        self.running()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertIn("leftovers: shop/x: 2 processes from earlier runs still running (oldest 2d); "
+                      "vigil status -v lists them", out.getvalue())
+        self.assertNotIn("pid 503", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        end = (self.now - dt.timedelta(hours=1)).astimezone().strftime("%H:%M")
+        self.assertIn(f"  leftover pid 503, 4h19m old, outlived its run (run ended {end}): python3 long.py --forever",
+                      out.getvalue())
+        self.assertIn("  leftover pid 502, 8m old, left job's group: node detached.js", out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "--json"])
+        data = json.loads(out.getvalue())
+        self.assertEqual(data["leftovers"], {"known": True, "why": None})
+        self.assertEqual([i["pid"] for i in data["jobs"][0]["leftovers"]], [504, 503, 502])
+
+    def test_a_job_without_leftovers_is_quiet_and_an_agent_job_is_not_looked_at(self):
+        from vigil.cli import main
+
+        state.write_spec(self.spec())
+        state.write_spec(dict(self.spec("a", kind="agent"), agent={"brief": "b.md"}))
+        self.ps([{"pid": 600, "pgid": 600, "etime": "05:00:00", "cmd": "python3 x.py",
+                  "env": "VIGIL_PROJECT=shop VIGIL_JOB=a"}])
+        data = statusmod.collect(leftovers=True)
+        rows = {j["job"]: j for j in data["jobs"]}
+        self.assertEqual(rows["x"]["leftovers"], [])
+        self.assertIsNone(rows["a"]["leftovers"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertNotIn("leftover", out.getvalue())
+        self.assertNotIn("left running", out.getvalue())
+
+    def test_a_process_a_check_started_counts_after_the_check_would_have_ended(self):
+        state.write_spec(dict(self.spec(), schedule={"every_s": 3600}))
+        state.update_heartbeat("shop", "x", state="ok", last_end=state.iso(self.now - dt.timedelta(hours=2)),
+                               last_result="ok")
+        self.ps([{"pid": 700, "pgid": 700, "etime": "01:00", "cmd": "curl -s x", "env": "VIGIL_PROJECT=shop VIGIL_JOB=x"},
+                 {"pid": 701, "pgid": 701, "etime": "01:00:00", "cmd": "curl -s y", "env": "VIGIL_PROJECT=shop VIGIL_JOB=x"}])
+        (row,) = statusmod.collect(leftovers=True)["jobs"]
+        self.assertEqual([(i["pid"], i["why"]) for i in row["leftovers"]], [(701, "check")])
+
+    def test_unreadable_environments_say_not_known_instead_of_guessing(self):
+        from vigil import leftovers
+        from vigil.cli import main
+
+        state.write_spec(self.spec())
+        self.ps([{"pid": 800, "pgid": 800, "etime": "05:00:00", "cmd": "python3 x.py", "env": ""}], env_shown=False)
+        data = statusmod.collect(leftovers=True)
+        self.assertEqual(data["leftovers"], {"known": False, "why": leftovers.NOT_KNOWN_ENV})
+        self.assertIsNone(data["jobs"][0]["leftovers"])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status", "-v"])
+        self.assertIn(f"processes earlier runs left running: {leftovers.NOT_KNOWN_ENV}", out.getvalue())
+
+    def test_etime(self):
+        from vigil.leftovers import etime_s
+
+        self.assertEqual([etime_s(x) for x in ("00:05", "04:19:00", "2-01:00:00", "x", "1:2:3:4")],
+                         [5, 4 * 3600 + 19 * 60, 2 * 86400 + 3600, None, None])
 
 
 class RunnerTests(unittest.TestCase):

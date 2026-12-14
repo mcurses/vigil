@@ -296,6 +296,7 @@ _FIELDS = (
     "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
     "done_at", "error", "interpreter", "add_dirs", "confinement", "channels", "priority",
+    "leftovers",
 )
 
 
@@ -309,21 +310,32 @@ def _sync_health() -> dict:
             "sync_last_result": h["last_result"]}
 
 
-def collect(project: str | None = None, owner: str | None = None) -> dict:
+def collect(project: str | None = None, owner: str | None = None, leftovers: bool = False) -> dict:
     """Every installed job's status. owner keeps the jobs whose owner contains the text (case-insensitive), so
-    `--owner human:ann` or `--owner ann` answers "which jobs are mine"."""
+    `--owner human:ann` or `--owner ann` answers "which jobs are mine". leftovers (vigil status): each script job's
+    processes from earlier runs, or that left its running run's group, in its row's `leftovers` (None when vigil
+    cannot know them; the top-level `leftovers` says why); one ps for all jobs."""
     now = state.now()
     loaded = backend.loaded_labels()
     jobs = [job_status(s, loaded, now) for s in state.installed_specs(project, include_unreadable=True)]
     if owner:
         jobs = [j for j in jobs if owner.lower() in (j.get("owner") or "").lower()]
+    seen = None
+    if leftovers:
+        from vigil import leftovers as leftmod
+
+        found = leftmod.find(jobs, now)
+        seen = {"known": found["known"], "why": found["why"]}
+        for j in jobs:
+            j["leftovers"] = found["jobs"].get((j["project"], j["job"])) if found["known"] else None
     from vigil import sync
 
     return {"schema": SCHEMA, "host": this_host(), "generated_at": state.iso(now),
             "launchctl": "ok" if loaded is not None else "unavailable",
             "scheduler": {"name": backend.name(), "notes": backend.notes()}, "jobs": jobs,
             "sync": {"on": sync.connected() is not None, "report": sync.last_report(), **_sync_health()},
-            "holds": holds.summary(), "answers_7d": state.answers_summary(7, now)}
+            "holds": holds.summary(), "answers_7d": state.answers_summary(7, now),
+            **({"leftovers": seen} if seen else {})}
 
 
 def mark_recorded_shown(project: str, job: str) -> None:

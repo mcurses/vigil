@@ -732,6 +732,25 @@ The human table `vigil status` prints is for people and is not to be parsed: its
 in a job's state folder is vigil's own record, not a contract: its fields change between versions, and other tools
 should read `vigil cost --json` instead.
 
+### Processes earlier runs left running
+
+A script run's program may start a child that leaves the run's process group (`setsid`, a daemonizing tool): when the
+run ends or its keepalive job restarts, the child keeps running, out of reach of `vigil stop` and of the group kill at
+a timeout. `vigil status` names such processes, read only; it never ends one. Every process a script run starts
+inherits the run's marker in its environment: `VIGIL_PROJECT` and `VIGIL_JOB` name the job, `VIGIL_RUN`
+(`<project>/<job>/<the run's log name>`) the run. One `ps -E` per status call lists the environment of your own
+processes; a marked process that is not in the current run's process group is a leftover. `vigil status` gives a job
+with processes from earlier runs one line (`leftovers: shop/x: 3 processes from earlier runs still running (oldest
+4h19m)`), `-v` lists each one (pid, age, the command, and "left job's group" or "outlived its run (run ended HH:MM)";
+a process a precheck or wake check started counts once it is older than such a check can run), and `--json` carries
+a `leftovers` list per script job and a top-level `leftovers: {"known", "why"}`. The command comes from a second ps
+without `-E`, so no other variable of the process (a token) is read into the output. Limits: a process that clears or
+replaces its environment carries no marker; macOS hides the environment of its own programs (`/bin/sh`, `zsh`,
+`bash`, `sleep`) from `ps`, so a leftover that is one of them shows only through a child that is not; an agent job's
+session carries no marker (its environment is the profile daemon's), so its `leftovers` is null; a run from before
+`VIGIL_RUN` is matched to a run by its start time; on Linux vigil does not look. When `ps` shows no environment at
+all, `-v` says the leftovers are not known rather than guessing.
+
 ## Local config
 
 `~/.config/vigil/config.toml` (or `$VIGIL_CONFIG`, except for `trusted_roots`: consent is read from, and `vigil trust` writes to, the file under your account's home folder as the system records it, whatever `$VIGIL_CONFIG`, `$XDG_CONFIG_HOME` or `$HOME` say; only a test sandbox takes it from `$VIGIL_CONFIG`: `VIGIL_STATE_DIR` outside `~/.local/state`, `VIGIL_LAUNCH_AGENTS_DIR` outside `~/Library`, and `VIGIL_LAUNCHCTL` not `/bin/launchctl`. A path test cannot prove a stand-in does not forward to the real one, so the check that counts is the run's: consent is read at every fire from the config under the account's home, because a launch agent carries no sandbox variable) holds what belongs to this machine rather than to a repo. vigil keeps

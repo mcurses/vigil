@@ -766,6 +766,34 @@ def _ago(iso: str | None, now) -> str:
     return f"{format_duration(abs(secs))} ago" if secs >= 0 else f"in {format_duration(-secs)}"
 
 
+def _leftover_lines(data: dict) -> list[str]:
+    """Plain status: a script job with processes from earlier runs still running, one line each."""
+    from vigil.leftovers import earlier
+
+    out = []
+    for j in data["jobs"]:
+        old = earlier(j.get("leftovers"))
+        if old:
+            n = len(old)
+            out.append(f"leftovers: {j['project']}/{j['job']}: {n} process{'es' if n != 1 else ''} from earlier runs "
+                       f"still running (oldest {format_duration(max(i['age_s'] for i in old))}); vigil status -v lists them")
+    return out
+
+
+LEFTOVER_COMMAND_SHOWN = 80
+
+
+def _leftover_detail(j: dict, data: dict) -> list[str]:
+    """status -v: a script job's leftover processes, one line each, or why vigil cannot know them."""
+    if j.get("kind") != "script":
+        return []
+    out = []
+    for i in j.get("leftovers") or []:
+        cmd = i["command"] if len(i["command"]) <= LEFTOVER_COMMAND_SHOWN else i["command"][:LEFTOVER_COMMAND_SHOWN - 3] + "..."
+        out.append(f"  leftover pid {i['pid']}, {format_duration(i['age_s'])} old, {i['words']}: {cmd}")
+    return out
+
+
 def _scheduler_lines(data: dict) -> None:
     for note in (data.get("scheduler") or {}).get("notes") or []:
         print(f"{data['scheduler']['name']}: {note}")
@@ -832,7 +860,7 @@ def cmd_around(args) -> int:
 def cmd_status(args) -> int:
     if getattr(args, "around", None):
         return cmd_around(args)
-    data = statusmod.collect(args.project, args.owner)
+    data = statusmod.collect(args.project, args.owner, leftovers=True)
     if args.json:
         json.dump(data, sys.stdout, indent=2)
         print()
@@ -889,6 +917,8 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
         if j.get("cause") and (j["state"] in ("failing", "failed") or statusmod.asleep(j)):
             print(f"cause: {j['project']}/{j['job']}: {j['cause']}")
+    for line in _leftover_lines(data):  # processes earlier runs left running, out of reach of stop and the group kill
+        print(line)
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
             print(f"launcher: {j['project']}/{j['job']}: {j['launcher']}")
@@ -999,10 +1029,15 @@ def cmd_status(args) -> int:
                           f"its conversation: claude attach {j['session_id']}")
             if j.get("last_tokens_error"):
                 print(f"  last run's tokens unknown: {j['last_tokens_error']}")
+            for line in _leftover_detail(j, data):
+                print(line)
             if j["late_since"]:
                 print(f"  late since {j['late_since']}")
             if j["last_log"]:
                 print(f"  last log {j['last_log']}")
+        seen = data.get("leftovers") or {}
+        if seen and not seen.get("known") and any(j.get("kind") == "script" for j in data["jobs"]):
+            print(f"\nprocesses earlier runs left running: {seen.get('why')}")
         if not args.project and not args.owner:
             stray = state.unclaimed_dirs()
             if stray:
