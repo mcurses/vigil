@@ -410,8 +410,12 @@ def cmd_apply(args) -> int:
               "writes would import that code at each fire", "apply with the installed vigil, or pass --from-checkout to mean it")
         return 1
     if not verdict:
-        # off a terminal vigil does only what a record made there covers: a folder with no trust has none, --yes or not
-        print(f"vigil: apply {where}: nothing applied; {verdict.why}", file=sys.stderr)
+        # off a terminal vigil does only what a record made there covers: a folder with no trust has none, --yes or not.
+        # The plan is read (nothing written) only to name new code, which also waits for a person
+        new = [c for c in applymod.plan(project, force=args.force, by_hand=False).changes if c.runs_new_code]
+        said = (f"{applymod.ask_words(new)} and no terminal is here to ask; the tick does not apply this folder either, "
+                "as it is not one of vigil's trusted folders; " if new else "")
+        print(f"vigil: apply {where}: nothing applied; {said}{verdict.why}", file=sys.stderr)
         return 1
     judged = syncmod.heads_now([project.root]) if person else None  # the commit read first: the plan and the pull are judged after it
     plan = applymod.plan(project, force=args.force, by_hand=person, check_owner=True)
@@ -575,11 +579,7 @@ def cmd_apply_all(args) -> int:
             groups.append((where, "refused", None, visible(str(e)[:300])))
             refused.append((where, "its job file is gone" if gone else "its job file was refused, for the reason above"))
             continue
-        verdict = gate.check("apply", folder=root, yes=yes)
-        if not verdict:
-            groups.append((where, "refused", None, verdict.why))
-            refused.append((where, "no consent record covers it off a terminal: run `vigil apply --all` in a terminal tab"))
-            continue
+        verdict = gate.check("apply", folder=root, yes=yes)  # what an apply here may do; judged below, per case
         if person:
             judged.update(syncmod.heads_now([root]))  # read before the plan and the pull are judged
         plan = applymod.plan(project, by_hand=person, check_owner=True)
@@ -602,7 +602,8 @@ def cmd_apply_all(args) -> int:
                 groups.append((where, "a pulled change", mine, None))
             else:
                 same.append((where, len(mine.changes)))
-            todo.append((where, mine))  # an unchanged job still gets its launcher and full shas recorded, as apply does
+            if verdict:  # a folder no consent covers gets nothing written off a terminal, not even its launchers
+                todo.append((where, mine))  # an unchanged job still gets its launcher and full shas recorded, as apply does
             continue
         new_code = [c for c in mine.changes if c.runs_new_code]
         reloads = [c for c in mine.changes if c.action in ("add", "update", "remove")]
@@ -620,6 +621,10 @@ def cmd_apply_all(args) -> int:
                                        "applies it: nothing to do"))
             else:
                 refused.append((where, f"{applymod.ask_words(new_code)}: run `vigil apply --all` in a terminal tab"))
+            continue
+        if not verdict:
+            groups.append((where, "refused", mine, None))
+            refused.append((where, "no consent record covers it off a terminal: run `vigil apply --all` in a terminal tab"))
             continue
         asked += new_code
         if person and not syncmod.picks(root):  # as apply in the folder shows it
@@ -912,7 +917,8 @@ def cmd_status(args) -> int:
         running = j["state"] == "running"
         last = _ago(j["current_start"], now) + " (now)" if running else _ago(j["last_end"], now)
         nxt = _ago(j["next_run"], now) if j["next_run"] else "-"
-        shown = f"held: {j['undone']}" if j.get("undone") else statusmod.shown_state(j)
+        shown = (f"held: {j['undone']}" if j.get("undone") else j["stopped_by"] if j.get("stopped_by")
+                 else statusmod.shown_state(j))
         if (j.get("processes") or 0) > 1:  # a job that is more than its one process says how many run
             shown += f", {j['processes']} processes"
         rows.append((f"{j['project']}/{j['job']}", j["kind"] or "-", shown,
@@ -1566,13 +1572,71 @@ def cmd_stop(args) -> int:
 
     spec = _resolve_spec(args.job, args.file)
     name = f"{spec['project']}/{spec['job']}"
-    verdict = gate.check("stop", spec=spec)
+    verdict = gate.check("stop", spec=spec, leftovers=args.with_leftovers)
     if not verdict:
         print(f"vigil: stop {name}: nothing stopped; {verdict.why}", file=sys.stderr)
         return 1
-    # what it ends is said first, and ended without a question: the person asked for the stop
-    print(f"{name}: {stopping.stop(spec, tell=lambda line: print(f'{name}: {line}', flush=True))}")
+    # what it does is said first, and done without a question: the person (or a session) asked for the stop
+    print(f"{name}: " + stopping.stop(spec, tell=lambda line: print(f"{name}: {line}", flush=True),
+                                      with_leftovers=args.with_leftovers, person=verdict.by != gate.SESSION_STOP))
     return 0
+
+
+def cmd_restart(args) -> int:
+    """`vigil restart <job>`: a keepalive job onto its installed code again: its run's own process tree ends, the job
+    stays installed and loaded, and launchd starts it within its restart delay. Grants nothing new, so it runs off a
+    terminal too, wherever the installed job is the one vigil recorded (the gate)."""
+    spec = _resolve_spec(args.job, args.file)
+    name = f"{spec['project']}/{spec['job']}"
+    if not runner.long_lived(spec["schedule"]):
+        print(f"vigil: restart {name}: not a keepalive job; `vigil run {name}` starts a run now", file=sys.stderr)
+        return 1
+    stop = applymod.stop_of(spec)
+    if stop:
+        print(f"vigil: restart {name}: {applymod.stopped_words(stop, name)}; {applymod.start_words(stop, name)} "
+              "loads it again", file=sys.stderr)
+        return 1
+    verdict = gate.check("restart", spec=spec)
+    if not verdict:
+        print(f"vigil: restart {name}: nothing restarted; {verdict.why}", file=sys.stderr)
+        return 1
+    print(f"{name}: {runner.restart_job(spec)}")
+    return 0
+
+
+def cmd_start(args) -> int:
+    """`vigil start <job>`: the counterpart of `vigil stop`: clears the stop and loads the installed job again, when it
+    is the one vigil recorded. Off a terminal only a stop a session made (the gate)."""
+    spec = _resolve_spec(args.job, args.file)
+    name = f"{spec['project']}/{spec['job']}"
+    verdict = gate.check("start", spec=spec)
+    if not verdict:
+        print(f"vigil: start {name}: not started; {verdict.why}", file=sys.stderr)
+        return 1
+    changed = _job_file_changed(spec)
+    config.clear_stopped(name)
+    backend.load(spec["label"])
+    print(f"{name}: loaded again, as installed" + (f"; {changed}" if changed else ""))
+    return 0
+
+
+def _job_file_changed(spec: dict) -> str | None:
+    """Whether the job file's entry differs from the installed job, in words with what records it; None when not."""
+    from vigil.jobfile import JOB_FILE
+
+    root = spec.get("root")
+    if spec.get("builtin") or not root:
+        return None
+    try:
+        project = load(Path(root) / JOB_FILE)
+        job = next((j for j in project.jobs if j.name == spec["job"]), None)
+    except (JobFileError, ConfigError, ScheduleError, OSError):
+        return f"its job file in {root} does not load now; `vigil apply` there says why"
+    if job is None:
+        return f"its job file in {root} no longer names it; `vigil apply` there removes it"
+    if backend.render(job.to_spec()) != backend.read_installed(spec["label"]) or applymod.changed_keys(spec, job.to_spec()):
+        return f"its job file changed since it was applied; `vigil apply` in {root} records the change"
+    return None
 
 
 def checkout_version(start: Path | None = None) -> str | None:
@@ -1745,7 +1809,17 @@ def build_parser() -> argparse.ArgumentParser:
                                               "keepalive job is also unloaded, or launchd would restart it, and held: "
                                               "the tick leaves it stopped until `vigil apply` on a terminal"))
     p.add_argument("job", help="job name, or project/job")
+    p.add_argument("--with-leftovers", action="store_true",
+                   help="also end the processes its runs started outside the run's own tree (on a terminal only)")
     p.set_defaults(fn=cmd_stop)
+    p = with_file(sub.add_parser("start", help="clear a `vigil stop` and load the installed job again; off a terminal "
+                                               "only a stop a session made"))
+    p.add_argument("job", help="job name, or project/job")
+    p.set_defaults(fn=cmd_start)
+    p = with_file(sub.add_parser("restart", help="a keepalive job onto its installed code again: end its run's own "
+                                                 "process tree and let launchd start it; it stays installed"))
+    p.add_argument("job", help="job name, or project/job")
+    p.set_defaults(fn=cmd_restart)
     p = sub.add_parser("attach", help="join a kept session (an agent job with keepalive = true) on this terminal; "
                                       "Ctrl-\\ detaches and leaves it running",
                        description="Exits 0 on a detach and 3 when the session ended while attached; 1, with one line "

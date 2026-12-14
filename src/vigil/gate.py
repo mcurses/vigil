@@ -7,7 +7,8 @@ The records it reads are the ones a person's terminal made, kept in the config f
 are made off a terminal by design, and are named here: scripts-only trust (`vigil trust --yes`, `vigil setup --yes
 --trust`), and the yes `vigil oncall add --yes` records for the one on-call session it adds in default or plan mode;
 each record says `terminal: false`. vigil's own jobs (the tick, the board feeds, its interpreters) are vigil's code, not
-a folder's: their commands install them anywhere. docs/consent-gate.md is the table of every path; ConsentGateTests
+a folder's: their commands install them anywhere. `vigil stop` is a brake (recorded by person or session), and
+`vigil start` and `vigil restart` bring back only the installed job vigil recorded: none grants anything new. docs/consent-gate.md is the table of every path; ConsentGateTests
 checks it line by line.
 """
 
@@ -27,11 +28,15 @@ OWN = "vigil's own job"  # the tick, the board feeds, vigil's interpreters: vigi
 NARROW_SCRIPTS = "scripts-only trust off a terminal"  # named grant: `vigil trust --yes`, `vigil setup --yes --trust`
 NARROW_ONCALL = "oncall add --yes"  # named grant: the on-call session it adds, default or plan mode
 NARROWS = "narrows"  # takes a grant away: never needs one
+SESSION_STOP = "a session's stop"  # recorded by: session; ends the run's own tree only; `vigil start` undoes it anywhere
+APPROVED = "the approved job"  # the installed launch agent and launcher are the ones vigil recorded: nothing new runs
 
 ACTS = {
     "apply": "load, reload or remove a folder's jobs (vigil apply, --yes, --all, once, the tick)",
     "run": "start an installed job now (vigil run)",
-    "stop": "end a job's run; unload and hold a long-lived job (vigil stop)",
+    "stop": "end a job's run; unload a long-lived job and record it stopped (vigil stop)",
+    "start": "clear a stop and load the installed job again (vigil start)",
+    "restart": "end a keepalive job's own process tree; launchd starts the installed job again (vigil restart)",
     "undo": "hold a job or a folder and unload it (vigil undo)",
     "trust": "write a folder's consent (vigil trust, vigil setup --trust)",
     "widen": "move scripts-only folders to full trust (vigil trust --widen)",
@@ -116,10 +121,30 @@ def _oncall_off_terminal(name: str) -> bool:
     return bool(how) and how.get("terminal") is False
 
 
+def approved(spec: dict) -> str | None:
+    """Why the installed job is not the one vigil recorded (its launch agent's or launcher's sha differs from the
+    recorded one, or nothing is installed), None when it is: starting it again grants nothing new."""
+    from vigil import backend
+
+    installed = backend.read_installed(spec.get("label") or "")
+    if installed is None:
+        return "no launch agent of it is installed"
+    if spec.get("installed_sha") and backend.sha(installed) != spec["installed_sha"]:
+        return "its launch agent is not the one vigil installed (edited since)"
+    launcher = backend.launcher_path(spec["project"], spec["job"])
+    try:
+        if spec.get("launcher_sha") and backend.sha(launcher.read_bytes()) != spec["launcher_sha"]:
+            return "its launcher is not the one vigil wrote (edited since)"
+    except OSError:
+        return "its launcher is missing"
+    return None
+
+
 def check(act: str, *, folder=None, spec: dict | None = None, yes: bool = False, tty: bool | None = None,
-          scripts: bool = False, mode: str | None = None) -> Verdict:
+          scripts: bool = False, mode: str | None = None, leftovers: bool = False) -> Verdict:
     """The gate. `act` is one of ACTS; `folder` the folder whose jobs change, `spec` the installed job, `yes` the
-    command's --yes, `scripts` a request for scripts-only trust, `mode` an on-call session's permission mode."""
+    command's --yes, `scripts` a request for scripts-only trust, `mode` an on-call session's permission mode,
+    `leftovers` a stop that also ends processes outside the run's own tree."""
     if act not in ACTS:
         raise ValueError(f"no such act: {act}")
     term = at_terminal(tty)
@@ -127,6 +152,30 @@ def check(act: str, *, folder=None, spec: dict | None = None, yes: bool = False,
     where = config.short(folder) if folder is not None else (spec or {}).get("root") or "its folder"
     if act == "own":
         return Verdict(True, TERMINAL if person else OWN)
+    if act == "restart":  # grants nothing new: the approved job, as installed, anywhere
+        why = approved(spec or {})
+        if why:
+            return _refused(f"{why}: `vigil apply` in {where} records the job as it is")
+        return Verdict(True, TERMINAL if term else APPROVED)
+    if act == "start":
+        from vigil import apply as applymod
+
+        name = f"{(spec or {}).get('project')}/{(spec or {}).get('job')}"
+        stop = applymod.stop_of(spec)
+        if stop is None:
+            return _refused(f"{name} is not stopped")
+        why = approved(spec or {})
+        if why:
+            return _refused(f"{why}: `vigil apply` in {where} records the job as it is")
+        if term:
+            return Verdict(True, TERMINAL)
+        if stop.get("by") == "session":
+            return Verdict(True, SESSION_STOP)
+        return _refused(f"the person stopped it on a terminal, so its start is theirs too: run `vigil start {name}` "
+                        f"on a terminal ({config.NOT_A_TERMINAL})")
+    if act == "stop" and leftovers and not term:
+        return _refused("ending processes outside the run's own tree (--with-leftovers) is the person's: run it on a "
+                        f"terminal ({config.NOT_A_TERMINAL})")
     if act in ("undo", "protect", "allow", "widen"):
         if term:
             return Verdict(True, TERMINAL)
@@ -142,15 +191,16 @@ def check(act: str, *, folder=None, spec: dict | None = None, yes: bool = False,
         return _refused(f"off a terminal vigil applies only in a folder you trusted, removals and reloads included: "
                         f"`vigil trust {where} --yes` gives scripts-only trust off a terminal; committed script jobs "
                         "then follow")
-    if act in ("run", "stop"):
+    if act == "stop":  # a brake: it grants nothing, ends the run's own tree only, and is recorded as a session's
+        return Verdict(True, TERMINAL_YES if term else SESSION_STOP)
+    if act == "run":
         if term:
             return Verdict(True, TERMINAL_YES)
         covered = _job_consent(spec or {})
         if covered:
             return Verdict(True, covered)
-        verb = "starts" if act == "run" else "stops"
-        return _refused(f"off a terminal vigil {verb} only a job its folder's trust or its own yes covers; run "
-                        f"`vigil {act}` on a terminal ({config.NOT_A_TERMINAL})")
+        return _refused("off a terminal vigil starts only a job its folder's trust or its own yes covers; run "
+                        f"`vigil run` on a terminal ({config.NOT_A_TERMINAL})")
     if act == "kept":
         from vigil import apply as applymod
 

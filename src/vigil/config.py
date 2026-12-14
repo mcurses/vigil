@@ -340,7 +340,9 @@ _RECORDED = ("trusted_roots", "follow_scripts")
 # the record store's other lists: the wake commands a person allowed on a terminal (`vigil oncall allow`), and each
 # kept session's yes (what it covered, and how it was given), and for a folder without a repository the files `vigil
 # trust` showed (their shas: the tick applies those bytes and no others)
-_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files")
+# and each stop of a long-lived job (`vigil stop`: by person or session, and when), which only `vigil start` or a
+# terminal `vigil apply` ends: kept here so a session cannot rewrite a person's stop as its own
+_STORE = _RECORDED + ("oncall_allow", "kept_yes", "trusted_files", "stopped")
 RECORDS_FILE = "trust-records.json"
 # where an older vigil kept the records, in the state folder, which `vigil protect` does not cover: read once, at the
 # move (`_move_records`), never again
@@ -644,6 +646,34 @@ def record_trusted_files(root, shas: dict) -> None:
     records = _read_records()
     records.setdefault("trusted_files", {})[str(root)] = dict(shas)
     _write_records(records)
+
+
+def record_stopped(name: str, root, by: str, legacy: bool = False) -> dict:
+    """`vigil stop` of a long-lived job: who stopped it ("person": the gate's person-at-terminal answer at the stop;
+    "session" otherwise) and when. `legacy`: inferred for a job an older vigil's stop left out of launchd."""
+    from vigil.state import iso, now
+
+    if by not in ("person", "session"):
+        raise ValueError(by)
+    records = _read_records()
+    rec = {"by": by, "at": iso(now()), "root": str(root) if root else None, **({"legacy": True} if legacy else {})}
+    records.setdefault("stopped", {})[name] = rec
+    _write_records(records)
+    return rec
+
+
+def stopped(name: str) -> dict | None:
+    """The stop record of project/job ({by, at, root}), or None when it is not stopped."""
+    rec = _read_records().get("stopped", {}).get(name)
+    return rec if isinstance(rec, dict) and rec.get("by") in ("person", "session") else None
+
+
+def clear_stopped(name: str) -> bool:
+    records = _read_records()
+    if records.get("stopped", {}).pop(name, None) is None:
+        return False
+    _write_records(records)
+    return True
 
 
 def kept_yes_given(name: str) -> dict | None:

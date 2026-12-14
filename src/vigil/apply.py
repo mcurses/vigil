@@ -370,6 +370,13 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
         undone = _undone_hold(old_spec, job.project, job.name, job.label, spec["root"])
         if undone:
             return undone
+        stop = stop_of(old_spec, loaded)
+        if stop:  # the tick never reloads a stopped job; its own start or the person's terminal apply does
+            name = f"{job.project}/{job.name}"
+            words = stopped_words(stop, name)
+            return Change("conflict", job.project, job.name, job.label,
+                          f"{words}: {start_words(stop, name)} loads it again, or `vigil apply` in {spec['root']} on a "
+                          "terminal", held=words)
         held = _held(spec, old_spec, follows)
         if held:
             return Change("conflict", job.project, job.name, job.label, f"{held}: {HELD_SUFFIX}", held=held)
@@ -423,8 +430,7 @@ def _plan_job(job, old_spec: dict | None, loaded: dict, force: bool, warnings: l
     changed = changed_fields(old_spec, spec) if old_spec else ""
     undone = undone_reason(old_spec)
     if undone:  # only a person at a terminal gets here (see above): their apply lifts the undo
-        lifts = "the stop's hold" if stopped_hold(old_spec) else "`vigil undo`"
-        changed = (changed + "; " if changed else "") + f"lifts {lifts} ({undone})"
+        changed = (changed + "; " if changed else "") + f"lifts `vigil undo` ({undone})"
     also = f"; {changed}" if changed else ""
     runs_new = old_spec is None or changes_what_runs(old_spec, spec)
     if existing is None:
@@ -710,17 +716,13 @@ def _undone_hold(old_spec: dict | None, project: str, job: str, label: str, root
     undone = undone_reason(old_spec)
     if not undone:
         return None
-    if stopped_hold(old_spec):  # a stop holds this job alone
-        return Change("conflict", project, job, label,
-                      f"{undone}: `vigil apply` in {root} on a terminal brings it back", held=undone)
     return Change("conflict", project, job, label,
                   f"{undone}: an undone job's code can run from any job of the folder, so every job waits until your "
                   f"`vigil apply` on a terminal in {root}", held=undone, scope="folder")
 
 
 def undone_reason(spec: dict | None) -> str | None:
-    """The reason `vigil undo` or `vigil stop` held an installed job with ("undone by the person: …", "stopped with
-    `vigil stop` …"), or None."""
+    """The reason `vigil undo` held an installed job with ("undone by the person: …"), or None."""
     held = (spec or {}).get("held")
     if not held:
         return None
@@ -728,27 +730,53 @@ def undone_reason(spec: dict | None) -> str | None:
     return reason if isinstance(reason, str) and reason else "undone by the person"
 
 
-def stopped_hold(spec: dict | None) -> bool:
-    """Whether the job's hold is a stop's (`hold_stopped`): the job's own, not its folder's."""
-    held = (spec or {}).get("held")
-    return isinstance(held, dict) and held.get("by") == "stop"
+def stop_of(spec: dict | None, loaded: dict | None = None) -> dict | None:
+    """The job's stop ({by, at}: `config.stopped`), or None. A long-lived job that an older vigil's `vigil stop` took
+    out of launchd has no record: when it is not loaded (`loaded`, launchd's listing; read when None), not undone, and
+    its heartbeat or its newest log says a `vigil stop` ended it, it is taken as stopped by a session, recorded so, and
+    a session may start it again (`vigil start`)."""
+    if not spec or spec.get("builtin"):
+        return None
+    name = f"{spec['project']}/{spec['job']}"
+    rec = config.stopped(name)
+    if rec is not None:
+        return rec
+    from vigil.runner import long_lived
+
+    try:
+        if not long_lived(spec["schedule"]) or undone_reason(spec):
+            return None
+    except Exception:
+        return None
+    loaded = backend.loaded_labels() if loaded is None else loaded
+    if loaded is None or spec.get("label") in loaded or not _stopped_before(spec):
+        return None
+    return config.record_stopped(name, spec.get("root"), "session", legacy=True)
 
 
-def hold_stopped(spec: dict) -> bool:
-    """`vigil stop` of a long-lived job: the person's brake sticks. The spec gets the mark `vigil undo` writes, `held`,
-    so every plan without a terminal holds the job (the tick, an apply without a terminal or with --yes) and no fire
-    runs it, until a terminal `vigil apply` in its folder lifts it. Unlike an undo it holds this job alone: a stop says
-    nothing about the folder's code. False for vigil's own jobs (their commands bring them back) and a job already
-    held."""
-    stored = state.read_spec(spec["project"], spec["job"])
-    if not stored or stored.get("builtin") or undone_reason(stored):
+def _stopped_before(spec: dict) -> bool:
+    """Whether the heartbeat or the newest log of the job says a `vigil stop` ended it (an older vigil's stop)."""
+    hb = state.read_heartbeat(spec["project"], spec["job"])
+    if hb.get("last_result") == "stopped":
+        return True
+    logs = state.job_dir(spec["project"], spec["job"]) / "logs"
+    try:
+        newest = max(logs.glob("*.log"), key=lambda p: p.name, default=None)
+        return bool(newest) and "-stop" in newest.name and "vigil stop" in newest.read_text(errors="replace")[:400]
+    except OSError:
         return False
-    from vigil import gate
 
-    who = "the person" if gate.at_terminal() else "a session"
-    reason = f"stopped with `vigil stop` by {who}"
-    state.write_spec(dict(stored, held={"reason": reason, "at": state.iso(state.now()), "by": "stop"}))
-    return True
+
+def stopped_words(rec: dict, name: str) -> str:
+    """"stopped by the person since 14:03" (or "by a session"), for status and the plan."""
+    t = state.parse_iso(rec.get("at")) if isinstance(rec.get("at"), str) else None
+    who = "the person" if rec.get("by") == "person" else "a session"
+    return f"stopped by {who}" + (f" since {t.astimezone().strftime('%H:%M')}" if t else "")
+
+
+def start_words(rec: dict, name: str) -> str:
+    """How a stopped job comes back: `vigil start` (on a terminal, for a person's stop)."""
+    return f"`vigil start {name}`" + (" on a terminal" if rec.get("by") == "person" else "")
 
 
 def _acting_table(spec: dict | None) -> dict:
@@ -898,6 +926,8 @@ def execute(p: Plan, ended_by: str = "apply", person: bool = False, judged: dict
     except OSError:
         pass
     for c in p.changes:
+        if c.action == "remove" or (person and c.action in ("add", "update", "settings")):
+            config.clear_stopped(f"{c.project}/{c.job}")  # the person's terminal apply loads it: the stop ends
         if c.action in ("add", "update", "settings", "remove"):
             holds.close(c.project, c.job, ended_by)
             holds.close(c.project, c.job, ended_by, holds.TICK)
@@ -981,7 +1011,7 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
 
             interp.remove_own(c.project, c.job)  # unloaded, so nothing runs on its own bundle any more
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
-            said = stopping.remove(old, found)  # its runs' processes, ended (or listed, with leaves_running)
+            said = stopping.remove(old, found)  # its runs' processes outside the run's own tree: named, never ended
             if said:
                 done.append(f"{'processes':9} {c.project}/{c.job}  {said}")
     if replaced:
@@ -1004,7 +1034,7 @@ def _kept_running(replaced: dict, begun) -> list[str]:
         n, runs = len(before), {p["run"] for p in before}
         spec = state.read_spec(*key) or {}
         how = ("leaves_running = true: `vigil stop` lists them" if spec.get("leaves_running")
-               else f"`vigil stop {key[0]}/{key[1]}` ends them")
+               else f"`vigil stop {key[0]}/{key[1]} --with-leftovers` on a terminal ends them")
         out.append(f"{'processes':9} {key[0]}/{key[1]}  {n} process{'es' if n != 1 else ''} from its earlier "
                    f"run{'s' if len(runs) > 1 else ''} keep{'s' if n == 1 else ''} running; {how}")
     return out

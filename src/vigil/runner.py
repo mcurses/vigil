@@ -180,6 +180,14 @@ def _prestart_refusal(spec: dict) -> tuple[dict | None, dict]:
     if undone:  # `vigil undo`: nothing runs it until the person's terminal apply
         return {"error": f"{undone}; `vigil apply` in {spec.get('root')} on a terminal lifts it",
                 "needs": "apply", "hold": "held_change"}, spec
+    from vigil import config as _config
+
+    stop = None if spec.get("builtin") else _config.stopped(f"{project}/{job}")
+    if stop:  # `vigil stop`: nothing runs it until `vigil start` or the person's terminal apply
+        from vigil.apply import start_words, stopped_words
+
+        return {"error": f"{stopped_words(stop, f'{project}/{job}')}; {start_words(stop, f'{project}/{job}')} loads "
+                         "it again", "needs": "apply", "hold": "held_change"}, spec
     moved = moved_folders(spec)
     if moved:
         return {"error": moved, "needs": "apply", "hold": "held_change"}, spec
@@ -1043,21 +1051,28 @@ def _finish(project, job, start, log_path, result, code, trigger, error=None, ex
 
 
 def stop_job(spec: dict) -> str:
-    """Stop a running job: signal the wrapper, which stops the process group and records 'stopped'. A keepalive
-    job is also taken out of launchd first, which would otherwise start it again within its restart delay, and held
-    with the mark `vigil undo` writes (`apply.hold_stopped`): the tick and every apply without a terminal leave it
-    stopped, and only a terminal `vigil apply` in its folder loads it again. vigil's own jobs are not held: `vigil
-    sync on`, `vigil board connect` or `vigil fleet connect` brings them back."""
+    """Stop a running job: signal the wrapper, which stops the run's process group and records 'stopped'. A
+    long-lived job is also taken out of launchd, which would otherwise start it again within its restart delay, and
+    recorded stopped (`config.record_stopped`: by the person, by the gate's terminal answer, or by a session): the tick
+    never reloads it, and `vigil start` or a terminal `vigil apply` brings it back. vigil's own jobs are not recorded:
+    `vigil sync on`, `vigil board connect` or `vigil fleet connect` brings them back."""
     if long_lived(spec["schedule"]):
-        from vigil import apply as applymod, backend
+        from vigil import backend, config, gate
 
-        held = applymod.hold_stopped(spec)
+        name = f"{spec['project']}/{spec['job']}"
+        rec = None if spec.get("builtin") else config.record_stopped(
+            name, spec.get("root"), "person" if gate.at_terminal() else "session")
         gone = backend.unload(spec["label"])
-        back = (f"held until `vigil apply` in {spec.get('root')} on a terminal brings it back" if held else
-                "`vigil apply` brings it back")
+        back = f"stopped until `vigil start {name}`" if rec else "`vigil apply` brings it back"
         return _stop_wrapper(spec) + (f"; taken out of {backend.name()}, which would restart it; {back}"
                                       if gone else f"; {backend.name()} still holds it and will restart it")
     return _stop_wrapper(spec)
+
+
+def restart_job(spec: dict) -> str:
+    """`vigil restart`: end the run's own process tree (the wrapper and its process group, no marker sweep) and leave
+    the job installed and loaded, so launchd starts it again within its restart delay, as the installed spec says."""
+    return _stop_wrapper(spec) + "; launchd starts it again within its restart delay"
 
 
 def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:

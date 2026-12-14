@@ -172,9 +172,16 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     undone = _undone_words(spec)
     if undone:
         st = "held"  # `vigil undo` took it out of the scheduler: held for the person's apply, not merely unloaded
+    from vigil.apply import stop_of, stopped_words
+
+    stop = None if undone or running else stop_of(spec, loaded)
+    stopped_by = stopped_words(stop, f"{project}/{job}") if stop else None
+    if stop:  # `vigil stop` took it out of launchd: stopped, never failing or late
+        st, next_run, late = "stopped", None, None
 
     return {
         "undone": undone,
+        "stopped_by": stopped_by,  # "stopped by the person since 14:03", or by a session
         "project": project,
         "job": job,
         "label": spec["label"],
@@ -333,14 +340,11 @@ def _undone_words(spec: dict) -> str | None:
         return None
     held = spec.get("held")
     t = state.parse_iso(held.get("at")) if isinstance(held, dict) and isinstance(held.get("at"), str) else None
-    from vigil.apply import stopped_hold
-
-    return ("stopped, held" if stopped_hold(spec) else "undone by you") + (
-        f", {t.astimezone().strftime('%a %H:%M')}" if t else "")
+    return "undone by you" + (f", {t.astimezone().strftime('%a %H:%M')}" if t else "")
 
 
 _FIELDS = (
-    "undone", "project", "job", "label", "kind", "schedule", "schedule_text", "keepalive", "attach", "kept", "oncall", "host", "owner", "why", "root", "file", "state", "loaded",
+    "undone", "stopped_by", "project", "job", "label", "kind", "schedule", "schedule_text", "keepalive", "attach", "kept", "oncall", "host", "owner", "why", "root", "file", "state", "loaded",
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "result_text", "took_text",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",

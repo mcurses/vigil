@@ -15,9 +15,13 @@ scripts-only trust (`follow_scripts`), `vigil setup --yes --trust <folder>` does
 oncall add --yes` records the yes for the one on-call session it adds, in default or plan mode. Each record says
 `terminal: false`, and nothing it covers acts as the person without a prompt. vigil's own jobs (the tick, the two
 board feeds, its interpreters) are vigil's code, not a folder's: their commands install them off a terminal too.
+`vigil stop` is a brake, and `vigil restart` and `vigil start` bring back only the installed job vigil recorded: they
+grant nothing new, so they act off a terminal too, within the limits below. A stop is recorded with who made it
+(`by: person` when the gate answered "a person at a terminal", `by: session` otherwise) in the same protected record
+store, so a session cannot pass a person's stop off as its own.
 
 No path decides by its own flags. The state folder (`~/.local/state/vigil`) holds nothing that grants: heads, holds,
-the undo and stop marks, the applied record. A mark there can only hold a job, never let one through.
+the undo mark, the applied record. A mark there can only hold a job, never let one through.
 
 "Trusted" is a folder in `trusted_roots`; "scripts-only" one in `follow_scripts` (`vigil trust --scripts`, or `vigil
 trust --yes` off a terminal); "untrusted" one in neither. "Held" means the plan shows the job and names the person's
@@ -25,12 +29,14 @@ command that loads it.
 
 | Command or path | What it changes | On a terminal | Off a terminal, trusted folder | Off a terminal, scripts-only folder | Off a terminal, untrusted folder |
 |---|---|---|---|---|---|
-| `vigil apply` | loads, reloads, removes the folder's jobs | asks, then applies; lifts `vigil undo` and `vigil stop` holds | applies what the folder's consent covers; new code waits for the tick; held: kept sessions without their yes, undone and stopped jobs | the same, script jobs only; agent jobs held | refused, nothing applied, removals included; names `vigil trust <folder> --yes` |
+| `vigil apply` | loads, reloads, removes the folder's jobs | asks, then applies; lifts `vigil undo` holds and ends a `vigil stop` | applies what the folder's consent covers; new code waits for the tick; held: kept sessions without their yes, undone and stopped jobs | the same, script jobs only; agent jobs held | refused, nothing applied, removals included; names `vigil trust <folder> --yes` |
 | `vigil apply --yes` | the same | applies what the folder's consent covers, as off a terminal | as `vigil apply` off a terminal | as `vigil apply` off a terminal | refused, as `vigil apply` off a terminal |
 | `vigil apply --all` | every installed folder's jobs | asks once, then applies | per folder: loads, reloads and removes nothing, records only | the same | the folder refused |
 | `vigil once` | adds a job to the job file, then `vigil apply` | the typed entry loads; the rest as `vigil apply` | as `vigil apply` | as `vigil apply` | the entry is written; nothing applied |
 | `vigil run` | starts a job now | runs as typed (looser instruction check) | runs as a fire does: committed instructions only, its precheck kept | script jobs as a fire does; agent jobs refused, except a kept session its own yes covers | refused, except vigil's own jobs and a kept session its own yes covers |
-| `vigil stop` | ends a run; unloads a long-lived job and holds it | stops; a long-lived job stays held (the tick and every apply without a terminal leave it) until a terminal `vigil apply` | stops and holds, as on a terminal | script jobs as on a terminal; agent jobs refused | refused, except vigil's own jobs and a kept session its own yes covers; names `vigil stop` on a terminal |
+| `vigil stop` | ends the run's own process tree; a long-lived job also out of launchd and recorded stopped (`by: person` or `by: session`, in the config folder) | says first what it does; stops, recorded `by: person`; names the processes its runs started outside that tree; `--with-leftovers` ends them too | stops, recorded `by: session`; names what it left; `--with-leftovers` refused; on a keepalive job its first line points to `vigil restart` | the same | the same |
+| `vigil start` | clears a stop and loads the installed job, when its launch agent and launcher are the ones vigil recorded | starts any stopped job | only a stop recorded `by: session`; a person's stop is refused with the terminal command; a job file changed since is named, `vigil apply` records it | the same | the same |
+| `vigil restart` | ends a keepalive job's run's own process tree; the job stays installed and launchd starts it again | restarts it when the installed job is the one vigil recorded | the same, off a terminal: it grants nothing new; an edited launch agent or launcher refused, `vigil apply` | the same | the same |
 | `vigil undo` | holds a job or a folder, unloads it | holds | refused | refused | refused |
 | `vigil trust <folder>` | writes `trusted_roots` (a record of the person's yes) | asks, writes full trust, applies | (trusted already) | `--yes` refused: widening is the terminal's | `--yes`: scripts-only trust (named grant); without `--yes` refused |
 | `vigil trust --widen` | moves `follow_scripts` folders to `trusted_roots` | asks | refused | refused | refused |
@@ -44,7 +50,7 @@ command that loads it.
 | `vigil sync on`, `vigil sync off` | installs, removes the tick | installs, removes | installs, removes (vigil's own job) | the same | the same |
 | `vigil python install`, `vigil python remove` | copies, removes vigil's interpreters | installs, removes | installs, removes (vigil's own files) | the same | the same |
 | `vigil protect` | writes the managed-settings drop-in (sudo) | writes it | refused | refused | refused |
-| the tick (`vigil sync run`, the tick's job) | loads, reloads, removes committed jobs | as off a terminal | applies what consent covers; held: kept sessions without their yes, undone and stopped jobs, new agent jobs that act unattended | script jobs only | not followed; a folder whose consent went is reported, nothing applied |
+| the tick (`vigil sync run`, the tick's job) | loads, reloads, removes committed jobs | as off a terminal | applies what consent covers; never reloads a stopped job; a removal ends no process outside the run's own tree, it names them; held: kept sessions without their yes, undone and stopped jobs, new agent jobs that act unattended | script jobs only | not followed; a folder whose consent went is reported, nothing applied |
 | a fire (`vigil _run`) | starts a job's run | (not typed) | runs when the folder's consent holds; a kept session only with its yes record; committed instructions only | the same | the same; consent of an untrusted folder is the person's terminal apply |
 | a kept session's start | starts the always-on session | (not typed) | only when its yes record covers the session as it is now | the same | the same |
 | a wake check's start | runs the on-call wake command | (not typed) | a session added off a terminal: only when `vigil oncall allow` covers the exact command in its folder | (the same) | (the same) |

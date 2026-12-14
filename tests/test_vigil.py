@@ -29,6 +29,7 @@ from vigil.schedule import Schedule, ScheduleError, parse_duration
 TZ = dt.timezone(dt.timedelta(hours=1))
 # never read the machine's own vigil config in tests
 os.environ["VIGIL_CONFIG"] = os.path.join(tempfile.mkdtemp(), "no-config.toml")
+_SUITE_CONFIG = os.environ["VIGIL_CONFIG"]  # shared by every test: no test's records go beside it
 # and never this Mac's state or launch agents: a sandbox, in which alone $VIGIL_CONFIG names the trusted folders
 _SANDBOX = tempfile.mkdtemp()
 os.environ["VIGIL_STATE_DIR"] = os.path.join(_SANDBOX, "state")
@@ -47,7 +48,7 @@ _REAL_RECORDS_PATH = _config.trust_records_path
 
 
 def _records_path_in_tests():
-    if _config.sandboxed():
+    if _config.sandboxed() and os.environ.get("VIGIL_CONFIG") != _SUITE_CONFIG:  # a test's own config: beside it
         return _REAL_RECORDS_PATH()
     st = os.environ.get("VIGIL_STATE_DIR")
     return (Path(st).parent if st else Path(_SANDBOX)) / "records-config" / "trust-records.json"
@@ -661,7 +662,7 @@ class ApplyTests(unittest.TestCase):
         os.chdir(elsewhere)
         try:
             out = io.StringIO()
-            with contextlib.redirect_stdout(out):
+            with contextlib.redirect_stdout(out), mock.patch("sys.stdin.isatty", return_value=True):  # typed
                 self.assertEqual(main(["run", "demo/tick"]), 0)
                 self.assertEqual(main(["logs", "demo/tick"]), 0)
                 self.assertEqual(main(["stop", "demo/tick"]), 0)
@@ -891,7 +892,8 @@ class ApplyTests(unittest.TestCase):
         self.assertIn(f"{_config.short(str(ann.resolve()))} not applied: 1 job would run new code: run `vigil apply "
                       "--all` in a terminal tab", err)
         self.assertNotIn("--yes", out + err)  # no advice to vouch for every folder at once
-        self.assertNotEqual(launcher.read_text(), older)  # the others applied
+        # an unchanged folder no consent covers gets nothing written off a terminal, not even its launcher (the gate)
+        self.assertEqual(launcher.read_text(), older)
         self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/sh", "tick.sh"])
         self.assertIsNotNone(state.read_spec("bob", "tick"))  # skipped, never removed
         # --yes off a terminal does not load it either: a session's yes vouches for one folder (2026-11-20, finding 1)
@@ -903,6 +905,7 @@ class ApplyTests(unittest.TestCase):
         code, _out, err, asked = self._apply_all(tty=True)
         self.assertEqual((code, len(asked)), (1, 1))  # bob's file is still gone
         self.assertEqual(state.read_spec("ann", "tick")["run"], ["/bin/sh", "other.sh"])
+        self.assertNotEqual(launcher.read_text(), older)  # the person's apply rewrites it
 
     def test_apply_all_names_a_refused_job_file_as_refused_not_gone(self):
         """A job file that is there but fails vigil's checks is called refused, never gone."""
@@ -984,7 +987,8 @@ class ApplyTests(unittest.TestCase):
             why = "w"
         """)
         try:
-            with mock.patch.dict(os.environ, {"VIGIL_CLAUDE": str(odd)}):
+            with mock.patch.dict(os.environ, {"VIGIL_CLAUDE": str(odd)}), \
+                    mock.patch("vigil.gate._consent", return_value="trusted_roots"):  # a folder the gate lets show its plan
                 _code, out, err = self._apply_here()
         finally:
             os.environ.pop("CLAUDE_PROFILE_HOME", None)
@@ -11278,7 +11282,8 @@ class KeptSleepWakeTests(unittest.TestCase):
         state.write_spec(spec)
         self.wake.fall_asleep("demo", "desk")
         out = io.StringIO()
-        with mock.patch.object(runner, "live_wrapper", return_value=True), contextlib.redirect_stdout(out):
+        with mock.patch.object(runner, "live_wrapper", return_value=True), contextlib.redirect_stdout(out), \
+                mock.patch("sys.stdin.isatty", return_value=True):  # typed on a terminal: a person wakes it
             self.assertEqual(cli.main(["run", "demo/desk"]), 0)
         self.assertIn("woken", out.getvalue())
         self.assertEqual(self.wake.read("demo", "desk")["wake"]["by"], "person")
@@ -11605,13 +11610,37 @@ class StoppingTests(unittest.TestCase):
              "env": "VIGIL_PROJECT=demo VIGIL_JOB=other"},  # another job's
         ]))
 
-    def stop_out(self) -> str:
+    def stop_out(self, *more, tty=False) -> str:
         from vigil.cli import main
 
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(main(["stop", "shop/x"]), 0)
+        with contextlib.redirect_stdout(out), mock.patch("sys.stdin.isatty", return_value=tty):
+            self.assertEqual(main(["stop", "shop/x", *more]), 0)
         return out.getvalue()
+
+    def stop_all(self) -> str:
+        """`vigil stop --with-leftovers` on a terminal: the person's, which ends the marked processes too."""
+        return self.stop_out("--with-leftovers", tty=True)
+
+    BEFORE = "shop/x: ends shop/x's run; {n} processes, its run's own tree is ended"
+
+    def test_a_plain_stop_names_the_processes_outside_the_runs_tree_and_ends_none(self):
+        """The incident of 2026-12-14: a session's `vigil stop` to restart a job onto new code ended 61 marked
+        processes, 12 of them wanted detached workers. A plain stop ends the run's own tree only and names the rest;
+        off a terminal --with-leftovers is refused."""
+        from vigil.cli import main
+
+        self.stopped()
+        out = self.stop_out()
+        self.assertEqual(out.splitlines()[0], self.BEFORE.format(n=4))
+        self.assertIn("left 4 processes its runs started outside the run's own tree running (oldest pid 504", out)
+        self.assertIn("`vigil stop shop/x --with-leftovers` on a terminal ends them", out)
+        self.assertEqual(self.kills(), [])
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), mock.patch("sys.stdin.isatty", return_value=False):
+            self.assertEqual(main(["stop", "shop/x", "--with-leftovers"]), 1)
+        self.assertIn("--with-leftovers", err.getvalue())
+        self.assertEqual(self.kills(), [])
 
     def stop_log(self) -> str:
         (log,) = (self.tmp / "state" / "shop" / "x" / "logs").glob("*-stop.log")
@@ -11621,8 +11650,9 @@ class StoppingTests(unittest.TestCase):
         from vigil import stopping
 
         self.stopped()
-        out = self.stop_out()
+        out = self.stop_all()
         self.assertEqual(out.splitlines(), [
+            self.BEFORE.format(n=4),
             "shop/x: ends 4 processes its runs started",
             f"shop/x: {stopping.HIDDEN}",
             "shop/x: not running; ended 4 processes vigil found by its marker (1 needed SIGKILL)"])
@@ -11655,8 +11685,9 @@ class StoppingTests(unittest.TestCase):
         self.assertEqual([(p["pid"], p["why"]) for p in found["spared"]], [(602, (
             "started after its run ended (e.g. inside a server the run started); listed, not ended"))])
         self.assertEqual(stopping.count(found), 1)
-        out = self.stop_out()
+        out = self.stop_all()
         self.assertEqual(out.splitlines(), [
+            self.BEFORE.format(n=1).replace("1 processes", "1 process"),
             "shop/x: ends 1 process its runs started; spared 1 that started after their run ended (listed, not ended)",
             f"shop/x: {stopping.HIDDEN}",
             "shop/x: not running; ended 1 process vigil found by its marker; "
@@ -11712,8 +11743,9 @@ class StoppingTests(unittest.TestCase):
 
     def test_leaves_running_lists_and_ends_nothing(self):
         self.stopped(leaves_running=True)
-        out = self.stop_out()
+        out = self.stop_all()
         self.assertEqual(out.splitlines(), [
+            self.BEFORE.format(n=4),
             "shop/x: 4 processes its runs started keep running (leaves_running = true): `vigil status -v` lists them",
             "shop/x: not running; 4 processes left running (leaves_running = true)"])
         self.assertEqual(self.kills(), [])
@@ -11722,7 +11754,7 @@ class StoppingTests(unittest.TestCase):
     def test_a_stop_with_nothing_more_than_the_job_says_what_it_said_before(self):
         state.write_spec(self.spec())
         os.environ["VIGIL_PS"] = str(_fake_ps(self.tmp, []))
-        self.assertEqual(self.stop_out(), "shop/x: not running\n")
+        self.assertEqual(self.stop_out(), self.BEFORE.format(n=0) + "\nshop/x: not running\n")
         self.assertFalse((self.tmp / "state" / "shop" / "x" / "logs").exists())
 
     def test_a_kill_stand_in_outside_a_sandbox_signals_nothing(self):
@@ -11755,26 +11787,28 @@ class StoppingTests(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
 
-    def test_a_removal_ends_them_and_says_it_in_the_apply_and_the_log(self):
-        from vigil import stopping
-
+    def test_a_removal_names_them_in_the_apply_and_the_log_and_ends_none(self):
+        """A removal by the tick or an apply never ends the processes the job's runs started: it names them, and the
+        job's log lists them by pid (the incident of 2026-12-14)."""
         self.stopped()
         backend.write_installed("vigil.shop.x", backend.render(self.spec()))
         backend.load("vigil.shop.x")
         done = applymod.execute(applymod.Plan([applymod.Change("remove", "shop", "x", "vigil.shop.x", "gone")]),
                                 ended_by="tick")
-        self.assertIn(f"processes shop/x  ended 4 processes vigil found by its marker (1 needed SIGKILL); "
-                      f"{stopping.HIDDEN}", done)
-        self.assertEqual(sorted(self.kills()), ["-KILL 510", "-TERM 503", "-TERM 504", "-TERM 510", "-TERM 511"])
+        line = next(d for d in done if d.startswith("processes"))
+        self.assertIn("left 4 processes its runs started outside the run's own tree running (oldest pid 504", line)
+        self.assertIn("the job's log lists them by pid", line)
+        self.assertEqual(self.kills(), [])
         log = self.stop_log()
         self.assertIn("removed at", log)
-        self.assertIn("# vigil: ends 4 processes its runs started\n", log)
+        self.assertIn(", python3 long.py --forever: left running\n", log)
 
     def test_a_replaced_job_says_how_many_of_its_earlier_processes_keep_running(self):
         self.stopped()
         begun = self.now
         self.assertEqual(applymod._kept_running({("shop", "x"): None}, begun),
-                         ["processes shop/x  4 processes from its earlier runs keep running; `vigil stop shop/x` ends them"])
+                         ["processes shop/x  4 processes from its earlier runs keep running; `vigil stop shop/x "
+                          "--with-leftovers` on a terminal ends them"])
         self.assertEqual(self.kills(), [])
 
     def test_status_counts_a_jobs_processes_when_there_are_more_than_one(self):
@@ -12207,7 +12241,7 @@ class RunnerTests(unittest.TestCase):
         self.assertIsNone(hb.get("last_error"))
         out = io.StringIO()
         with mock.patch("vigil.cli._resolve_spec", return_value=older), contextlib.redirect_stdout(out), \
-                contextlib.redirect_stderr(io.StringIO()):
+                contextlib.redirect_stderr(io.StringIO()), mock.patch("sys.stdin.isatty", return_value=True):
             main(["run", "demo/j"])
         self.assertEqual("demo/j: already running, skipped", out.getvalue().strip())
         # status: the heartbeat's start time no longer matches, but launchd runs that very pid
@@ -12221,7 +12255,8 @@ class RunnerTests(unittest.TestCase):
         # an unknown kind is not "already running"
         odd = {**self.spec(["/bin/true"]), "kind": "cron"}
         out = io.StringIO()
-        with mock.patch("vigil.cli._resolve_spec", return_value=odd), contextlib.redirect_stdout(out):
+        with mock.patch("vigil.cli._resolve_spec", return_value=odd), contextlib.redirect_stdout(out), \
+                mock.patch("sys.stdin.isatty", return_value=True):
             self.assertEqual(2, main(["run", "demo/j"]))
         self.assertIn("demo/j: not run: unknown job kind 'cron'", out.getvalue())
 
@@ -16032,6 +16067,8 @@ class ConsentGateTests(unittest.TestCase):
         "`vigil once`": "test_row_once",
         "`vigil run`": "test_row_run",
         "`vigil stop`": "test_row_stop",
+        "`vigil start`": "test_row_start",
+        "`vigil restart`": "test_row_restart",
         "`vigil undo`": "test_row_undo",
         "`vigil trust <folder>`": "test_row_trust",
         "`vigil trust --widen`": "test_row_trust_widen",
@@ -16207,38 +16244,120 @@ class ConsentGateTests(unittest.TestCase):
         from vigil import gate
 
         self.install_by_hand("untrusted")
-        code, said = self.main("stop", "untrusted/keep")
+        code, said = self.main("stop", "untrusted/keep", "--with-leftovers")
         self.assertEqual(code, 1, said)
-        self.assertIn("nothing stopped", said)
+        self.assertIn("--with-leftovers", said)
         self.assertTrue(self.loaded("vigil.untrusted.keep"))
-        self.assertEqual(self.check("stop", spec=self.spec("trusted")).by, gate.TRUSTED)
-        self.assertEqual(self.check("stop", spec=self.spec("scripts")).by, gate.SCRIPTS)
-        self.assertTrue(self.check("stop", spec=self.spec("untrusted"), tty=True).person)
+        code, said = self.main("stop", "untrusted/keep")  # a brake: anywhere, recorded as a session's
+        self.assertEqual(code, 0, said)
+        self.assertTrue(said.startswith("untrusted/keep: takes untrusted/keep out of "), said)
+        self.assertFalse(self.loaded("vigil.untrusted.keep"))
+        self.assertEqual(config.stopped("untrusted/keep")["by"], "session")
+        self.assertEqual(self.check("stop", spec=self.spec("untrusted")).by, gate.SESSION_STOP)
+        self.assertTrue(self.check("stop", spec=self.spec("untrusted"), tty=True, leftovers=True).person)
 
-    def test_a_stop_holds_a_long_lived_job_against_the_tick_until_a_terminal_apply(self):
-        """Security report 2026-12-14 (8), finding 2: `vigil stop` of a keepalive job lasted one tick: nothing
-        recorded the stop, so the tick saw "installed but not loaded" and loaded it again. The stop now writes undo's
-        mark for this job alone; the tick and every apply without a terminal leave it, a terminal apply lifts it."""
+    def test_row_start(self):
+        self.install_by_hand("untrusted")
+        code, said = self.main("start", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("is not stopped", said)
+        self.main("stop", "untrusted/keep")
+        self.file("untrusted").write_text(self.JOBS.format(name="untrusted").replace(
+            'run = ["/bin/sh", "keep.sh"]\nkeepalive', 'run = ["/bin/sh", "keep.sh", "--fast"]\nkeepalive'))
+        code, said = self.main("start", "untrusted/keep")
+        self.assertEqual(code, 0, said)
+        self.assertIn("its job file changed since it was applied; `vigil apply` in", said)
+        self.assertTrue(self.loaded("vigil.untrusted.keep"))
+        self.assertNotIn("--fast", backend.read_installed("vigil.untrusted.keep").decode())  # the installed job
+        self.main("stop", "untrusted/keep")
+        backend.unit_path("vigil.untrusted.keep").write_bytes(b"<plist>edited</plist>")
+        code, said = self.main("start", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("not the one vigil installed", said)
+
+    def test_row_restart(self):
+        from vigil import gate
+
+        self.install_by_hand("untrusted")
+        code, said = self.main("restart", "untrusted/keep")  # off a terminal, in a folder no trust covers
+        self.assertEqual(code, 0, said)
+        self.assertIn("launchd starts it again", said)
+        self.assertTrue(self.loaded("vigil.untrusted.keep"))
+        self.assertIsNone(config.stopped("untrusted/keep"))
+        self.assertEqual(self.check("restart", spec=self.spec("untrusted")).by, gate.APPROVED)
+        code, said = self.main("restart", "untrusted/backup")
+        self.assertEqual(code, 1, said)
+        self.assertIn("not a keepalive job", said)
+        backend.launcher_path("untrusted", "keep").write_text("#!/bin/sh\necho other\n")
+        code, said = self.main("restart", "untrusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("launcher is not the one vigil wrote", said)
+
+    def test_a_stop_is_recorded_and_the_tick_never_reloads_it_until_start(self):
+        """Security report 2026-12-14 (8), finding 2, and the stopped state: `vigil stop` of a keepalive job lasted one
+        tick. Now the stop is recorded in the config folder's record store (by: person on a terminal, by: session off
+        one); the tick and every apply without a terminal leave the job stopped; status says "stopped by ... since
+        HH:MM", never failing or late; `vigil start` loads it again, off a terminal only after a session's stop."""
         from vigil import sync
 
         sync.run_once()
         self.assertTrue(self.loaded("vigil.trusted.keep"))
         code, said = self.main("stop", "trusted/keep")
         self.assertEqual(code, 0, said)
-        self.assertIn("held until `vigil apply`", said)
+        self.assertIn("stopped until `vigil start trusted/keep`", said)
+        self.assertIn("`vigil restart trusted/keep`", said.splitlines()[0])  # off a terminal it points to restart
         self.assertFalse(self.loaded("vigil.trusted.keep"))
+        self.assertEqual(config.stopped("trusted/keep")["by"], "session")
+        self.assertIn("trusted/keep", json.loads(config.trust_records_path().read_text())["stopped"])
         report = sync.run_once()
         self.assertFalse(self.loaded("vigil.trusted.keep"))  # the tick leaves it stopped
         entry = next(f for f in report["folders"] if f["root"] == str(self.folders["trusted"]))
         self.assertIn("trusted/keep", entry.get("held_jobs", []))
         self.assertTrue(self.loaded("vigil.trusted.backup"))  # the folder's other jobs are not held
-        code, said = self.main("apply", "--yes", "-f", str(self.file("trusted")))  # --yes is no terminal's word
-        self.assertEqual(code, 1, said)
-        self.assertFalse(self.loaded("vigil.trusted.keep"))
-        code, said = self.main("apply", "-f", str(self.file("trusted")), tty=True)
+        code, said = self.main("status", "--json")
+        row = next(j for j in json.loads(said)["jobs"] if j["job"] == "keep" and j["project"] == "trusted")
+        self.assertEqual(row["state"], "stopped")
+        self.assertRegex(row["stopped_by"], r"^stopped by a session since \d\d:\d\d$")
+        self.assertIsNone(row["late_since"])
+        for argv in (["status"], ["status", "-v"]):
+            code, said = self.main(*argv)
+            self.assertRegex(said, r"trusted/keep .*stopped by a session since \d\d:\d\d")
+        code, said = self.main("start", "trusted/keep")  # a session's stop: a session starts it again
         self.assertEqual(code, 0, said)
         self.assertTrue(self.loaded("vigil.trusted.keep"))
-        self.assertIsNone(applymod.undone_reason(state.read_spec("trusted", "keep")))
+        self.assertIsNone(config.stopped("trusted/keep"))
+        # a person's stop: off a terminal start is refused and names the terminal command
+        code, said = self.main("stop", "trusted/keep", tty=True)
+        self.assertEqual(config.stopped("trusted/keep")["by"], "person")
+        code, said = self.main("start", "trusted/keep")
+        self.assertEqual(code, 1, said)
+        self.assertIn("run `vigil start trusted/keep` on a terminal", said)
+        self.assertFalse(self.loaded("vigil.trusted.keep"))
+        code, said = self.main("apply", "--yes", "-f", str(self.file("trusted")))  # --yes is no terminal's word
+        self.assertFalse(self.loaded("vigil.trusted.keep"))
+        code, said = self.main("apply", "-f", str(self.file("trusted")), tty=True)  # the person's apply ends it
+        self.assertEqual(code, 0, said)
+        self.assertTrue(self.loaded("vigil.trusted.keep"))
+        self.assertIsNone(config.stopped("trusted/keep"))
+
+    def test_a_keepalive_job_an_older_stop_left_unloaded_is_stopped_by_a_session_and_startable(self):
+        """After the upgrade: a keepalive job an older vigil's `vigil stop` took out of launchd has no stop record. Its
+        heartbeat or log says a stop ended it, so it counts as stopped by a session: the tick leaves it, and a session
+        may start it again off a terminal. One unloaded without such a trace is reloaded by the tick as before."""
+        from vigil import sync
+
+        sync.run_once()
+        backend.unload("vigil.trusted.keep")  # as 0.7.61's stop left it
+        state.update_heartbeat("trusted", "keep", last_result="stopped", state="stopped")
+        sync.run_once()
+        self.assertFalse(self.loaded("vigil.trusted.keep"))
+        self.assertEqual(config.stopped("trusted/keep")["by"], "session")
+        self.assertTrue(config.stopped("trusted/keep")["legacy"])
+        code, said = self.main("start", "trusted/keep")
+        self.assertEqual(code, 0, said)
+        self.assertTrue(self.loaded("vigil.trusted.keep"))
+        backend.unload("vigil.trusted.keep")  # gone from launchd with no stop behind it
+        state.update_heartbeat("trusted", "keep", last_result="ok", state="ok")
         sync.run_once()
         self.assertTrue(self.loaded("vigil.trusted.keep"))
 
