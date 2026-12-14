@@ -327,8 +327,25 @@ def describe_tolerated(tol: dict, root: str, spec: dict | None = None) -> str:
     return "; ".join(parts) + f"; approve them with `vigil apply` in {root}"
 
 
+# the folders of a `.claude/` whose files are instructions a session reads (a rule, a skill and its scripts, a command,
+# a subagent's prompt, an output style): held to "committed instructions only" like CLAUDE.md
+INSTRUCTION_DIRS = ("rules", "skills", "commands", "agents", "output-styles")
+
+
+def is_instruction(rel: str) -> bool:
+    """Whether a file of the folder's Claude tree (a parent's as `../.claude/...`) is an instruction a session reads:
+    a CLAUDE.md, or a file under `.claude/` rules, skills, commands, agents or output-styles."""
+    parts = Path(rel).parts
+    while parts and parts[0] == "..":
+        parts = parts[1:]
+    if parts and parts[-1] == "CLAUDE.md":
+        return True
+    return len(parts) >= 3 and parts[0] == ".claude" and parts[1] in INSTRUCTION_DIRS
+
+
 def _instruction_files(spec: dict) -> list[tuple[Path, str | None, str | None]]:
-    """The brief and the CLAUDE.md and rule files a commit can hold (inside the repository) that differ from what apply
+    """The brief and the instruction files (`is_instruction`: CLAUDE.md, rules, skills, commands, subagents, output
+    styles, the folder's own and its parents' up to the repository's top) a commit can hold that differ from what apply
     recorded: (file, `where` of its folder (see session_folders) or None for the brief, its key in that recording).
     Used only to refuse a scheduled run on such a file left uncommitted (`instruction_drift`); what a fire records is
     the tick's judgement (`_committed_recording`), never this list."""
@@ -343,13 +360,13 @@ def _instruction_files(spec: dict) -> list[tuple[Path, str | None, str | None]]:
         now = folder_settings(folder) or {}
         untracked = {LOCAL_MD, *(recorded.get("untracked") or []), *(now.get("untracked") or [])}
         files += [(Path(os.path.normpath(folder / n)), where, n) for n in tree_changes(recorded, now)
-                  if n not in untracked and (Path(n).name == "CLAUDE.md" or "/.claude/rules/" in "/" + n)]
+                  if n not in untracked and is_instruction(n)]
     return files
 
 
 def instruction_drift(spec: dict) -> list[str]:
-    """For a scheduled run: the brief and the CLAUDE.md and rule files inside the repository that differ from what
-    apply recorded and that no commit holds, each with what clears it, in words. Such a run reads committed
+    """For a scheduled run: the brief and the instruction files (`is_instruction`) inside the repository that differ
+    from what apply recorded and that no commit holds, each with what clears it, in words. Such a run reads committed
     instructions only, in every mode: an uncommitted change refuses it until it is committed; a committed one is recorded at the fire
     (`_committed_recording`, as the tick would) and the run goes on. A `vigil run` typed at a terminal reads them as they are."""
     from vigil.sync import not_committed
@@ -450,8 +467,8 @@ def drift_verdict(spec: dict, typed: bool = False) -> dict | None:
     the fleet strip: {"drift": [sentences], "unattended": bool, "tolerated": tolerable_drift or None, "refused": bool,
     "why": [why it is refused, beyond the drift]}; None when nothing drifted. A run is refused when it drifted and
     either the job is unattended and the drift is not tolerated, or a changed part of the folder's Claude files gives
-    a consent reason (`changed_holds`, the reading the tick holds on), in any mode, or, for a scheduled run (not `typed` at a terminal), the brief, a CLAUDE.md or a rule file changed
-    and not committed (`instruction_drift`), in any mode; a committed one is judged as recorded, since the fire records
+    a consent reason (`changed_holds`, the reading the tick holds on), in any mode, or, for a scheduled run (not `typed` at a terminal), the brief or an instruction file
+    (a CLAUDE.md, a rule, skill, command, subagent or output style) changed and not committed (`instruction_drift`), in any mode; a committed one is judged as recorded, since the fire records
     it first. Read from the files as they are now; nothing is stored."""
     from vigil.jobfile import changed_holds, folder_settings, session_folders
 
