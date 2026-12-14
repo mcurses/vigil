@@ -11,12 +11,11 @@ The jobs live in `<config dir>/oncall/vigil/jobs.toml` (project `oncall`), each 
 committed. `oncall add` applies the job itself: the folder is not a trusted root and the tick does not follow it.
 A session sleeps after `sleep_after` without a new turn, and its wake check wakes it (wake.py).
 
-The consent is the per-job yes `oncall add` records: on a terminal it asks; `--yes` gives it only in default or plan
-mode (acceptEdits changes files without asking: that is the terminal's question) and where a yes without a terminal
-may load (nothing protected, no Claude files in the folder that run commands), and otherwise refuses with the reason.
-Off a terminal a wake check is kept only when its whole command is one a person allowed on a terminal (`vigil oncall
-allow`: the resolved program's path and sha, the exact arguments, and the sha of each file among them, in vigil's record
-store) and unchanged since; any other is left out and the session wakes by hand. The tick checks that record again before every run of such a job's wake check (wake.py).
+The consent is the per-job yes `oncall add` records, on a terminal only: it asks there; off a terminal, and with
+`--yes`, it refuses with one line naming the terminal command (`--print` shows the words). A session an older vigil
+added off a terminal runs its wake check only when its whole command is one a person allowed on a terminal (`vigil
+oncall allow`: the resolved program's path and sha, the exact arguments, and the sha of each file among them, in
+vigil's record store) and unchanged since; the tick checks that record again before every run (wake.py).
 Remote Control is not offered here.
 """
 
@@ -39,10 +38,7 @@ FOLDER = "oncall"
 DEFAULT_SLEEP_AFTER = "3d"
 # the modes an on-call session may take, as the CLI names them -> the job file's permission
 MODES = {"default": "manual", "plan": "plan", "acceptEdits": "acceptEdits"}
-ACCEPT_EDITS_WORDS = ("In acceptEdits it changes files in {folder} without asking, also while nobody is attached; "
-                      "that yes is yours on a terminal: --yes never gives it.")
-# the modes `oncall add --yes` may give without a terminal: the session asks before it changes a file
-YES_MODES = gate.YES_MODES  # the modes `vigil oncall add --yes` covers (the gate's named grant)
+ACCEPT_EDITS_WORDS = ("In acceptEdits it changes files in {folder} without asking, also while nobody is attached.")
 SHARE_LINE = ("To share this job, move its entry (and its brief) into the repository's vigil/jobs.toml by hand; "
               "`vigil oncall add` writes nothing there.")
 
@@ -191,42 +187,6 @@ def _spec(raw: dict, name: str, brief: str):
     return dict(spec, root=str(top), agent=agent)
 
 
-def _hold(spec: dict) -> str | None:
-    """Why a yes without a terminal may not load this job (apply's own fixed list), or None."""
-    from vigil import apply as applymod
-
-    return applymod._held(spec, None) or applymod._local_held(spec, None)
-
-
-def by_hand_words(name: str, unallowed: tuple[str, str], folder: str) -> str:
-    """The sheet's words for an on-call session added off a terminal whose wake check no terminal's record covers;
-    `folder`, the session's, where the check runs."""
-    command, why = unallowed
-    if why.startswith("the wake program changed"):
-        return f"{why}; until then it wakes only by hand (`vigil run {PROJECT}/{name}`)"
-    return (f"it wakes only by hand (`vigil run {PROJECT}/{name}`) until `{config._allow_line(command, folder)}` (the "
-            "whole command, its arguments included, in the folder it runs in) was run once on a terminal and the job "
-            "added again with its wake check")
-
-
-def _look_back(spec: dict) -> None:
-    """One row in the tick's applied record for a kept session added off a terminal, so `vigil status` and the board
-    name it once in their look-back (`sync.unseen`): one press, off a terminal, the mode and every channel in full."""
-    from vigil import sync
-
-    a = spec.get("agent") or {}
-    mode = next((k for k, v in MODES.items() if v == a.get("permission")), a.get("permission"))
-    chans = a.get("channels") or []
-    wake = spec.get("wake_check")
-    words = (f"a kept session added off a terminal by one `vigil oncall add --yes` ({mode} mode"
-             + (f", loading development channels {', '.join(chans)}" if chans else "")
-             + (f", its wake check running `{visible(shlex.join(wake), one_line=True)}`" if wake else "") + ")")
-    sync._append_applied([{"at": state.iso(state.now()), "folder": spec.get("cwd"),
-                           "job": f"{PROJECT}/{spec['job']}", "action": "add", "changed": {"new": True},
-                           "commit": None, "arrived": "oncall add --yes", "reflog": [], "consent": "one press",
-                           "unusual": [words]}])
-
-
 def screen(spec: dict, raw: dict, verbose: bool = False, asking: bool = True, printing: bool = False):
     """What a yes keeps: the session, its folder, what it may do there, its sleep and wake; the question last."""
     from vigil import consent
@@ -252,9 +212,6 @@ def screen(spec: dict, raw: dict, verbose: bool = False, asking: bool = True, pr
                "prompt:")
         for c in a["channels"]:
             s.detail(c)
-        if printing:
-            s.note("`--yes` off a terminal gives this in default or plan mode with one press; the yes records how it "
-                   "was given, and `vigil status` names it once in its look-back.")
     sleep_s = a.get("sleep_after_s") or 0
     if sleep_s:
         from vigil.schedule import format_duration
@@ -269,10 +226,6 @@ def screen(spec: dict, raw: dict, verbose: bool = False, asking: bool = True, pr
         unhashed = unhashed_script(spec)  # a program vigil records no file of: named, as a precheck's is
         if unhashed:
             s.note(consent.plain_text(unhashed, 400))
-        unallowed = config.wake_allow_verdict(spec["wake_check"], spec.get("cwd")) if printing else None
-        if unallowed:
-            s.note(consent.plain_text(f"With --yes off a terminal it is added without this wake check: "
-                                      f"{by_hand_words(spec['job'], unallowed, spec['cwd'])}.", 600))
     if printing:
         s.note(SHARE_LINE)
     s.line()
@@ -319,35 +272,20 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
         return 0
     tty = gate.at_terminal() and os.isatty(1) if tty is None else tty
     verdict = gate.check("oncall add", folder=folder, yes=yes, tty=tty, mode=mode)
-    unallowed = None
-    if yes and not tty and spec.get("wake_check"):
-        # off a terminal a wake check runs only where a terminal's record covers its exact argv (`vigil oncall allow`);
-        # any other is left out, and the session wakes by hand until then
-        unallowed = config.wake_allow_verdict(spec["wake_check"], spec.get("cwd"))
-        if unallowed:
-            raw = entry(folder, name, mode, profile, channels, None, sleep_after)
-            spec = _spec(raw, name, brief)
-    if not verdict:
-        print(f"vigil: oncall add {name}: {'held: ' if yes else ''}{verdict.why}", file=sys.stderr)
+    if not verdict:  # off a terminal, or --yes: one line naming the terminal command
+        print(f"vigil: oncall add {name}: {verdict.why}", file=sys.stderr)
         return 1
-    if yes:
-        held = _hold(spec)
-        if held:
-            print(f"vigil: oncall add {name}: held: {held}; on a terminal, run the same `vigil oncall add` without "
-                  "--yes and answer its question", file=sys.stderr)
-            return 1
-    else:
-        from vigil import setup as setupmod
+    from vigil import setup as setupmod
 
-        if not setupmod._asked(lambda v: screen(spec, raw, verbose=v), ask, "oncall add", str(folder), 1):
-            print("nothing added")
-            return 1
+    if not setupmod._asked(lambda v: screen(spec, raw, verbose=v), ask, "oncall add", str(folder), 1):
+        print("nothing added")
+        return 1
     jobs = _read()
     before = job_file().read_text() if job_file().is_file() else None
     _write_brief(name, brief)
     _write({**jobs, name: raw})
     try:
-        done = _install(name, spec, person=not yes, by="oncall add --yes" if yes else "oncall add", terminal=tty)
+        done = _install(name, spec, person=True)
     except Exception as e:
         applymod.forget_kept_yes(PROJECT, name)
         _drop_brief(name)
@@ -360,13 +298,9 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
             print(f"vigil: oncall add {name}: nothing added: {e}", file=sys.stderr)
             return 1
         raise
-    if yes and not tty:
-        _look_back(spec)
     for line in done:
         print(line)
     print(f"on call: {PROJECT}/{name} in {config.short(folder)}; join it with `vigil attach {PROJECT}/{name}`")
-    if unallowed:
-        print(f"no wake check: {by_hand_words(name, unallowed, str(folder))}")
     return 0
 
 

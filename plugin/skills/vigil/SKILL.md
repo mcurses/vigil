@@ -58,9 +58,9 @@ short form.
 
    A kept session in a folder the person does not want a job file in is an on-call session: `vigil oncall add
    <folder> --name N --brief TEXT [--mode default|plan|acceptEdits] [--wake-check CMD] [--channel SPEC]` keeps it in
-   vigil's own job file and writes nothing into the folder. `--print` shows what a yes keeps; `--yes` loads it only
-   in `default` or `plan` mode and where a yes without a terminal may (`acceptEdits` is the person's yes on a
-   terminal), else it exits 1 and names the terminal command for the person.
+   vigil's own job file and writes nothing into the folder. It is the person's yes on a terminal: off a terminal, and with
+   `--yes`, it exits 1 and names the terminal command. `--print` shows what a yes keeps: show the person those words
+   and the command to type.
 
 2. `vigil diff` shows what apply would do; `vigil apply` installs it. Apply prints the plan first and, on a
    terminal, asks before loading a job that would run new code. Installing a job is persistence on the person's

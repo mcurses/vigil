@@ -10,12 +10,11 @@ for a yes, asks one function: `vigil.gate.check(act, ...)`. It answers one of tw
   (`~/.config/vigil`, the folder `vigil protect` denies sessions' edits to): `trusted_roots`, a kept session's yes, an
   allowed wake command.
 
-Three narrower grants are made off a terminal by design, and the gate names each one: `vigil trust --yes` gives
-scripts-only trust (`follow_scripts`), `vigil setup --yes --trust <folder>` does the same for its folders, and `vigil
-oncall add --yes` records the yes for the one on-call session it adds, in default or plan mode. Each record says
-`terminal: false`, and nothing it covers acts as the person without a prompt. vigil's own jobs (the tick, the two
-board feeds, its interpreters) are vigil's code, not a folder's: their commands install them off a terminal too. Two of
-them take away what guards or runs the jobs, and are the person's on a terminal: `vigil sync off` and `vigil python
+Two narrower grants are made off a terminal by design, and the gate names each one. Scripts-only trust
+(`follow_scripts`): `vigil trust --yes` gives it, and `vigil setup --yes --trust <folder>` does the same for its
+folders; each record says `terminal: false`, and nothing it covers acts as the person without a prompt. vigil's own
+jobs (the tick, the two board feeds, its interpreters) are vigil's code, not a folder's: their commands install them
+off a terminal too. Two of them take away what guards or runs the jobs, and are the person's on a terminal: `vigil sync off` and `vigil python
 remove`.
 `vigil stop` is a brake, and `vigil restart` and `vigil start` bring back only the installed job vigil recorded: they
 grant nothing new, so they act off a terminal too, within the limits below. A stop is recorded with who made it
@@ -55,10 +54,10 @@ command that loads it.
 | `vigil trust <folder>` | writes `trusted_roots` (a record of the person's yes) | asks, writes full trust, applies | (trusted already) | `--yes` refused: widening is the terminal's | `--yes`: scripts-only trust (named grant); without `--yes` refused |
 | `vigil trust --widen` | moves `follow_scripts` folders to `trusted_roots` | asks | refused | refused | refused |
 | `vigil setup` | writes `code_root`, trust for the code folder's repositories | asks | `--yes --trust`: nothing new | `--yes --trust`: nothing new | `--yes --trust <folder>`: scripts-only trust (named grant); else nothing trusted |
-| `vigil oncall add` | writes the on-call job file, a kept yes, loads the session | asks; records the kept yes (terminal) | `--yes` in default or plan mode: records the kept yes (named grant, terminal false); its wake check only when `vigil oncall allow` covers it; else refused | (the on-call folder is vigil's own) | (the on-call folder is vigil's own) |
+| `vigil oncall add` | writes the on-call job file, a kept yes, loads the session | asks; records the kept yes (terminal) | refused, with or without `--yes`, in every mode: one line names the command to type on a terminal; `--print` shows what a yes keeps | (the on-call folder is vigil's own) | (the on-call folder is vigil's own) |
 | `vigil oncall allow <command>` | records an allowed wake command | records it | refused | refused | refused |
 | `vigil oncall allow --remove` | takes an allowed command off | takes it off | takes it off (only narrows) | the same | the same |
-| `vigil oncall remove` | unloads an on-call session, drops its yes | removes | only a session whose yes was given off a terminal (`oncall add --yes`) | (the same) | (the same) |
+| `vigil oncall remove` | unloads an on-call session, drops its yes | removes | only a session whose yes an older vigil recorded off a terminal (`oncall add --yes`) | (the same) | (the same) |
 | `vigil board connect`, `vigil board disconnect` | installs, removes vigil's board feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
 | `vigil fleet connect`, `vigil fleet disconnect` | installs, removes vigil's fleet feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
 | `vigil sync on`, `vigil sync off` | installs, removes the tick | installs, removes | `sync on` installs it (vigil's own job); `sync off` refused, names `vigil sync off` on a terminal | the same | the same |

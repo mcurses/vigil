@@ -274,8 +274,7 @@ why = "a desk that is always open for the team's questions"
   wait).
 - **Its own yes.** A kept session loads only on your yes for that one job, which `vigil apply` on a terminal asks
   before the folder's plan; `remote = true` is a second question of its own. `--yes`, the tick and `vigil trust` never
-  give either, also in a trusted folder (one exception: `vigil oncall add --yes` gives the session's yes for the
-  on-call job it adds, in `default` or `plan` mode only); removing the job forgets the yes. The yes covers the session
+  give either, also in a trusted folder; removing the job forgets the yes. The yes covers the session
   as it was asked: its mode, profile, brief (the file's content), development channels, Remote Control and wake check.
   A commit that changes any of them, also in a fully trusted folder, leaves the job waiting for your yes on a terminal
   as a new kept session would, and the tick's line names what changed ("its yes covered another session (mode plan →
@@ -299,40 +298,28 @@ why = "a desk that is always open for the team's questions"
 
 `vigil oncall add <folder> --name N --brief TEXT` keeps a session on call in a folder of yours without writing
 anything into it: the job goes into vigil's own job file `~/.config/vigil/oncall/vigil/jobs.toml` (project `oncall`,
-`cwd` your folder), its brief next to it, and the command loads it itself. Your yes to the command is the job's own
-yes; Remote Control is not offered. The folder's Claude files still count as for any agent job: a folder whose
-settings run commands (hooks, a status line) is held for `--yes`, which then exits 1 with the reason and the
-terminal command; on a terminal the command asks. `--mode` is `default`, `plan` or `acceptEdits` (which changes files
-in that folder without asking, also while nobody is attached); unattended modes are refused. `--yes` covers `default`
-and `plan` only: `acceptEdits` is your yes on a terminal, and `--yes` with it exits 1 and says so. `--channel SPEC`
-(repeatable), `--wake-check CMD` and `--sleep-after` (default `3d`) are the fields above. `--print` shows what a yes
-keeps and changes nothing; to share a job, move its entry into the repository's `vigil/jobs.toml` by hand. The tick
-does not follow vigil's on-call folder.
+`cwd` your folder), its brief next to it, and the command loads it itself. Your yes to the command, on a terminal, is
+the job's own yes; Remote Control is not offered. Off a terminal, and with `--yes`, it adds nothing and exits 1 with
+one line naming the command to type on a terminal; `--print` shows what a yes keeps and changes nothing, so a session
+can show you the words first. The folder's Claude files count as for any agent job: the screen names settings that run
+commands (hooks, a status line). `--mode` is `default`, `plan` or `acceptEdits` (which changes files in that folder
+without asking, also while nobody is attached); unattended modes are refused. `--channel SPEC` (repeatable),
+`--wake-check CMD` and `--sleep-after` (default `3d`) are the fields above; the screen and `--print` name each
+development channel and the wake command in full. To share a job, move its entry into the repository's
+`vigil/jobs.toml` by hand. The tick does not follow vigil's on-call folder.
 
-A wake check is a command the tick runs as you. Off a terminal (`--yes` from a session), `oncall add` keeps one only
-when its whole command is one you allowed on a terminal for its folder: `vigil oncall allow [--in <folder>] <program>
-[args...]` (or `vigil oncall allow [--in <folder>] -- <program> [args...]`) resolves the program (a path, or a name on
-the PATH a job runs with), hashes its file, and records the folder the check runs in (`--in`, the current folder by
-default), the path and sha, the exact arguments in order, and the sha of every file among the arguments, in
-`trust-records.json` in vigil's config folder. A wake check passes only when it runs in that folder and its argv equals
-an allowed one exactly (`python3 -m mailcheck` or `make check` take their code from the folder, so an allow for one
-folder covers no other):
-allowing `python3 ~/bin/has-mail.py` does not allow `python3 -c ...`, and each command with other arguments needs its
-own allow. An allow recorded by the first 0.7.60 builds (the program alone) covers no wake check; `--list` names it
-and says to allow the whole command again. Any other wake check is left out, and the job is added without one: it
-wakes only by hand (`vigil run`) until `vigil oncall allow <the command>` was run once on a terminal and the job added
-again with its wake check; `--print` and the command's last line say so, and the look-back row of an `oncall add
---yes` names the wake command in full. Before every run of such a job's wake check the tick checks the record again,
-the arguments included: a changed program or argument file is not run ("the wake program changed since it was allowed:
-run `vigil oncall allow <command>` on a terminal"). `vigil oncall allow` refuses off a terminal; `--list` shows the
-allowed commands and whether each changed, `--remove <program>` takes every command of a program off and `--remove
-'<command>'` that one. On a terminal, without `--yes`, `oncall add` keeps the wake check you read on its screen.
-
-`--channel` is allowed under `--yes` in `default` and `plan` mode: one press off a terminal adds a kept session that
-loads those development channels. That yes records how it was given (one press, off a terminal, by `oncall add --yes`,
-when, and the channels) in `trust-records.json`, and the look-back names it once, in `vigil status` and on the board
-("a kept session added off a terminal by one `vigil oncall add --yes` (default mode, loading development channels
-...)"). `--print` names each development channel in full.
+A wake check is a command the tick runs as you; `oncall add` keeps the one you read on its screen. An on-call session
+that an older vigil added off a terminal (`oncall add --yes`) runs its wake check only when its whole command is one
+you allowed on a terminal for its folder: `vigil oncall allow [--in <folder>] <program> [args...]` (or `vigil oncall
+allow [--in <folder>] -- <program> [args...]`) resolves the program (a path, or a name on the PATH a job runs with),
+hashes its file, and records the folder the check runs in (`--in`, the current folder by default), the path and sha,
+the exact arguments in order, and the sha of every file among the arguments, in `trust-records.json` in vigil's config
+folder. A wake check passes only when it runs in that folder and its argv equals an allowed one exactly (`python3 -m
+mailcheck` or `make check` take their code from the folder, so an allow for one folder covers no other). Before every
+run of such a job's wake check the tick checks the record again, the arguments included: a changed program or argument
+file is not run ("the wake program changed since it was allowed: run `vigil oncall allow <command>` on a terminal").
+`vigil oncall allow` refuses off a terminal; `--list` shows the allowed commands and whether each changed, `--remove
+<program>` takes every command of a program off and `--remove '<command>'` that one.
 
 ## vigil's board in vinea
 
@@ -757,7 +744,7 @@ so which jobs a change touched cannot be told.
 | `vigil start <job>` | the counterpart of a stop: clears it and loads the installed job again, when its launch agent and launcher are the ones vigil recorded (it grants nothing new). Off a terminal it clears only a stop a session made; a person's stop names the terminal command. A job file changed since the apply is named, and `vigil apply` records it. A terminal `vigil apply` in the folder ends a stop too. |
 | `vigil restart <job>` | a keepalive job onto its installed code again: ends its run's own process tree only, leaves the job installed and loaded, and launchd starts it within its restart delay. Off a terminal too, wherever the installed job is the one vigil recorded; an edited launch agent or launcher is refused and `vigil apply` named. |
 | `vigil attach <project>/<job>` | joins a kept session (an agent job with `keepalive = true`) on this terminal; Ctrl-\ detaches and leaves it running. Exit 0 on a detach, 3 when the session ended, 1 with one line on stderr when there is no such job, it is not a kept session, or it is not running (see Kept sessions) |
-| `vigil oncall add <folder> --name N --brief TEXT [--channel SPEC]... [--wake-check CMD] [--mode default\|plan\|acceptEdits] [--profile P] [--sleep-after 3d] [--print \| --yes]` | keeps a session on call in the folder from vigil's own job file and loads it; writes nothing into the folder (see On-call agents). Exit 1 with one stderr line when it may not load without a terminal (`--yes` covers `default` and `plan` only) |
+| `vigil oncall add <folder> --name N --brief TEXT [--channel SPEC]... [--wake-check CMD] [--mode default\|plan\|acceptEdits] [--profile P] [--sleep-after 3d] [--print \| --yes]` | keeps a session on call in the folder from vigil's own job file and loads it; writes nothing into the folder (see On-call agents). On a terminal only: off one, and with `--yes`, exit 1 with one stderr line naming the terminal command |
 | `vigil oncall list [--json]` | the on-call sessions, their folder and state |
 | `vigil oncall remove <name>` | unloads an on-call session and deletes its job and brief, without a question |
 | `vigil oncall allow [--in <folder>] <program> [args...] \| --list [--json] \| --remove <program or command>` | on a terminal only: lets an on-call wake check added off a terminal run exactly this command in this folder (the folder, path, sha, the arguments in order and the sha of each file among them recorded) while those files stay unchanged; `--list` and `--remove` work anywhere |

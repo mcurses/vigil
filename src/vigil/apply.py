@@ -475,12 +475,10 @@ HELD_SUFFIX = ("the tick does not load that on a commit, nor an apply without a 
 
 
 # a kept session (an agent job with keepalive = true) and its Remote Control load only on the person's yes for that one
-# job, asked by a terminal `vigil apply`; the tick, --yes and `vigil trust` never give it, a folder's consent included.
-# One exception for the session yes: `vigil oncall add --yes` records it for the on-call job it adds, in default or
-# plan mode only (oncall.py); Remote Control stays a terminal's second yes
+# job, asked by a terminal `vigil apply` (or `vigil oncall add`, on a terminal too); the tick, --yes and `vigil trust`
+# never give it, a folder's consent included; Remote Control is a terminal's second yes
 KEPT_SUFFIX = ("a kept session loads only on its own yes, which `vigil apply` on a terminal asks for this job alone; the "
-               "tick, --yes and `vigil trust` never give it (only `vigil oncall add --yes` does, for the on-call job it "
-               "adds in default or plan mode)")
+               "tick, --yes and `vigil trust` never give it")
 
 def kept_covers(spec: dict | None) -> dict:
     """What a kept session's yes was given for, as the yes screen showed it: its mode, its profile, its brief (the file
@@ -636,8 +634,7 @@ def _held(spec: dict, old_spec: dict | None, follows: bool = False) -> str | Non
     if not follows and chans and chans != (old_agent.get("channels") or []):
         from vigil import oncall
 
-        # an on-call job's channels: `oncall add` names each in full, and its yes off a terminal (default or plan mode
-        # only) records how it was given and is named once by the look-back
+        # an on-call job's channels: `oncall add` names each in full on its terminal screen, and that yes covers them
         if not oncall.is_root(spec.get("root")):
             return (f"its kept session would load development channels ({', '.join(chans)}), servers that run "
                     "without a prompt")

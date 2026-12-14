@@ -3,10 +3,10 @@ writes a record that stands for a yes, asks `check`. It answers either "a person
 covers it", or refuses with the words that say whose step it is. No path decides by its own flags.
 
 The records it reads are the ones a person's terminal made, kept in the config folder `vigil protect` covers
-(`config.trust_records_path`): `trusted_roots`, a kept session's yes, an allowed wake command. Three narrower grants
-are made off a terminal by design, and are named here: scripts-only trust (`vigil trust --yes`, `vigil setup --yes
---trust`), and the yes `vigil oncall add --yes` records for the one on-call session it adds in default or plan mode;
-each record says `terminal: false`. vigil's own jobs (the tick, the board feeds, its interpreters) are vigil's code, not
+(`config.trust_records_path`): `trusted_roots`, a kept session's yes, an allowed wake command. Two narrower grants are
+made off a terminal by design, and are named here: scripts-only trust (`vigil trust --yes`, `vigil setup --yes
+--trust`), whose record says `terminal: false`, and vigil's own jobs. `vigil oncall add` is the person's on a
+terminal only. vigil's own jobs (the tick, the board feeds, its interpreters) are vigil's code, not
 a folder's: their commands install them anywhere, but `vigil sync off` and `vigil python remove` are the person's, on a
 terminal. `vigil stop` is a brake (recorded by person or session), and
 `vigil start` and `vigil restart` bring back only the installed job vigil recorded (`approved`, against the record
@@ -28,7 +28,7 @@ KEPT_YES = "kept yes"  # the kept session's own yes, for this session as it is n
 ALLOWED = "oncall allow"  # the exact wake command, allowed on a terminal in its folder
 OWN = "vigil's own job"  # the tick, the board feeds, vigil's interpreters: vigil's code, not a folder's
 NARROW_SCRIPTS = "scripts-only trust off a terminal"  # named grant: `vigil trust --yes`, `vigil setup --yes --trust`
-NARROW_ONCALL = "oncall add --yes"  # named grant: the on-call session it adds, default or plan mode
+NARROW_ONCALL = "oncall add --yes"  # an on-call session an older vigil added off a terminal: its removal only
 NARROWS = "narrows"  # takes a grant away: never needs one
 SESSION_STOP = "a session's stop"  # recorded by: session; ends the run's own tree only; `vigil start` undoes it anywhere
 APPROVED = "the approved job"  # the installed launch agent and launcher are the ones vigil recorded: nothing new runs
@@ -52,8 +52,6 @@ ACTS = {
     "python remove": "remove vigil's interpreters, which every job runs on (vigil python remove)",
     "protect": "write or remove the managed-settings drop-in (vigil protect)",
 }
-
-YES_MODES = ("default", "plan")  # the modes `vigil oncall add --yes` may record a yes for
 
 
 @dataclasses.dataclass(frozen=True)
@@ -230,15 +228,9 @@ def check(act: str, *, folder=None, spec: dict | None = None, yes: bool = False,
             return Verdict(True, NARROW_SCRIPTS)
         return _refused(f"full trust is the person's yes on a terminal: `vigil trust {where}`; nothing changed; "
                         f"{config.NOT_A_TERMINAL}")
-    if act == "oncall add":
-        if yes and (mode or "default") in YES_MODES:
-            return Verdict(True, NARROW_ONCALL)
-        if yes:
-            return _refused(f"--mode {mode} changes files in {where} without asking; that yes is the person's on a "
-                            "terminal: run the same `vigil oncall add` without --yes and answer its question; --yes "
-                            f"covers {' and '.join(YES_MODES)} only")
-        return _refused("no terminal to ask on; `vigil oncall add ... --print` shows what a yes keeps, and --yes gives "
-                        "it where a yes without a terminal may")
+    if act == "oncall add":  # the person's yes on a terminal (`person` above), in every mode
+        return _refused("an on-call session is the person's yes on a terminal: run the same `vigil oncall add` on a "
+                        f"terminal, without --yes ({config.NOT_A_TERMINAL}); `--print` shows what it keeps")
     if act == "oncall remove":
         name = f"{(spec or {}).get('project')}/{(spec or {}).get('job')}"
         if term or _oncall_off_terminal(name):
