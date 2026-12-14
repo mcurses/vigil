@@ -577,6 +577,64 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
                    healthy_after_s=healthy_life_s(spec), needs=needs)
 
 
+def _refused(error: str, needs: str | None, hold: str | None) -> Exception:
+    """A start refused before the session starts, as the AgentError the run records, with its holds.CAUSES key."""
+    from vigil import agent
+
+    e = agent.AgentError(error, needs=needs)
+    e.hold = hold
+    return e
+
+
+def _judge_files(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dict]:
+    """The judgment of an agent session's brief and the folder's Claude files as they are at the moment it starts
+    (`agent.drift_verdict`), for every start: a fire's, and a kept session's after it waited (its wake from sleep,
+    its back-off). Records a committed change the verdict lets go on, writes the drift lines, and raises the refusal
+    (`_refused`) for drift the gate has not seen. Returns (the spec as recorded, the spec the session starts with:
+    without the folder's local settings when they changed since apply)."""
+    from vigil import agent
+
+    verdict = (agent.drift_verdict(spec, typed=typed)  # status shows a scheduled run's
+               or {"drift": [], "tolerated": None, "refused": False})
+    drift, tolerated, refused = verdict["drift"], verdict["tolerated"], verdict["refused"]
+    project, job = spec["project"], spec["job"]
+    if verdict.get("record") and not refused:
+        # a commit clears it: what the tick would record quietly for the folder is recorded here, once the verdict
+        # lets the run go on (a refused run leaves the recording as it was)
+        before, new_agent, names = verdict["record"]
+        line = agent.store_committed_recording(before, new_agent, names)
+        spec = dict(spec, agent=new_agent)
+        if line:
+            log.write(f"# vigil: {line}\n")
+            print(f"vigil: {project}/{job}: {line}", file=sys.stderr)
+    for line in drift:
+        log.write(f"# {line}; " + ("the run is refused" if refused else "the run goes ahead" if tolerated
+                                   else "the session reads the files as they are now")
+                  + f"; run `vigil apply` in {spec['root']}\n")
+    run_spec = spec
+    if refused:
+        raise _refused("; ".join(drift + verdict.get("why", [])) + f": the apply gate has not seen this; run "
+                       f"`vigil apply` in {spec['root']}", "apply", _drift_hold(drift))
+    if tolerated:
+        # only a local settings file, or (in auto) skills or commands that pass the strict rule: nothing in
+        # them runs a command, so the run goes ahead, without the local file, and says so
+        extra["unapproved"] = agent.describe_tolerated(tolerated, spec["root"])
+        log.write(f"# vigil: {extra['unapproved']}\n")
+        if tolerated["leave_out_local"]:
+            run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
+    if not tolerated and drift and (note := agent.claude_local_note(spec)):
+        # an attended mode reads the changed files no commit holds and says so
+        extra["unapproved"] = note
+        log.write(f"# vigil: {note}\n")
+    if run_spec is spec and agent.local_left_out(spec):
+        # an attended mode too: neither an allow rule nor an env block of an unapproved local settings file
+        # reaches a session
+        log.write(f"# vigil: left out the folder's local Claude settings (.claude/settings.local.json changed "
+                  f"since apply); approve them with `vigil apply` in {spec['root']}\n")
+        run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
+    return spec, run_spec
+
+
 def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     from vigil import agent
 
@@ -597,46 +655,9 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
     result, code, error, needs, hold = "failed", 1, None, None, None
     with private_open(log_path, "w") as log:
         log.write(f"# vigil {project}/{job} (agent) trigger={trigger} start={state.iso(start)}\n# cwd={spec['cwd']}\n")
-        verdict = (agent.drift_verdict(spec, typed=trigger == "manual")  # status shows a scheduled run's
-                   or {"drift": [], "tolerated": None, "refused": False})
-        drift, tolerated, refused = verdict["drift"], verdict["tolerated"], verdict["refused"]
-        if verdict.get("record") and not refused:
-            # a commit clears it: what the tick would record quietly for the folder is recorded here, once the verdict
-            # lets the run go on (a refused run
-            # leaves the recording as it was)
-            before, new_agent, names = verdict["record"]
-            line = agent.store_committed_recording(before, new_agent, names)
-            spec = dict(spec, agent=new_agent)
-            if line:
-                log.write(f"# vigil: {line}\n")
-                print(f"vigil: {project}/{job}: {line}", file=sys.stderr)
-        for line in drift:
-            log.write(f"# {line}; " + ("the run is refused" if refused else "the run goes ahead" if tolerated
-                                       else "the session reads the files as they are now")
-                      + f"; run `vigil apply` in {spec['root']}\n")
         run_spec = spec
         try:
-            if refused:
-                hold = _drift_hold(drift)
-                raise agent.AgentError("; ".join(drift + verdict.get("why", [])) + f": the apply gate has not seen this; run `vigil apply` in {spec['root']}",
-                                       needs="apply")
-            if tolerated:
-                # only a local settings file, or (in auto) skills or commands that pass the strict rule: nothing in
-                # them runs a command, so the run goes ahead, without the local file, and says so
-                extra["unapproved"] = agent.describe_tolerated(tolerated, spec["root"])
-                log.write(f"# vigil: {extra['unapproved']}\n")
-                if tolerated["leave_out_local"]:
-                    run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
-            if not tolerated and drift and (note := agent.claude_local_note(spec)):
-                # an attended mode reads the changed files no commit holds and says so
-                extra["unapproved"] = note
-                log.write(f"# vigil: {note}\n")
-            if run_spec is spec and agent.local_left_out(spec):
-                # an attended mode too: neither an allow rule nor an env block of an unapproved local settings file
-                # reaches a session
-                log.write(f"# vigil: left out the folder's local Claude settings (.claude/settings.local.json changed "
-                          f"since apply); approve them with `vigil apply` in {spec['root']}\n")
-                run_spec = dict(spec, agent=dict(spec["agent"], setting_sources="user,project"))
+            spec, run_spec = _judge_files(spec, trigger == "manual", log, extra)
             limit = spec["agent"].get("max_usage")
             if limit is not None:  # the one usage reading of a run: the gate's; tokens are what a run cost
                 go, why = agent.usage_gate(account, float(limit), env, model=spec["agent"].get("model") or claudefiles.profile_model(account)[0])
@@ -649,7 +670,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 hold = "consent"
                 raise agent.AgentError("consent was withdrawn as the run started", needs="trust")
             if agent.kept(spec):  # one interactive session held for `vigil attach` (holder.py)
-                result, code, error = _hold_kept(run_spec, env, log, trigger, start, stop_flag, extra)
+                result, code, error = _hold_kept(spec, run_spec, env, log, trigger, start, stop_flag, extra)
             else:
                 info = agent.start(run_spec, env, log, trigger)
                 log.write(f"# session {info['claude_id']} started; watch with: claude attach {info['claude_id']}\n")
@@ -728,6 +749,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             error = str(e)
         except (agent.AgentError, config.ConfigError) as e:
             error, needs = str(e), getattr(e, "needs", None)
+            hold = getattr(e, "hold", None) or hold  # a refusal of `_judge_files` or a kept session's re-judgment
             hold = hold if needs in ("apply", "trust") else None  # only the refusals set above wait for a person
             log.write(f"# vigil: {error}\n")
             result, code = "failed", 1
@@ -768,9 +790,9 @@ def kept_session_uuid(project: str, job: str, create: bool = False) -> str | Non
     return sid
 
 
-def _kept_backoff(spec: dict, trigger: str, stop_flag: list) -> bool:
+def _kept_backoff(spec: dict, trigger: str, stop_flag: list, waited: list | None = None) -> bool:
     """After KEPT_START_CAP failed or empty starts in a row, wait until KEPT_BACKOFF_S has passed since the last one;
-    False when a stop came while waiting. A manual `vigil run` does not wait."""
+    False when a stop came while waiting. A manual `vigil run` does not wait. `waited` gets True when it waited."""
     project, job = spec["project"], spec["job"]
     hb = state.read_heartbeat(project, job)
     last = state.parse_iso(hb.get("last_end"))
@@ -779,6 +801,8 @@ def _kept_backoff(spec: dict, trigger: str, stop_flag: list) -> bool:
     until = last + dt.timedelta(seconds=KEPT_BACKOFF_S)
     if state.now() >= until:
         return True
+    if waited is not None:
+        waited.append(True)
     state.update_heartbeat(project, job, state="running", pid=None, pid_start=None, wrapper_pid=os.getpid(),
                            wrapper_start=_proc_start(os.getpid()), agent_state="kept-waiting")
     while state.now() < until:
@@ -788,10 +812,29 @@ def _kept_backoff(spec: dict, trigger: str, stop_flag: list) -> bool:
     return not stop_flag
 
 
-def _hold_kept(spec: dict, env: dict, log, trigger: str, start, stop_flag: list, extra: dict) -> tuple[str, int, str | None]:
+def _start_refusal(spec: dict, typed: bool, log, extra: dict) -> tuple[dict, dict]:
+    """A kept session that waited (asleep until its wake, or in its back-off) is judged again before it starts, by
+    the same judges a fresh fire asks: `_prestart_refusal` (spec, undo, moved folders, the folder hold, programs,
+    vigil's interpreter, consent), its kept yes, and the folder's files (`_judge_files`). Raises the refusal; returns
+    (the spec as recorded, the spec the session starts with)."""
+    from vigil.apply import kept_wait
+
+    refusal, spec = _prestart_refusal(spec)
+    if refusal:
+        raise _refused(refusal["error"], refusal.get("needs"), refusal.get("hold"))
+    if kept_wait(spec):
+        raise _refused(f"no yes is recorded for this kept session; `vigil apply` in {spec['root']} on a terminal "
+                       "asks for it", "apply", "held_change")
+    return _judge_files(spec, typed, log, extra)
+
+
+def _hold_kept(spec: dict, run_spec: dict, env: dict, log, trigger: str, start, stop_flag: list,
+               extra: dict) -> tuple[str, int, str | None]:
     """One life of a kept session: resume its conversation (or start it, the first time), hold it on a terminal until
     it exits or the wrapper is stopped, and say how it went from data only: its exit code and whether its transcript
-    grew. A start that failed (a non-zero exit) or was empty (the transcript did not grow) counts toward the start cap."""
+    grew. A start that failed (a non-zero exit) or was empty (the transcript did not grow) counts toward the start cap.
+    `spec` as recorded, `run_spec` as judged when the wrapper started; a session that waited before its start is
+    judged again (`_start_refusal`), and a wake the judges refuse leaves it asleep."""
     from vigil import agent, holder
 
     project, job = spec["project"], spec["job"]
@@ -806,13 +849,29 @@ def _hold_kept(spec: dict, env: dict, log, trigger: str, start, stop_flag: list,
                                "terminal asks for it", needs="apply")
     from vigil import wake
 
-    started_by = wake.wait_asleep(spec, trigger, stop_flag, log, _proc_start)  # a sleeping session waits for its wake
-    if started_by is None:
-        log.write(f"# vigil: stopped by signal {stop_flag[0]} while asleep\n")
-        return "stopped", EXIT_STOPPED, None
-    extra["started_by"] = started_by
-    if not _kept_backoff(spec, trigger, stop_flag):
-        return "stopped", EXIT_STOPPED, None
+    while True:
+        since = wake.asleep_since(project, job)
+        waited = [True] if since and trigger != "manual" else []  # a scheduled start of a sleeping session waits
+        started_by = wake.wait_asleep(spec, trigger, stop_flag, log, _proc_start)  # a sleeping session waits for its wake
+        if started_by is None:
+            log.write(f"# vigil: stopped by signal {stop_flag[0]} while asleep\n")
+            return "stopped", EXIT_STOPPED, None
+        extra["started_by"] = started_by
+        if not _kept_backoff(spec, trigger, stop_flag, waited):
+            return "stopped", EXIT_STOPPED, None
+        if not waited:
+            break  # no wait: the judgment of the wrapper's start holds
+        # what changed while it waited is judged now, as a fresh fire would judge it
+        try:
+            spec, run_spec = _start_refusal(spec, trigger == "manual" or started_by == "person", log, extra)
+            break
+        except agent.AgentError as e:
+            if not since or started_by not in ("mail", "person"):
+                raise
+            wake.refuse_wake(project, job, since, started_by, str(e))
+            log.write(f"# vigil: woken by {started_by}, not started: {e}; it sleeps on\n")
+            log.flush()
+    spec = run_spec  # the session starts with what the judgment let through (its local settings left out or not)
     sid = kept_session_uuid(project, job, create=True)
     tpath = claudefiles.transcript_path(account, spec["cwd"], sid)
     resume = tpath.is_file()
@@ -837,7 +896,8 @@ def _hold_kept(spec: dict, env: dict, log, trigger: str, start, stop_flag: list,
                                wrapper_pid=os.getpid(), wrapper_start=_proc_start(os.getpid()),
                                current_start=state.iso(start), session_id=None, session_uuid=sid,
                                transcript=str(tpath), profile=account, role=spec["agent"].get("role"),
-                               agent_state="kept", since=state.iso(state.now()), started_by=started_by)
+                               agent_state="kept", since=state.iso(state.now()), started_by=started_by,
+                               wake_refused=None)
 
     sock = holder.socket_path(project, job)
     with contextlib.suppress(OSError):  # a job folder an older vigil made readable: the socket's folder is 0700

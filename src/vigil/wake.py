@@ -9,6 +9,8 @@ says messages wait, 1 says none, anything else is an error. On 0 the job is woke
 refuses it: at least WAKE_PAUSE_S between two such starts, at most WAKE_CAP_PER_DAY in a day, and the profile's usage
 under WAKE_MAX_USAGE percent. A person wakes it with `vigil run` ("person"). The check's output is never read: no
 message content passes through vigil. Every check, wake and refusal is a line in the job's wake.log.
+The waiting wrapper judges the start again when woken, as a fresh fire would (`runner._start_refusal`: the folder's
+Claude files and brief, programs, consent, undo, moved folders, a waiting pull); a refused wake sleeps on.
 """
 
 from __future__ import annotations
@@ -112,6 +114,20 @@ def take_wake(project: str, job: str) -> str | None:
             d.pop("asleep_since", None)
     _update(project, job, change)
     return taken[0] if taken else None
+
+
+def refuse_wake(project: str, job: str, since: str, by: str, why: str) -> None:
+    """A wake the start's judges refused (`runner._start_refusal`): the session sleeps on, asleep since it was, and the
+    reason is in its wake.log and its heartbeat, which `vigil status` reads."""
+    why = why[:600]
+
+    def change(d):
+        d["asleep_since"] = since
+        d.pop("wake", None)
+        d["wake_refused"] = {"by": by, "at": state.iso(state.now()), "why": why}
+    _update(project, job, change)
+    log_line(project, job, f"woken by {by}, not started: {why}; it sleeps on")
+    state.update_heartbeat(project, job, wake_refused=why)
 
 
 def wake_now(project: str, job: str) -> None:
@@ -247,14 +263,21 @@ def sleeping(specs: list[dict] | None = None) -> list[dict]:
 def refusal(spec: dict) -> str | None:
     """Why the tick may not run this session's wake check now, or None: every reason a run of the job is refused
     before it starts (`runner._prestart_refusal`: `vigil undo`, moved folders, a pull that waits, a changed program,
-    vigil's interpreter, consent), and a script of the check that apply did not record (installed by a vigil that
-    recorded only the root's files: an on-call job's check lies in the person's folder)."""
+    vigil's interpreter, consent), the folder's files as its start would judge them (`agent.drift_verdict`), and a
+    script of the check that apply did not record (installed by a vigil that recorded only the root's files: an
+    on-call job's check lies in the person's folder)."""
     from vigil.jobfile import program_shas
     from vigil.runner import _prestart_refusal
 
     refused, _ = _prestart_refusal(spec)
     if refused:
         return refused["error"]
+    from vigil import agent
+
+    verdict = agent.drift_verdict(spec) or {}
+    if verdict.get("refused"):  # the session's start would refuse the folder's files as they are now
+        return "; ".join(verdict.get("drift", []) + verdict.get("why", [])) + \
+            f": the apply gate has not seen this; run `vigil apply` in {spec['root']}"
     recorded = spec.get("programs") or {}
     missing = [f for f in program_shas(None, None, spec.get("cwd") or spec["root"], spec["root"], spec["wake_check"])
                if f not in recorded]
