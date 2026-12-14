@@ -318,7 +318,9 @@ def _ask_kept(project, plan, where: str) -> bool:
                 s.heading(f"{c.project}/{c.job}", "Remote Control" if what == "remote" else "kept session")
                 s.note(consent.plain_text(why, 300))
                 if what == "session":
-                    s.note("Only this job: a yes for the folder, --yes and the tick never start a kept session. "
+                    s.note("Only this job: a yes for the folder, the tick and every --yes but one never start a kept "
+                           "session: `vigil oncall add --yes` starts only the on-call session it adds, in default or "
+                           "plan mode. "
                            "Point no terminal app's own session at it: one conversation, one starter.")
                 s.line()
                 s.ask("Allow Remote Control for this session?" if what == "remote" else "Keep this session open?")
@@ -1696,7 +1698,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="end the session after this long without a new turn (0: never); default 3d")
     how = q.add_mutually_exclusive_group(required=False)
     how.add_argument("--print", dest="print_only", action="store_true", help="show what a yes keeps; change nothing")
-    how.add_argument("--yes", action="store_true", help="add it without a question, where a yes without a terminal may")
+    how.add_argument("--yes", action="store_true", help="add it without a question, in default or plan mode only "
+                                                          "(acceptEdits is the question on a terminal)")
     q.set_defaults(fn=cmd_oncall)
     q = osub.add_parser("list", help="the on-call sessions and their state")
     q.add_argument("--json", action="store_true")

@@ -9941,6 +9941,21 @@ class OncallTests(unittest.TestCase):
                                    yes=yes, tty=tty, ask=ask or (lambda _p="": "n"), **kw)
         return code, out.getvalue(), err.getvalue()
 
+    def test_yes_gives_default_and_plan_only_accept_edits_is_the_terminals(self):
+        from vigil import apply as applymod
+
+        code, _, err = self.add(mode="acceptEdits")
+        self.assertEqual(code, 1)
+        self.assertIn("held: --mode acceptEdits changes files in", err)
+        self.assertIn("--yes covers default and plan only", err)
+        self.assertIsNone(state.read_spec("oncall", "mail"))
+        self.assertIsNone(applymod._kept_yeses().get("oncall/mail"))
+        self.assertFalse(self.oncall.job_file().exists())
+        self.assertIn("--yes never gives it", self.oncall.ACCEPT_EDITS_WORDS)
+        code, _, err = self.add(mode="plan")
+        self.assertEqual(code, 0, err)
+        self.assertIsNotNone(applymod._kept_yeses().get("oncall/mail"))
+
     def test_print_shows_the_words_and_writes_nothing(self):
         before = self.folder_snapshot()
         code, out, _ = self.add(yes=False, print_only=True, mode="acceptEdits")
@@ -10077,7 +10092,8 @@ class OncallTests(unittest.TestCase):
         from vigil import wake
 
         chk = self.checker()
-        code, _, err = self.add(wake_check="bin/has-mail.sh", mode="acceptEdits")
+        code, _, err = self.add(wake_check="bin/has-mail.sh", mode="acceptEdits", yes=False, tty=True,
+                                ask=lambda _p="": "y")  # acceptEdits: the person's yes on a terminal
         self.assertEqual(code, 0, err)
         spec = state.read_spec("oncall", "mail")
         self.assertEqual(list(spec["programs"]), [os.path.realpath(chk)])
