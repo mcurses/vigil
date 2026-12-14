@@ -1251,8 +1251,11 @@ def cmd_python(args) -> int:
         print("vigil python: not needed on Linux: it has no Full Disk Access or privacy grants to give a program, so "
               "every job, protected = true or not, runs on the interpreter vigil runs with")
         return 0
-    if args.python_cmd in ("install", "remove"):
+    if args.python_cmd == "install":
         gate.check("own")  # vigil's own files: no folder's word, installed anywhere (docs/consent-gate.md)
+    if args.python_cmd == "remove" and not (verdict := gate.check("python remove")):
+        print(f"vigil: python remove: nothing removed; {verdict.why}", file=sys.stderr)
+        return 1
     if args.python_cmd == "install":
         for line in interp.install():
             print(line)
@@ -1369,8 +1372,11 @@ def cmd_sync(args) -> int:
     """`vigil sync`: the tick that applies committed job files in consented folders by itself."""
     from vigil import sync
 
-    if args.sync_cmd in ("on", "off"):
+    if args.sync_cmd == "on":
         gate.check("own")  # vigil's own job: no folder's word, installed anywhere (docs/consent-gate.md)
+    if args.sync_cmd == "off" and not (verdict := gate.check("sync off")):
+        print(f"vigil: sync off: nothing removed; {verdict.why}", file=sys.stderr)
+        return 1
     if args.sync_cmd == "on":
         from vigil.schedule import parse_duration
 

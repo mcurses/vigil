@@ -423,7 +423,7 @@ macOS sees two programs that are vigil's and nobody else's:
 ```sh
 vigil python              # which copies exist, signed as what, and which one to allow
 vigil python install      # the two copies; then `vigil apply` in each project (or the tick) rewrites the launchers
-vigil python remove       # back to the interpreter vigil runs with, on the next apply
+vigil python remove       # back to the interpreter vigil runs with, on the next apply; on a terminal only
 ```
 
 Your one step, once per Mac: add the granted copy under System Settings > Privacy & Security > Full Disk Access
@@ -557,7 +557,7 @@ every five minutes:
 vigil sync on          # install the tick (a launch agent); --every 5m
 vigil sync             # the last pass: one line per consented folder with a job file
 vigil sync run         # one pass now, by hand
-vigil sync off         # remove the tick; the jobs it applied stay installed
+vigil sync off         # remove the tick; the jobs it applied stay installed; on a terminal only
 ```
 
 What trusting a folder means, plainly (the same words as `vigil trust --help` and `vigil trust -v`):

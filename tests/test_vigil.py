@@ -16475,15 +16475,30 @@ class ConsentGateTests(unittest.TestCase):
         self.own_row(["fleet", "disconnect"], "vigil.board.disconnect")
         self.own_row(["fleet", "connect", "--board", "ann/shop/f"], "vigil.board.connect")
 
+    def off_row(self, argv, target, act):
+        """A removal of vigil's own guard: refused off a terminal with one line naming the terminal command, done on
+        one."""
+        with mock.patch(target, return_value="removed") as done:
+            code, said = self.main(*argv)
+            self.assertEqual(code, 1, said)
+            self.assertFalse(done.called)
+            self.assertEqual(len(said.strip().splitlines()), 1, said)
+            self.assertIn(f"(vigil {' '.join(argv)}) is the person's command: run it on a terminal", said)
+            code, said = self.main(*argv, tty=True)
+            self.assertEqual(code, 0, said)
+            self.assertTrue(done.called)
+        self.assertFalse(self.check(act, tty=False))
+        self.assertTrue(self.check(act, tty=True).person)
+
     def test_row_sync_on_off(self):
-        self.own_row(["sync", "off"], "vigil.sync.off")
         self.own_row(["sync", "on"], "vigil.sync.on")
+        self.off_row(["sync", "off"], "vigil.sync.off", "sync off")
 
     def test_row_python(self):
         if backend.name() != "launchd":
             self.skipTest("vigil python is macOS only")
-        self.own_row(["python", "remove"], "vigil.interp.remove")
         self.own_row(["python", "install"], "vigil.interp.install")
+        self.off_row(["python", "remove"], "vigil.interp.remove", "python remove")
 
     def test_row_protect(self):
         from vigil import protect

@@ -7,7 +7,8 @@ The records it reads are the ones a person's terminal made, kept in the config f
 are made off a terminal by design, and are named here: scripts-only trust (`vigil trust --yes`, `vigil setup --yes
 --trust`), and the yes `vigil oncall add --yes` records for the one on-call session it adds in default or plan mode;
 each record says `terminal: false`. vigil's own jobs (the tick, the board feeds, its interpreters) are vigil's code, not
-a folder's: their commands install them anywhere. `vigil stop` is a brake (recorded by person or session), and
+a folder's: their commands install them anywhere, but `vigil sync off` and `vigil python remove` are the person's, on a
+terminal. `vigil stop` is a brake (recorded by person or session), and
 `vigil start` and `vigil restart` bring back only the installed job vigil recorded: none grants anything new. docs/consent-gate.md is the table of every path; ConsentGateTests
 checks it line by line.
 """
@@ -45,7 +46,9 @@ ACTS = {
     "allow": "record an allowed wake command (vigil oncall allow)",
     "oncall add": "add and load an on-call session, recording its yes (vigil oncall add)",
     "oncall remove": "unload an on-call session and drop its yes (vigil oncall remove)",
-    "own": "install or remove vigil's own jobs and files (board, fleet, sync on/off, python)",
+    "own": "install or remove vigil's own jobs and files (board, fleet, sync on, python install)",
+    "sync off": "remove the tick, which applies committed job files by itself (vigil sync off)",
+    "python remove": "remove vigil's interpreters, which every job runs on (vigil python remove)",
     "protect": "write or remove the managed-settings drop-in (vigil protect)",
 }
 
@@ -176,7 +179,7 @@ def check(act: str, *, folder=None, spec: dict | None = None, yes: bool = False,
     if act == "stop" and leftovers and not term:
         return _refused("ending processes outside the run's own tree (--with-leftovers) is the person's: run it on a "
                         f"terminal ({config.NOT_A_TERMINAL})")
-    if act in ("undo", "protect", "allow", "widen"):
+    if act in ("undo", "protect", "allow", "widen", "sync off", "python remove"):
         if term:
             return Verdict(True, TERMINAL)
         return _refused(f"{ACTS[act]} is the person's command: run it on a terminal ({config.NOT_A_TERMINAL})")

@@ -14,7 +14,9 @@ Three narrower grants are made off a terminal by design, and the gate names each
 scripts-only trust (`follow_scripts`), `vigil setup --yes --trust <folder>` does the same for its folders, and `vigil
 oncall add --yes` records the yes for the one on-call session it adds, in default or plan mode. Each record says
 `terminal: false`, and nothing it covers acts as the person without a prompt. vigil's own jobs (the tick, the two
-board feeds, its interpreters) are vigil's code, not a folder's: their commands install them off a terminal too.
+board feeds, its interpreters) are vigil's code, not a folder's: their commands install them off a terminal too. Two of
+them take away what guards or runs the jobs, and are the person's on a terminal: `vigil sync off` and `vigil python
+remove`.
 `vigil stop` is a brake, and `vigil restart` and `vigil start` bring back only the installed job vigil recorded: they
 grant nothing new, so they act off a terminal too, within the limits below. A stop is recorded with who made it
 (`by: person` when the gate answered "a person at a terminal", `by: session` otherwise) in the same protected record
@@ -47,8 +49,8 @@ command that loads it.
 | `vigil oncall remove` | unloads an on-call session, drops its yes | removes | only a session whose yes was given off a terminal (`oncall add --yes`) | (the same) | (the same) |
 | `vigil board connect`, `vigil board disconnect` | installs, removes vigil's board feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
 | `vigil fleet connect`, `vigil fleet disconnect` | installs, removes vigil's fleet feed | installs, removes | installs, removes (vigil's own job) | the same | the same |
-| `vigil sync on`, `vigil sync off` | installs, removes the tick | installs, removes | installs, removes (vigil's own job) | the same | the same |
-| `vigil python install`, `vigil python remove` | copies, removes vigil's interpreters | installs, removes | installs, removes (vigil's own files) | the same | the same |
+| `vigil sync on`, `vigil sync off` | installs, removes the tick | installs, removes | `sync on` installs it (vigil's own job); `sync off` refused, names `vigil sync off` on a terminal | the same | the same |
+| `vigil python install`, `vigil python remove` | copies, removes vigil's interpreters | installs, removes | `install` copies them (vigil's own files); `remove` refused, names `vigil python remove` on a terminal | the same | the same |
 | `vigil protect` | writes the managed-settings drop-in (sudo) | writes it | refused | refused | refused |
 | the tick (`vigil sync run`, the tick's job) | loads, reloads, removes committed jobs | as off a terminal | applies what consent covers; never reloads a stopped job; a removal ends no process outside the run's own tree, it names them; held: kept sessions without their yes, undone and stopped jobs, new agent jobs that act unattended | script jobs only | not followed; a folder whose consent went is reported, nothing applied |
 | a fire (`vigil _run`) | starts a job's run | (not typed) | runs when the folder's consent holds; a kept session only with its yes record; committed instructions only | the same | the same; consent of an untrusted folder is the person's terminal apply |
