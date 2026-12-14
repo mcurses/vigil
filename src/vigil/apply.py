@@ -581,7 +581,9 @@ def _held(spec: dict, old_spec: dict | None, follows: bool = False) -> str | Non
     if not follows and chans and chans != (old_agent.get("channels") or []):
         from vigil import oncall
 
-        if not oncall.is_root(spec.get("root")):  # an on-call job's channels are the person's own words in `oncall add`
+        # an on-call job's channels: `oncall add` names each in full, and its yes off a terminal (default or plan mode
+        # only) records how it was given and is named once by the look-back
+        if not oncall.is_root(spec.get("root")):
             return (f"its kept session would load development channels ({', '.join(chans)}), servers that run "
                     "without a prompt")
     old_account, account = old_agent.get("account"), agent.get("account")

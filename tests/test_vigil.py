@@ -10411,6 +10411,31 @@ class OncallTests(unittest.TestCase):
         self.assertEqual(config.allowed_programs(), {})
         self.assertIn("was never allowed on a terminal", wake.refusal(spec))
 
+    def test_channels_under_yes_record_how_the_yes_was_given_and_the_look_back_names_it_once(self):
+        """The security critic, 2026-12-14 (fifth), finding 2, as ruled: `--channel` under `--yes` stays allowed in
+        default and plan; the kept-session yes records one press off a terminal, and the look-back names it once."""
+        from vigil import config, sync
+
+        code, out, _ = self.add(yes=False, print_only=True, channels=["server:anything", "plugin:x@y"])
+        self.assertEqual(code, 0)
+        self.assertIn("It loads 2 development channels", out)
+        self.assertIn("server:anything", out)
+        self.assertIn("plugin:x@y", out)
+        code, _, err = self.add(channels=["server:anything", "plugin:x@y"])
+        self.assertEqual(code, 0, err)
+        how = config.kept_yes_how("oncall/mail")
+        self.assertEqual((how["terminal"], how["by"], how["how"], how["channels"]),
+                         (False, "oncall add --yes", "one press", ["server:anything", "plugin:x@y"]))
+        self.assertTrue(how["at"])
+        fresh = sync.unseen()
+        self.assertEqual(len(fresh), 1)
+        self.assertIn("oncall/mail: a kept session added off a terminal by one `vigil oncall add --yes` (default mode, "
+                      "loading development channels server:anything, plugin:x@y)", fresh[0]["words"])
+        self.assertIn("vigil oncall add --yes", sync.board_line())
+        sync.mark_seen(fresh[-1]["line"])  # a status on a terminal printed it
+        self.assertEqual(sync.unseen(), [])
+        self.assertIsNone(sync.board_line())
+
     def test_a_terminal_keeps_any_wake_check_and_the_tick_runs_it(self):
         """On a terminal, without --yes, `oncall add` works as before: the person read the screen, and the tick runs
         what they kept without an allow record."""

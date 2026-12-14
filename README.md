@@ -312,6 +312,12 @@ changed file is not run ("the wake program changed since it was allowed: run `vi
 `vigil oncall allow` refuses off a terminal; `--list` shows the allowed programs and whether each changed, `--remove
 <program>` takes one off. On a terminal, without `--yes`, `oncall add` keeps the wake check you read on its screen.
 
+`--channel` is allowed under `--yes` in `default` and `plan` mode: one press off a terminal adds a kept session that
+loads those development channels. That yes records how it was given (one press, off a terminal, by `oncall add --yes`,
+when, and the channels) in `trust-records.json`, and the look-back names it once, in `vigil status` and on the board
+("a kept session added off a terminal by one `vigil oncall add --yes` (default mode, loading development channels
+...)"). `--print` names each development channel in full.
+
 ## vigil's board in vinea
 
 vigil can show itself on a vinea board; the board feature requires vinea, and the fleet feed also needs the `claude` command. axos and meum are optional: without them the board only loses its Tell and Open in terminal buttons. The board shows what needs a look; the week as a calendar grid (runs to come

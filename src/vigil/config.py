@@ -493,7 +493,9 @@ def record_kept_yes_how(name: str, root, what: str, by: str, terminal: bool, cha
     records = _read_records()
     old = records.get("kept_yes", {}).get(name)
     rec = dict(old) if isinstance(old, dict) and old.get("root") == str(root) else {}
-    rec[what] = {"terminal": bool(terminal), "at": iso(now()), "by": by, **({"channels": list(channels)} if channels else {})}
+    rec[what] = {"terminal": bool(terminal), "at": iso(now()), "by": by,
+                 **({"how": "one press"} if by.endswith("--yes") else {}),
+                 **({"channels": list(channels)} if channels else {})}
     rec["root"] = str(root)
     records.setdefault("kept_yes", {})[name] = rec
     _write_records(records)

@@ -206,6 +206,22 @@ def by_hand_words(name: str, unallowed: tuple[str, str]) -> str:
             "a terminal and the job added again with its wake check")
 
 
+def _look_back(spec: dict) -> None:
+    """One row in the tick's applied record for a kept session added off a terminal, so `vigil status` and the board
+    name it once in their look-back (`sync.unseen`): one press, off a terminal, the mode and every channel in full."""
+    from vigil import sync
+
+    a = spec.get("agent") or {}
+    mode = next((k for k, v in MODES.items() if v == a.get("permission")), a.get("permission"))
+    chans = a.get("channels") or []
+    words = (f"a kept session added off a terminal by one `vigil oncall add --yes` ({mode} mode"
+             + (f", loading development channels {', '.join(chans)}" if chans else "") + ")")
+    sync._append_applied([{"at": state.iso(state.now()), "folder": spec.get("cwd"),
+                           "job": f"{PROJECT}/{spec['job']}", "action": "add", "changed": {"new": True},
+                           "commit": None, "arrived": "oncall add --yes", "reflog": [], "consent": "one press",
+                           "unusual": [words]}])
+
+
 def screen(spec: dict, raw: dict, verbose: bool = False, asking: bool = True, printing: bool = False):
     """What a yes keeps: the session, its folder, what it may do there, its sleep and wake; the question last."""
     from vigil import consent
@@ -225,9 +241,15 @@ def screen(spec: dict, raw: dict, verbose: bool = False, asking: bool = True, pr
     setupmod.caution(s, ranked, "vigil oncall add --print", verbose)
     if a.get("permission") == "acceptEdits":
         s.note(ACCEPT_EDITS_WORDS.format(folder=config.short(folder)))
-    if a.get("channels"):
-        s.note(consent.plain_text("It loads development channels " + ", ".join(a["channels"])
-                                  + ": servers that send it messages without a prompt.", 400))
+    if a.get("channels"):  # each named in full: a channel is one word of a fixed alphabet (`_check_args`)
+        n = len(a["channels"])
+        s.note(f"It loads {n} development channel{'s' if n != 1 else ''}, servers that send it messages without a "
+               "prompt:")
+        for c in a["channels"]:
+            s.detail(c)
+        if printing:
+            s.note("`--yes` off a terminal gives this in default or plan mode with one press; the yes records how it "
+                   "was given, and `vigil status` names it once in its look-back.")
     sleep_s = a.get("sleep_after_s") or 0
     if sleep_s:
         from vigil.schedule import format_duration
@@ -338,6 +360,8 @@ def add(folder, name: str, brief: str, channels: list[str] | None = None, wake_c
             print(f"vigil: oncall add {name}: nothing added: {e}", file=sys.stderr)
             return 1
         raise
+    if yes and not tty:
+        _look_back(spec)
     for line in done:
         print(line)
     print(f"on call: {PROJECT}/{name} in {config.short(folder)}; join it with `vigil attach {PROJECT}/{name}`")
