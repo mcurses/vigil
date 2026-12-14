@@ -53,6 +53,7 @@ def job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.datetim
         # a kept session's development channels: servers that send it messages without a prompt
         row["channels"] = list((spec.get("agent") or {}).get("channels") or []) if isinstance(spec.get("agent"), dict) else []
         row["priority"] = spec.get("priority") or "background"
+        row["leftovers"] = None  # collect(leftovers=True) fills it for a script job
         return row
     except Exception as e:  # one spec of a shape vigil cannot read must not take the other jobs down
         from vigil.runner import spec_unreadable
