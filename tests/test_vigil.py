@@ -4418,6 +4418,17 @@ class AutoTellTests(unittest.TestCase):
         self.assertNotIn("rm -rf", argv[argv.index("--summary") + 1] + self.body())
         self.assertNotIn("Why", self.body())
 
+    def test_a_run_that_never_ended_is_told_as_that_and_not_as_last_run_ok(self):
+        reason = ("its run since 09:04 did not finish: its process is gone; its log's last line, 09:07: "
+                  '"claude agents: `claude agents --json` did not answer within 60 s; waiting on"')
+        self.go(consecutive_failures=2, wrapper_crashed=True, reason=reason, last_result="ok")
+        argv = self.log("axos")[0]
+        summary = argv[argv.index("--summary") + 1]
+        self.assertIn("its run since 09:04 did not finish", summary)
+        self.assertNotIn("last run ok", summary + self.body())
+        self.assertIn(f"Job: demo/j on ", self.body())
+        self.assertIn("did not answer within 60 s; waiting on", self.body())
+
     def test_a_single_failure_of_a_five_minute_job_is_not_told(self):
         self.assertEqual(self.go(consecutive_failures=1), [])
         self.assertEqual(self.log("axos"), [])
@@ -11137,6 +11148,36 @@ class RunnerTests(unittest.TestCase):
         runner._finish("demo", "bob", state.now(), self.tmp / "log", "failed", 1, "manual")
         hb = state.read_heartbeat("demo", "bob")
         self.assertEqual((hb["runs"], hb["consecutive_failures"]), (1, 1))
+
+
+    def test_a_run_that_began_and_never_ended_says_so_and_not_last_run_ok(self):
+        """A heartbeat that says running, whose wrapper is gone, read "failing ... RESULT ok, 7d ago": a contradiction.
+        The row says the run since its start did not finish and what its log last waited on."""
+        s = self.spec(["/usr/bin/true"])
+        state.write_spec(s)
+        now = state.now()
+        began = (now - dt.timedelta(hours=2)).replace(microsecond=0)
+        log = state.job_dir("demo", "j") / "logs" / (began.astimezone().strftime("%Y%m%dT%H%M%S") + "-launchd.log")
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("started\n# " + state.iso(began + dt.timedelta(minutes=3))
+                       + " claude agents: `claude agents --json` did not answer within 60 s; waiting on\n")
+        state.update_heartbeat("demo", "j", state="running", wrapper_pid=2 ** 22 + 7, wrapper_start="Mon Jan  1 00:00:00 2001",
+                               current_start=state.iso(began), last_result="ok", last_end=state.iso(now - dt.timedelta(days=7)),
+                               consecutive_failures=0)
+        st = statusmod.job_status(s, {"vigil.demo.j": None}, now)
+        self.assertEqual(st["state"], "failing")
+        self.assertEqual(st["result_text"], "run did not finish")
+        self.assertIn("its run since ", st["reason"])
+        self.assertIn("did not finish: its process is gone; its log's last line, ", st["reason"])
+        self.assertIn('"claude agents: `claude agents --json` did not answer within 60 s; waiting on"', st["reason"])
+        self.assertEqual(json.loads(json.dumps(statusmod.collect()))["jobs"][0].keys() >= {"reason"}, True)
+        from vigil.cli import main
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertIn("run did not finish", out.getvalue())
+        self.assertNotRegex(out.getvalue(), r"demo/j.*\bok\b")
 
     def test_a_reused_pid_is_not_this_job(self):
         s = self.spec(["/usr/bin/true"])

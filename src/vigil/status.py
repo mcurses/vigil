@@ -24,7 +24,7 @@ def _blank(project: str, job: str, st: str, **more) -> dict:
     """A status row with every field present, for a job whose spec or launchd listing cannot be read."""
     row = {k: None for k in _FIELDS}
     row.update(project=project, job=job, state=st, loaded=False, runs=0, consecutive_failures=0, skips=0,
-               wrapper_crashed=False, error=None)
+               wrapper_crashed=False, reason=None, error=None)
     row.update(more)
     return row
 
@@ -161,6 +161,10 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
     if before_yes:  # only a run after the consent can make the job failing again
         result_text = "last run refused before your yes" + (f"; next run {_at(next_run, now)} will run" if next_run else "; the next run will run")
 
+    reason = _unfinished_words(project, job, hb, now) if crashed else None
+    if reason:
+        result_text = "run did not finish"  # the last run's result (ok, a week ago) says nothing about the one that began and ended nowhere
+
     undone = _undone_words(spec)
     if undone:
         st = "held"  # `vigil undo` took it out of the scheduler: held for the person's apply, not merely unloaded
@@ -224,6 +228,7 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
                   else None),
         "skips": hb.get("skips", 0),
         "wrapper_crashed": bool(crashed),
+        "reason": reason,  # why the state is what it is, in words, when the listing alone would read as a contradiction
         "session_id": hb.get("session_id"),
         "session_uuid": hb.get("session_uuid"),
         "agent_state": hb.get("agent_state"),
@@ -236,6 +241,38 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "done_at": spec.get("done_at"),
         "error": None,
     }
+
+
+_STAMPED = re.compile(r"^# (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\S*) (.+)$")
+
+
+def _unfinished_words(project: str, job: str, hb: dict, now: dt.datetime) -> str | None:
+    """A run the heartbeat says is going whose wrapper process is gone: it began and never ended. Says since when, and
+    the last thing the run's own log (vigil's stamped "# <time> <text>" lines only, never the job's output) says it
+    waited on."""
+    try:
+        began = state.parse_iso(hb.get("current_start"))
+    except (ValueError, TypeError):
+        began = None
+    if not began:
+        return None
+    text = f"its run since {_at(began, now)} did not finish: its process is gone"
+    prefix = began.astimezone().strftime("%Y%m%dT%H%M%S")
+    try:
+        logs = sorted((state.job_dir(project, job) / "logs").glob(f"{prefix}*.log"))
+        lines = logs[-1].read_text(errors="replace").splitlines()[-40:] if logs else []
+    except OSError:
+        lines = []
+    for line in reversed(lines):
+        m = _STAMPED.match(line)
+        if m:
+            try:
+                at = _at(state.parse_iso(m.group(1)), now)
+            except (ValueError, TypeError):
+                continue
+            last = m.group(2) if len(m.group(2)) <= 110 else m.group(2)[:109].rstrip() + "…"
+            return text + f"; its log's last line, {at}: \"{last}\""
+    return text
 
 
 def _attach_command(spec: dict) -> str | None:
@@ -294,7 +331,7 @@ _FIELDS = (
     "running_pid", "current_start", "last_start", "last_end", "last_result", "last_exit", "last_duration_s",
     "result_text", "took_text",
     "last_work_s", "last_turns", "brief_changed", "recorded", "drift", "next_refused", "stopped", "quiet", "launcher", "launcher_source", "unhashed",
-    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed",
+    "last_log", "last_ok", "late_since", "next_run", "runs", "consecutive_failures", "last_error", "needs", "cause", "skips", "wrapper_crashed", "reason",
     "session_id", "session_uuid", "agent_state", "session_text", "profile", "transcript", "last_tokens_error", "claude_files", "applied_at",
     "done_at", "error", "interpreter", "add_dirs", "confinement", "channels", "priority",
     "leftovers",

@@ -479,6 +479,8 @@ def _what(row: dict) -> str:
     integer exit code are put in; anything else would read as vigil's text above the quoted block."""
     if row.get("state") == "down":
         return "keepalive job is not running"
+    if row.get("wrapper_crashed") and isinstance(row.get("reason"), str):
+        return row["reason"]  # a run that never ended: the last finished run's result is not the reason
     result, code = row.get("last_result"), row.get("last_exit")
     return (f"last run {result if result in RESULT_WORDS else '?'}"
             + (f" (exit {code})" if type(code) is int and code else ""))
