@@ -1423,6 +1423,34 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(printed.count("\n"), 3)  # off, the report, the folder, its one done line
         self.assertEqual(visible("a\tb\nc"), "a\tb\nc")  # tab and newline stay where lines are kept
 
+    def test_a_job_file_that_does_not_load_prints_its_names_and_keys_as_visible_escapes(self):
+        """The security critic, 2026-12-14 (sixth), finding 4: a job named with cursor-up and erase-line sequences (a
+        quoted TOML key), or an unknown key holding them, reached the terminal raw through the refusal `vigil diff`,
+        `vigil apply` and `vigil once` print. The refusal prints them as visible escapes."""
+        import contextlib
+        import io
+
+        from vigil.cli import main
+
+        esc = "\\u001b[1A\\u001b[2K"  # TOML's escape in a quoted key: the loaded name holds the ESC bytes
+        files = {
+            "name": '[job."b' + esc + 'unchanged  repo/a"]\nkind = "script"\nrun = ["/bin/sh", "x.sh"]\nevery = "1h"\n',
+            "field": '[job.tick]\nkind = "script"\nrun = ["/bin/sh", "x.sh"]\nevery = "1h"\n"z' + esc + '" = 1\n',
+            "top": '"t' + esc + '\\nx" = 1\n[job.tick]\nkind = "script"\nrun = ["/bin/sh", "x.sh"]\nevery = "1h"\n',
+        }
+        for what, text in files.items():
+            for cmd in (["diff"], ["apply"], ["apply", "--yes"], ["once", "2099-01-01 10:00", "--run", "/bin/true", "--owner", "ann"]):
+                with self.subTest(what=what, cmd=cmd):
+                    (self.proj / "vigil").mkdir(exist_ok=True)
+                    (self.proj / "vigil" / "jobs.toml").write_text(text)
+                    out, err = io.StringIO(), io.StringIO()
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        rc = main(cmd + ["-f", str(self.proj / "vigil" / "jobs.toml")])
+                    printed = out.getvalue() + err.getvalue()
+                    self.assertEqual(rc, 2, printed)
+                    self.assertNotRegex(printed, "[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+                    self.assertIn("\\x1b[1A\\x1b[2K", printed)
+
     def test_apply_from_a_checkout_refuses_unless_from_checkout_and_names_the_source(self):
         """The security review of 2026-11-17, fourth run, finding 2: a launcher imports the vigil that wrote it, so an
         apply from a git working tree would have launchd run that tree's uncommitted code at every fire. It refuses

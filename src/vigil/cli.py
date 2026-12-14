@@ -575,7 +575,9 @@ def cmd_apply_all(args) -> int:
             project = load(Path(root) / JOB_FILE)
         except (JobFileError, ConfigError, OSError) as e:
             gone = not (Path(root) / JOB_FILE).exists()
-            groups.append((where, "refused", None, str(e)[:300]))
+            from vigil.termlook import visible
+
+            groups.append((where, "refused", None, visible(str(e)[:300])))
             refused.append((where, "its job file is gone" if gone else "its job file was refused, for the reason above"))
             continue
         if tty and not yes:
@@ -1610,7 +1612,9 @@ def upgrade_check() -> str:
         try:
             load(path)
         except (JobFileError, ScheduleError) as e:
-            refused.append((path, str(e)))
+            from vigil.termlook import visible
+
+            refused.append((path, visible(e)))
     if not refused:
         return f"\nafter the upgrade every installed job file still loads ({len(roots)} checked)"
     out = [f"\nafter the upgrade {len(refused)} of {len(roots)} installed job files would not load; fix them first:"]
@@ -1888,7 +1892,9 @@ def main(argv: list[str] | None = None) -> int:
         print("\nvigil: stopped (Ctrl-C)", file=sys.stderr)
         return 130
     except (JobFileError, ScheduleError) as e:
-        print(f"vigil: {e}", file=sys.stderr)
+        from vigil.termlook import visible
+
+        print(f"vigil: {visible(e)}", file=sys.stderr)  # its text quotes the job file: no escape reaches the terminal
         return 2
     except ConfigError as e:
         print(f"vigil: the local config is not readable, {e}", file=sys.stderr)

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from vigil import config
 from vigil.schedule import Schedule, ScheduleError, parse_duration
+from vigil.termlook import visible
 
 JOB_FILE = Path("vigil") / "jobs.toml"
 RESERVED_PROJECT = "this-mac"  # the builtin feeds' project: a name no repo may take, so nothing can collide with them
@@ -242,7 +243,8 @@ def load(path: Path, text: str | None = None) -> Project:
     project_name = name_of(path, data)
     unknown_top = set(data) - {"project", "job"}
     if unknown_top:
-        raise JobFileError(f"{path}: unknown top-level keys: {', '.join(sorted(unknown_top))}; jobs go in [job.<name>] "
+        raise JobFileError(f"{path}: unknown top-level keys: {visible(', '.join(sorted(unknown_top)), one_line=True)}; "
+                           "jobs go in [job.<name>] "
                            "tables, and the top level takes only project (`vigil init --print` shows an example)")
     jobs_raw = data.get("job", {})
     if not isinstance(jobs_raw, dict):
@@ -253,7 +255,7 @@ def load(path: Path, text: str | None = None) -> Project:
         try:
             jobs.append(_parse_job(project_name, name, raw, root))
         except (JobFileError, ScheduleError) as e:
-            errors.append(f"job {name}: {e}")
+            errors.append(f"job {visible(name, one_line=True)}: {visible(e, one_line=True)}")
     if errors:
         raise JobFileError(f"{path}:\n  " + "\n  ".join(errors))
     return Project(name=project_name, root=root, file=path, jobs=jobs)
@@ -291,7 +293,7 @@ def _parse_job(project: str, name: str, raw: dict, root: Path) -> Job:
                                      for k in retired))
     unknown = set(raw) - _KNOWN_FIELDS
     if unknown:
-        raise JobFileError(f"unknown fields: {', '.join(sorted(unknown))}; the fields are "
+        raise JobFileError(f"unknown fields: {visible(', '.join(sorted(unknown)), one_line=True)}; the fields are "
                            + ", ".join(sorted(_KNOWN_FIELDS)) + " (a cron-like schedule is `calendar`)")
     for k in ("kind", "cwd", "permission"):
         _string(raw, k)
