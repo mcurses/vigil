@@ -227,7 +227,10 @@ def _job_status(spec: dict, loaded: dict[str, int | None] | None, now: dt.dateti
         "session_id": hb.get("session_id"),
         "session_uuid": hb.get("session_uuid"),
         "agent_state": hb.get("agent_state"),
-        "session_text": _session_words(hb.get("agent_state")),  # what the session does (or did), in words
+        # what the session does (or did), in words; a sleeping one whose last wake was refused says why
+        "session_text": _session_words(hb.get("agent_state")) + (
+            f"; its last wake was refused: {hb['wake_refused']}" if hb.get("agent_state") == "asleep"
+            and isinstance(hb.get("wake_refused"), str) else "") if hb.get("agent_state") else None,
         "profile": hb.get("profile"),
         "transcript": hb.get("transcript"),
         "last_tokens_error": hb.get("last_tokens_error"),
@@ -275,7 +278,10 @@ def _kept_status(spec: dict, hb: dict, running: bool) -> dict | None:
             tpath = str(claudefiles.transcript_path(spec["agent"].get("account", "default"), spec["cwd"], sid))
     return {"folder": spec.get("cwd"), "host": spec.get("host"), "session_id": sid,
             "transcript": hb.get("transcript") or tpath, "state": st, "since": since,
-            "started_by": hb.get("started_by") if hb.get("started_by") in ("keepalive", "mail", "person") else None}
+            "started_by": hb.get("started_by") if hb.get("started_by") in ("keepalive", "mail", "person") else None,
+            # the last wake the start's judges refused while it slept on: {"by", "at", "why"}; None once it started
+            "wake_refused": (wake.read(project, job).get("wake_refused") if st == "asleep"
+                             and isinstance(hb.get("wake_refused"), str) else None)}
 
 
 def _undone_words(spec: dict) -> str | None:
