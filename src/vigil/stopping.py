@@ -333,6 +333,24 @@ def stop(spec: dict, tell=None, with_leftovers: bool = False, person: bool = Fal
     return said + (f"; {more}" if more else "")
 
 
+SESSION_STOP_ACTION = "stop"  # the applied record's action of a session's stop: a look-back row, no change applied
+
+
+def look_back(spec: dict) -> None:
+    """One row in the tick's applied record for a stop a session made off a terminal, so `vigil status` and the board
+    name it once in their look-back (`sync.unseen`): the job, by a session, and when. It is no change the tick applied:
+    the look-back's count and the undo's "last change" leave it out."""
+    from vigil import sync
+
+    at = state.now()
+    root = spec.get("root") or spec.get("cwd") or "vigil"
+    sync._append_applied([{"at": state.iso(at), "folder": root, "job": f"{spec['project']}/{spec['job']}",
+                           "action": SESSION_STOP_ACTION, "changed": {}, "commit": None,
+                           "arrived": "vigil stop off a terminal", "reflog": [], "consent": "a session's stop",
+                           "unusual": [f"stopped by a session at {at.strftime('%a %H:%M')}, off a terminal "
+                                       "(`vigil stop`)"]}])
+
+
 def remove(spec: dict, found: dict) -> str | None:
     """A job an apply or the tick removed: the processes its runs started are named, never ended (a removal ends the
     run's own tree only, as launchd's unload does); the job's log lists them by pid."""

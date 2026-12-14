@@ -16256,6 +16256,45 @@ class ConsentGateTests(unittest.TestCase):
         self.assertEqual(self.check("stop", spec=self.spec("untrusted")).by, gate.SESSION_STOP)
         self.assertTrue(self.check("stop", spec=self.spec("untrusted"), tty=True, leftovers=True).person)
 
+    def test_a_sessions_stop_is_named_once_in_the_look_back_of_status_and_the_board(self):
+        """The owner's ruling on the gate, point 1: `vigil stop` off a terminal stays allowed in any folder; the
+        look-back of `vigil status` and the board names each such stop once (the job, by a session, when). A stop
+        on a terminal adds nothing; neither counts as a change the tick applied."""
+        from vigil import sync
+
+        self.install_by_hand("untrusted")
+        self.install_by_hand("trusted")
+        code, said = self.main("stop", "trusted/backup", tty=True)  # the person's own stop: nothing to name
+        self.assertEqual(code, 0, said)
+        self.assertEqual(sync.unseen(), [])
+        code, said = self.main("stop", "untrusted/keep")
+        self.assertEqual(code, 0, said)
+        rows = sync.unseen()
+        self.assertEqual([r["job"] for r in rows], ["untrusted/keep"])
+        self.assertIn("untrusted/keep: stopped by a session at ", rows[0]["words"])
+        self.assertIn("off a terminal (`vigil stop`)", rows[0]["words"])
+        lines = sync.lookback_lines()
+        self.assertEqual(lines[0], "look-back: 1 worth a look:")
+        self.assertIn("untrusted/keep: stopped by a session at ", lines[1])
+        self.assertIn("untrusted/keep: stopped by a session at ", sync.board_line())
+        self.assertEqual(sync.applied_summary()["count"], 0)  # no change the tick applied
+        self.assertIn("applied", applymod.last_change_words(self.spec("untrusted")))  # undo's words skip it
+        from vigil.cli import main
+
+        class Screen(io.StringIO):  # status printed to a person's terminal
+            def isatty(self):
+                return True
+
+        out = Screen()
+        with mock.patch("vigil.config.person_at_terminal", return_value=True), \
+                mock.patch.object(sync, "connected", return_value=None), contextlib.redirect_stdout(out):
+            main(["status"])
+        self.assertIn("stopped by a session at ", out.getvalue())
+        self.assertEqual(sync.unseen(), [])  # named once: a person saw it
+        self.assertIsNone(sync.board_line())
+        code, said = self.main("status")
+        self.assertNotIn("stopped by a session at ", said)
+
     def test_row_start(self):
         self.install_by_hand("untrusted")
         code, said = self.main("start", "untrusted/keep")

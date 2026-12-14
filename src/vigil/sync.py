@@ -1032,6 +1032,12 @@ def applied_summary(days: int = 1, now=None) -> dict:
             at = None
         if at is None or at < cutoff or at > now:
             continue
+        if rec.get("action") == "stop":  # a session's stop (`stopping.look_back`): named below, no change applied
+            if rec.get("unusual"):
+                u = {k: rec.get(k) for k in ("at", "folder", "job", "action", "arrived", "commit")}
+                u["words"] = unusual_words(rec)
+                out["unusual"].append(u)
+            continue
         out["count"] += 1
         folders.add(rec.get("folder"))
         if rec.get("job"):
@@ -1125,9 +1131,10 @@ def lookback_lines(now=None, fresh: list[dict] | None = None) -> list[str]:
     fresh = unseen() if fresh is None else fresh
     if not s["count"] and not fresh:
         return []
-    out = [f"look-back: {s['count']} change{'s' if s['count'] != 1 else ''} applied in {s['folders']} "
-           f"folder{'s' if s['folders'] != 1 else ''} in the last 24 hours"
-           + (f"; {len(fresh)} worth a look:" if fresh else "")]
+    out = ([f"look-back: {s['count']} change{'s' if s['count'] != 1 else ''} applied in {s['folders']} "
+            f"folder{'s' if s['folders'] != 1 else ''} in the last 24 hours"
+            + (f"; {len(fresh)} worth a look:" if fresh else "")] if s["count"] else
+           [f"look-back: {len(fresh)} worth a look:"])
     out += [f"  {_hhmm(u['at'])}  {u['words']}" for u in fresh]
     return out
 

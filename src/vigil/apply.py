@@ -1293,7 +1293,7 @@ def last_change_words(spec: dict) -> str:
                 rec = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(rec, dict) and rec.get("job") == name:
+            if isinstance(rec, dict) and rec.get("job") == name and rec.get("action") != "stop":  # a stop is no change
                 last = rec
     except OSError:
         pass

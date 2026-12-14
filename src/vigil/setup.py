@@ -427,7 +427,7 @@ def trust_list(now=None) -> consent.Screen:
             r = json.loads(line)
         except ValueError:
             continue
-        t = state.parse_iso(r.get("at")) if r.get("job") and r.get("folder") else None
+        t = state.parse_iso(r.get("at")) if r.get("job") and r.get("folder") and r.get("action") != "stop" else None
         key = os.path.realpath(r["folder"]) if t else ""
         if t and (key not in last or t > last[key]):
             last[key] = t

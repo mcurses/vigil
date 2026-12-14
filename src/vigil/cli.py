@@ -1585,6 +1585,8 @@ def cmd_stop(args) -> int:
     # what it does is said first, and done without a question: the person (or a session) asked for the stop
     print(f"{name}: " + stopping.stop(spec, tell=lambda line: print(f"{name}: {line}", flush=True),
                                       with_leftovers=args.with_leftovers, person=verdict.by != gate.SESSION_STOP))
+    if verdict.by == gate.SESSION_STOP:  # named once in the look-back of `vigil status` and the board
+        stopping.look_back(spec)
     return 0
 
 
