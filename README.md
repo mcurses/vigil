@@ -1,10 +1,12 @@
-# vigil
+<div align="center">
+  <img src="assets/icon-1024.png" width="128" alt="">
+  <h1>vigil</h1>
+  <p><strong>Background jobs for a project, declared once in the repo, run only with your consent, and watched.</strong></p>
+</div>
 
 > Part of [Ensemble](https://github.com/mcurses/ensemble), five small tools for working with many coding-agent sessions. vigil works on its own.
 
 > main may be ahead of the last release; releases are the tagged versions (`v<version>`).
-
-Background jobs for a project, declared once in the repo, run only with your consent, and watched.
 
 A project lists its jobs in `vigil/jobs.toml`: plain scripts, always-on daemons, and Claude sessions on a timer, in one
 file. `vigil apply` turns them into launchd agents on a Mac or systemd user units on Linux. What sets vigil apart:
