@@ -32,15 +32,22 @@ vigil has no daemon of its own: launchd or systemd does the scheduling, and vigi
 ## Install
 
 ```sh
-uv tool install .                # what launchd runs; after a version bump: uv tool install --reinstall .
+uv tool install git+https://github.com/mcurses/vigil@v0.7.61   # the last release
 ```
+
+From a checkout, `uv tool install .` installs what is checked out: check out a release tag first (`git checkout
+v0.7.61`), since main may be ahead of the last release. After a version bump: `uv tool install --reinstall .`.
+
+Known limits of 0.7.61: what decides which jobs run is kept in vigil's state folder, which any program running as you
+can write; a session running as you that edits it can change what runs without your yes. The next release moves those
+records to the config folder that `vigil protect` guards.
 
 Then, once per machine, `vigil setup` (see "Commands"): it trusts the repositories under your code folder that hold a
 job file, turns the tick on, makes vigil's two interpreters and offers the plugin, each step saying what it did.
 
 A release is `scripts/release.sh <version>` on a clean main with `docs/releases/<version>.md` committed: it checks those
-and reinstalls; `scripts/release.sh <version> --check` checks the version, the notes file and a clean main without installing. A `v<version>` tag pushed to GitHub builds the wheel in Actions and attaches it to the release; a
-second Mac installs with `uv tool install git+https://github.com/<owner>/vigil@v<version>`.
+and reinstalls; `scripts/release.sh <version> --check` checks the version, the notes file and a clean main without installing. Each release is tagged `v<version>`; a
+second Mac installs with `uv tool install git+https://github.com/mcurses/vigil@v<version>`.
 
 Python 3.11 or newer; no dependencies outside the standard library. launchd runs the installed copy, never a
 checkout, so a `git pull` changes no job until you reinstall; `vigil --version` says when the checkout you stand in
@@ -60,7 +67,7 @@ writing a launchd agent (`launchctl load`, a plist copied, written, `plutil`ed o
 variable one passes it; what keeps a session from a hand-made job is the sentence, not the regex. No MCP server, no token, no state. Once per machine (per Claude profile):
 
 ```sh
-claude plugin marketplace add <path to this repo> && claude plugin install vigil@vigil
+claude plugin marketplace add mcurses/vigil@v0.7.61 && claude plugin install vigil@vigil
 ```
 
 ## The job file
