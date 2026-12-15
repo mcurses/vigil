@@ -11431,8 +11431,9 @@ class LeftoverTests(unittest.TestCase):
 
 
 class StoppingTests(unittest.TestCase):
-    """vigil stop and a job's removal end the processes its runs started, found by the run's marker: only those of
-    this user that started no earlier than the run their marker names, SIGTERM first, SIGKILL after the grace time
+    """vigil stop and a job's removal end the run's own tree only and name the processes its runs started outside it
+    (found by the run's marker); only `vigil stop --with-leftovers`, on a terminal, ends them: those of this user that
+    started no earlier than the run their marker names, SIGTERM first, SIGKILL after the grace time
     only to a pid whose start time still matches. Every signal goes to the fake kill (or, in one test, to a child the
     test started itself)."""
 
@@ -11497,37 +11498,73 @@ class StoppingTests(unittest.TestCase):
              "env": "VIGIL_PROJECT=demo VIGIL_JOB=other"},  # another job's
         ]))
 
-    def stop_out(self) -> str:
+    def stop_out(self, *flags, tty: bool = True) -> str:
         from vigil.cli import main
 
         out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            self.assertEqual(main(["stop", "shop/x"]), 0)
+        with contextlib.redirect_stdout(out), mock.patch.object(_config, "person_at_terminal", return_value=tty):
+            self.assertEqual(main(["stop", "shop/x", *flags]), 0)
         return out.getvalue()
 
     def stop_log(self) -> str:
         (log,) = (self.tmp / "state" / "shop" / "x" / "logs").glob("*-stop.log")
         return log.read_text()
 
-    def test_stop_says_what_it_ends_then_ends_only_the_jobs_processes(self):
-        from vigil import stopping
-
+    def test_a_plain_stop_ends_none_outside_the_runs_tree_and_names_them(self):
         self.stopped()
         out = self.stop_out()
         self.assertEqual(out.splitlines(), [
+            "shop/x: ends shop/x's run; 4 processes, its run's own tree is ended",
+            "shop/x: not running; left 4 processes its runs started outside the run's own tree running "
+            "(oldest pid 504, started " + out.split("oldest pid 504, started ")[1].split(",")[0] + ", python3 older.py); "
+            "`vigil stop --with-leftovers shop/x` on a terminal ends them"])
+        self.assertEqual(self.kills(), [])
+        log = self.stop_log()
+        self.assertIn(", python3 long.py --forever: left running\n", log)
+        self.assertNotIn("s3cret", log)
+        for pid in ("508", "509", "512", "505"):
+            self.assertNotIn(f"pid {pid}", log)
+
+    def test_with_leftovers_ends_them_on_a_terminal(self):
+        from vigil import stopping
+
+        self.stopped()
+        out = self.stop_out("--with-leftovers")
+        self.assertEqual(out.splitlines(), [
+            "shop/x: ends shop/x's run; 4 processes, its run's own tree is ended",
             "shop/x: ends 4 processes its runs started",
             f"shop/x: {stopping.HIDDEN}",
             "shop/x: not running; ended 4 processes vigil found by its marker (1 needed SIGKILL)"])
         self.assertEqual(self.kills(), ["-TERM 504", "-TERM 503", "-TERM 510", "-TERM 511", "-KILL 510"])
         log = self.stop_log()
-        self.assertIn("# vigil: ends 4 processes its runs started\n", log)
         self.assertIn(", python3 long.py --forever: SIGTERM: ended\n", log)
-        self.assertIn("# vigil: pid 510, started ", log)
         self.assertIn(", python3 stubborn.py: SIGTERM, still running after 0.6 s: SIGKILL\n", log)
         self.assertIn(", python3 reborn.py: SIGTERM: ended\n", log)
         self.assertNotIn("s3cret", log)
-        for pid in ("508", "509", "512", "505"):
-            self.assertNotIn(f"pid {pid}", log)
+
+    def test_with_leftovers_off_a_terminal_is_refused_in_one_line_and_stops_nothing(self):
+        from vigil.cli import main
+
+        self.stopped()
+        err, out = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out), \
+                mock.patch.object(_config, "person_at_terminal", return_value=False):
+            self.assertEqual(main(["stop", "shop/x", "--with-leftovers"]), 1)
+        self.assertEqual(err.getvalue(), "vigil: stop shop/x: --with-leftovers is for a person on a terminal; "
+                                         "nothing stopped\n")
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(self.kills(), [])
+        self.assertFalse((self.tmp / "state" / "shop" / "x" / "logs").exists())
+
+    def test_a_keepalive_stop_says_it_leaves_launchd_and_off_a_terminal_points_to_restart(self):
+        self.stopped(schedule={"keepalive": True})
+        self.assertIn("shop/x: takes shop/x out of launchd until `vigil apply`; 4 processes, its run's own tree is "
+                      "ended\n", self.stop_out())
+        self.assertNotIn("vigil restart", self.stop_out())
+        off = self.stop_out(tty=False)
+        self.assertIn("until `vigil apply`; 4 processes, its run's own tree is ended; to restart it onto new code "
+                      "instead, `vigil restart shop/x` leaves it installed\n", off)
+        self.assertEqual(self.kills(), [])
 
     def server_ps(self, run="R1"):
         """A server its run started (601, inside the run) and a terminal session the server started after the run
@@ -11547,8 +11584,8 @@ class StoppingTests(unittest.TestCase):
         self.assertEqual([(p["pid"], p["why"]) for p in found["spared"]], [(602, (
             "started after its run ended (e.g. inside a server the run started); listed, not ended"))])
         self.assertEqual(stopping.count(found), 1)
-        out = self.stop_out()
-        self.assertEqual(out.splitlines(), [
+        out = self.stop_out("--with-leftovers")
+        self.assertEqual(out.splitlines()[1:], [
             "shop/x: ends 1 process its runs started; spared 1 that started after their run ended (listed, not ended)",
             f"shop/x: {stopping.HIDDEN}",
             "shop/x: not running; ended 1 process vigil found by its marker; "
@@ -11602,10 +11639,13 @@ class StoppingTests(unittest.TestCase):
         self.assertEqual(stopping.ends_words(found), "ends 4 processes: 1 its run's own, 3 started by it")
         self.assertEqual(self.kills(), [])
 
-    def test_leaves_running_lists_and_ends_nothing(self):
+    def test_leaves_running_ends_nothing_even_with_leftovers(self):
         self.stopped(leaves_running=True)
-        out = self.stop_out()
-        self.assertEqual(out.splitlines(), [
+        self.assertEqual(self.stop_out().splitlines()[1].split(";")[0], "shop/x: not running")
+        self.assertEqual(self.kills(), [])
+        shutil.rmtree(self.tmp / "state" / "shop" / "x" / "logs")  # a stop in the same second names its log alike
+        out = self.stop_out("--with-leftovers")
+        self.assertEqual(out.splitlines()[1:], [
             "shop/x: 4 processes its runs started keep running (leaves_running = true): `vigil status -v` lists them",
             "shop/x: not running; 4 processes left running (leaves_running = true)"])
         self.assertEqual(self.kills(), [])
@@ -11614,7 +11654,8 @@ class StoppingTests(unittest.TestCase):
     def test_a_stop_with_nothing_more_than_the_job_says_what_it_said_before(self):
         state.write_spec(self.spec())
         os.environ["VIGIL_PS"] = str(_fake_ps(self.tmp, []))
-        self.assertEqual(self.stop_out(), "shop/x: not running\n")
+        self.assertEqual(self.stop_out(), "shop/x: ends shop/x's run; 0 processes, its run's own tree is ended\n"
+                                          "shop/x: not running\n")
         self.assertFalse((self.tmp / "state" / "shop" / "x" / "logs").exists())
 
     def test_a_kill_stand_in_outside_a_sandbox_signals_nothing(self):
@@ -11647,7 +11688,7 @@ class StoppingTests(unittest.TestCase):
             if child.poll() is None:
                 child.kill()
 
-    def test_a_removal_ends_them_and_says_it_in_the_apply_and_the_log(self):
+    def test_a_removal_names_them_and_ends_none_and_says_it_in_the_apply_and_the_log(self):
         from vigil import stopping
 
         self.stopped()
@@ -11655,18 +11696,20 @@ class StoppingTests(unittest.TestCase):
         backend.load("vigil.shop.x")
         done = applymod.execute(applymod.Plan([applymod.Change("remove", "shop", "x", "vigil.shop.x", "gone")]),
                                 ended_by="tick")
-        self.assertIn(f"processes shop/x  ended 4 processes vigil found by its marker (1 needed SIGKILL); "
-                      f"{stopping.HIDDEN}", done)
-        self.assertEqual(sorted(self.kills()), ["-KILL 510", "-TERM 503", "-TERM 504", "-TERM 510", "-TERM 511"])
+        (line,) = [d for d in done if d.startswith("processes")]
+        self.assertIn("shop/x  left 4 processes its runs started outside the run's own tree running (oldest pid 504, ",
+                      line)
+        self.assertTrue(line.endswith("python3 older.py); the job's log lists them by pid"))
+        self.assertEqual(self.kills(), [])
         log = self.stop_log()
         self.assertIn("removed at", log)
-        self.assertIn("# vigil: ends 4 processes its runs started\n", log)
+        self.assertIn(", python3 long.py --forever: left running\n", log)
 
     def test_a_replaced_job_says_how_many_of_its_earlier_processes_keep_running(self):
         self.stopped()
         begun = self.now
         self.assertEqual(applymod._kept_running({("shop", "x"): None}, begun),
-                         ["processes shop/x  4 processes from its earlier runs keep running; `vigil stop shop/x` ends them"])
+                         ["processes shop/x  4 processes from its earlier runs keep running; `vigil stop --with-leftovers shop/x` ends them"])
         self.assertEqual(self.kills(), [])
 
     def test_status_counts_a_jobs_processes_when_there_are_more_than_one(self):

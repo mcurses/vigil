@@ -1,4 +1,5 @@
-"""Ending the processes a job's runs started, at `vigil stop <job>` and when an apply or the tick removes the job.
+"""Ending the processes a job's runs started, at `vigil stop --with-leftovers <job>`; a plain `vigil stop` and the removal
+of a job (apply or the tick) end the run's own tree only and name the others.
 
 What counts as the job's process (`owned`): one that carries the job's marker (VIGIL_PROJECT and VIGIL_JOB, read by
 leftovers.read from one `ps -E`), runs as this user (its effective uid), and started no earlier than the run its
@@ -8,9 +9,10 @@ the job's. One that started after its run ended carries the marker only because 
 left running (a server's later children): it is `spared`, listed and never ended. Its identity is its pid with the start
 time ps reports (lstart): every signal goes to a pid whose start time was read again just before, and still matches.
 
-Ending (`end`): SIGTERM to each, then, after GRACE_S, SIGKILL to each that still runs with the same pid and start
-time. Never by name or pattern. One line per pid in the job's log. A job with leaves_running = true has its processes
-listed, never ended. Nothing else ends them: not apply replacing the job, not launchd restarting a keepalive.
+Ending (`end`, only with --with-leftovers): SIGTERM to each, then, after GRACE_S, SIGKILL to each that still runs with
+the same pid and start time. Never by name or pattern. One line per pid in the job's log. A job with leaves_running =
+true has its processes listed, never ended. Nothing else ends them: not a plain stop, not apply replacing or removing
+the job, not launchd restarting a keepalive.
 
 The marker is for listing and ending only. It is in each process's own environment, which anything running as this
 user can set, so no consent, trust or record decision may read it (tests: MarkerReadersTests).
@@ -268,28 +270,77 @@ def finish(spec: dict, found: dict, why: str, before: list[str] | None = None) -
     return said
 
 
-def stop(spec: dict, tell=None) -> str:
-    """`vigil stop <job>`: what it ends, said first (to `tell`, a person's terminal); then the run's own stop
-    (runner.stop_job) and the job's other processes."""
+def outside(found: dict) -> list[dict]:
+    """The job's marked processes outside its running run's own process tree (the run's process group): what a plain
+    stop or a removal leaves, and names; only `vigil stop --with-leftovers` ends them."""
+    own = found.get("own")
+    return [p for p in others(found) if not own or p.get("pgid") != own]
+
+
+def left_words(name: str, procs: list[dict], removed: bool = False) -> str | None:
+    """What a stop or removal left running, in one line: how many, the oldest, and the command that ends them."""
+    if not procs:
+        return None
+    oldest = min(procs, key=lambda p: (p["started"], p["pid"]))
+    how = ("the job's log lists them by pid" if removed else
+           f"`vigil stop --with-leftovers {name}` on a terminal ends them")
+    return (f"left {_n(len(procs))} its runs started outside the run's own tree running (oldest pid {oldest['pid']}, "
+            f"started {oldest['started']}, {_short(oldest['command'])}); {how}")
+
+
+def before_words(spec: dict, found: dict, person: bool) -> str:
+    """The one line a stop says before it acts: what it does to the job, and how many processes there are."""
+    from vigil import backend, runner
+
+    name = f"{spec['project']}/{spec['job']}"
+    n = count(found)
+    if runner.long_lived(spec["schedule"]):
+        line = f"takes {name} out of {backend.name()} until `vigil apply`; {_n(n)}, its run's own tree is ended"
+        if not person:
+            line += f"; to restart it onto new code instead, `vigil restart {name}` leaves it installed"
+        return line
+    return f"ends {name}'s run; {_n(n)}, its run's own tree is ended"
+
+
+def stop(spec: dict, tell=None, with_leftovers: bool = False, person: bool = False) -> str:
+    """`vigil stop <job>`: one line first, to `tell`, of what it does; then the run's own stop (runner.stop_job: the
+    wrapper and its process group; a keepalive job also out of launchd). Processes the job's runs started outside that
+    tree are named, not ended; `with_leftovers` (on a terminal only, the caller checks) ends them too."""
     from vigil import runner
 
     key = (spec["project"], spec["job"])
+    name = f"{spec['project']}/{spec['job']}"
     seen = owned([key])
     found = seen["jobs"][key]
-    first = ends_words(found, bool(spec.get("leaves_running")))
+    if tell:
+        tell(before_words(spec, found, person))
+    first = ends_words(found, bool(spec.get("leaves_running"))) if with_leftovers else None
     if first and tell:
         tell(first)
         if not spec.get("leaves_running"):
             tell(HIDDEN)
     said = runner.stop_job(spec)
-    more = finish(spec, found, "vigil stop", [first, HIDDEN] if first else [])
+    if with_leftovers:
+        more = finish(spec, found, "vigil stop", [first, HIDDEN] if first else [])
+    else:
+        left = _same(outside(found)) or []
+        more = left_words(name, left)
+        if more:
+            write_log(spec["project"], spec["job"], "vigil stop", [more, *(f"pid {p['pid']}, started {p['started']}, "
+                                                                          f"{_short(p['command'])}: left running"
+                                                                          for p in left)])
     if not seen["known"] and seen["why"] != leftovers.NOT_KNOWN_PLATFORM:
         more = f"the processes its runs started are {seen['why']}"
     return said + (f"; {more}" if more else "")
 
 
 def remove(spec: dict, found: dict) -> str | None:
-    """A job an apply or the tick removed: its processes as at a stop, the line a stop says first in its log."""
-    first = ends_words(found, bool(spec.get("leaves_running")))
-    more = finish(spec, found, "removed", [first, HIDDEN] if first else [])
-    return f"{more}; {HIDDEN}" if more and not spec.get("leaves_running") else more
+    """A job an apply or the tick removed: the processes its runs started are named, never ended (a removal ends the
+    run's own tree only, as launchd's unload does); the job's log lists them by pid."""
+    procs = _same(others(found)) or []
+    name = f"{spec['project']}/{spec['job']}"
+    said = left_words(name, procs, removed=True)
+    if said:
+        write_log(spec["project"], spec["job"], "removed", [said, *(f"pid {p['pid']}, started {p['started']}, "
+                                                                    f"{_short(p['command'])}: left running" for p in procs)])
+    return said

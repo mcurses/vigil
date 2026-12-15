@@ -968,7 +968,7 @@ def _execute(p: Plan, done: list[str]) -> list[str]:
 
             interp.remove_own(c.project, c.job)  # unloaded, so nothing runs on its own bundle any more
             done.append(f"{c.action:9} {c.project}/{c.job}  {c.detail}")
-            said = stopping.remove(old, found)  # its runs' processes, ended (or listed, with leaves_running)
+            said = stopping.remove(old, found)  # its runs' processes outside the run's tree, named, never ended
             if said:
                 done.append(f"{'processes':9} {c.project}/{c.job}  {said}")
     if replaced:
@@ -990,8 +990,8 @@ def _kept_running(replaced: dict, begun) -> list[str]:
             continue
         n, runs = len(before), {p["run"] for p in before}
         spec = state.read_spec(*key) or {}
-        how = ("leaves_running = true: `vigil stop` lists them" if spec.get("leaves_running")
-               else f"`vigil stop {key[0]}/{key[1]}` ends them")
+        how = ("leaves_running = true: `vigil stop` names them and ends none" if spec.get("leaves_running")
+               else f"`vigil stop --with-leftovers {key[0]}/{key[1]}` ends them")
         out.append(f"{'processes':9} {key[0]}/{key[1]}  {n} process{'es' if n != 1 else ''} from its earlier "
                    f"run{'s' if len(runs) > 1 else ''} keep{'s' if n == 1 else ''} running; {how}")
     return out

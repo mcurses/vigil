@@ -958,7 +958,7 @@ def cmd_status(args) -> int:
     for j in data["jobs"]:  # why the last run failed, in vigil's own words, when vigil knows it
         if j.get("cause") and (j["state"] in ("failing", "failed") or statusmod.asleep(j)):
             print(f"cause: {j['project']}/{j['job']}: {j['cause']}")
-    for line in _leftover_lines(data):  # processes earlier runs left running, out of reach of the group kill (vigil stop ends them)
+    for line in _leftover_lines(data):  # processes earlier runs left running, out of reach of the group kill (`vigil stop --with-leftovers` ends them)
         print(line)
     for j in data["jobs"]:  # a launcher an older vigil wrote (without the no-site flag, say): apply rewrites it
         if j.get("launcher"):
@@ -1553,8 +1553,13 @@ def cmd_stop(args) -> int:
 
     spec = _resolve_spec(args.job, args.file)
     name = f"{spec['project']}/{spec['job']}"
-    # what it ends is said first, and ended without a question: the person asked for the stop
-    print(f"{name}: {stopping.stop(spec, tell=lambda line: print(f'{name}: {line}', flush=True))}")
+    person = config.person_at_terminal()
+    if args.with_leftovers and not person:
+        print(f"vigil: stop {name}: --with-leftovers is for a person on a terminal; nothing stopped", file=sys.stderr)
+        return 1
+    # what it does is said first, and done without a question: the person (or a session) asked for the stop
+    print(f"{name}: " + stopping.stop(spec, tell=lambda line: print(f"{name}: {line}", flush=True),
+                                      with_leftovers=args.with_leftovers, person=person))
     return 0
 
 
@@ -1722,11 +1727,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("-n", type=int, default=1, help="show the last N runs")
     p.add_argument("--list", action="store_true", help="list log files")
     p.set_defaults(fn=cmd_logs)
-    p = with_file(sub.add_parser("stop", help="stop a job's current run and end the processes its runs started "
-                                              "(found by their marker; a job that leaves them running lists them); a "
-                                              "keepalive job is also unloaded, or launchd would restart it; vigil "
-                                              "apply brings it back"))
+    p = with_file(sub.add_parser("stop", help="stop a job's current run and end the run's own process tree; a "
+                                              "keepalive job is also unloaded, or launchd would restart it (vigil "
+                                              "apply brings it back); processes its runs started outside that tree "
+                                              "are named and left running"))
     p.add_argument("job", help="job name, or project/job")
+    p.add_argument("--with-leftovers", action="store_true",
+                   help="also end the processes its runs started outside the run's own tree (on a terminal only)")
     p.set_defaults(fn=cmd_stop)
     p = sub.add_parser("attach", help="join a kept session (an agent job with keepalive = true) on this terminal; "
                                       "Ctrl-\\ detaches and leaves it running",
