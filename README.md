@@ -1,5 +1,7 @@
 # vigil
 
+> main may be ahead of the last release; releases are the tagged versions (`v<version>`).
+
 Background jobs for a project, declared once in the repo, run only with your consent, and watched.
 
 A project lists its jobs in `vigil/jobs.toml`: plain scripts, always-on daemons, and Claude sessions on a timer, in one
