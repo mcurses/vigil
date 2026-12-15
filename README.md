@@ -910,3 +910,7 @@ In this order: what only vigil does comes first, sessions on a timer after.
 - Reading Claude's own report of a session's state where it gives one (docs/design/claude-state.md).
 - A reviewable list of what each job may do without asking, revocable per job.
 - Choosing the account with the most usage left.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

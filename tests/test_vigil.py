@@ -78,6 +78,8 @@ class LandscapeTests(unittest.TestCase):
         hits = []
         login = "m" + "ax"  # pieced together so this file does not match itself
         for f in files:
+            if f == "LICENSE":  # the MIT notice names the copyright holder; that is its purpose
+                continue
             text = (root / f).read_text(errors="replace")
             for pat in ("human:" + login, login + "/", "/Users/" + login, login.capitalize() + " ", "Stud" + "anski"):
                 if pat in text:
