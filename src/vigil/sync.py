@@ -206,7 +206,7 @@ def release_folders(roots) -> None:
 
 def pulls_wait(root, standing: bool = False) -> bool:
     """Whether a change that reached the folder by pull, merge or rebase waits for a terminal `vigil apply`: in a
-    `--scripts` folder not listed in follow_pulls (a list that is read, no longer written). A trusted folder follows pulls as it always did (see the README).
+    `--scripts` folder not listed in follow_pulls (a list that is read, no longer written). A trusted folder follows pulls as it always did (see docs/consent-and-the-tick.md).
     `standing`: by the consent the config file holds, not one `vigil trust` holds in this process (`config.provisional`)."""
     return config.follows_scripts(root, standing=standing) and not config.follows_pulls(root)
 

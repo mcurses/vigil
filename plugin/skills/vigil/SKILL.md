@@ -8,7 +8,7 @@ description: Give this Mac a background job through vigil instead of writing it 
 vigil is the one place this Mac's background work is declared, installed and watched. It renders launchd agents
 from a job file in the repo, keeps every run's record and log, shows what is late or failing, and sums what agent
 runs cost. A plist, a crontab line or a `nohup … &` written by hand is invisible to it and to the person who owns
-the machine: do not write one. `vigil --help` and the README (the vigil repo) are the reference; this page is the
+the machine: do not write one. `vigil --help`, the README and docs/ (the vigil repo) are the reference; this page is the
 short form.
 
 ## Give it a job

@@ -39,7 +39,7 @@ from pathlib import Path
 from vigil import config
 from vigil.termlook import Look, clean
 
-# The standing explanation of consent by folder: `vigil trust --help`, the README and `-v` say it, in these words.
+# The standing explanation of consent by folder: `vigil trust --help`, docs/consent-and-the-tick.md and `-v` say it, in these words.
 FOLDER_CONSENT = (
     "Consent goes by folder. Once you trust a folder, any commit to it, now and later and by anyone who can commit "
     "there (a collaborator's commit you pull, a session working in the folder), can add or change a job that runs code "
