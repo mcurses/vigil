@@ -79,6 +79,8 @@ anything into it.
 
 ### Allowing a wake check
 
+*From 0.7.62, not yet released.*
+
 A wake check is a command the tick runs as you. `oncall add` keeps the one you read on its screen.
 
 An on-call session that an older vigil added off a terminal (`oncall add --yes`) runs its wake check only when its

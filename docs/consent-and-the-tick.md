@@ -71,6 +71,8 @@ terminal. Consent stays by folder, exactly as for unattended agent sessions.
 
 ## Three kinds of consent
 
+*From 0.7.62, not yet released.*
+
 A folder is in one of three states, each a list in the local config (see [config](config.md)), written only by `vigil trust`:
 
 | Consent | Written by | The tick follows the folder's commits for | Not without your `vigil apply` on a terminal |
@@ -113,6 +115,8 @@ its kind, never by the commit's author field, which anyone can set:
 - It is a guard against a pull you did not look at, not against someone working against you on this Mac.
 
 ## What consent protects, honestly
+
+*From 0.7.62, not yet released.*
 
 - Consent decides which folder's commits may change what runs as you.
 - It does not stop someone with commit rights there (their commit, once here, is yours), nor a session on this Mac that edits vigil's files (the config, the state folder).

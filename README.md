@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/icon-1024.png" width="128" alt="">
+  <img src="assets/icon-1024.png" width="128" alt="vigil's icon">
   <h1>vigil</h1>
   <p><strong>Background jobs for a project, declared once in the repo, run only with your consent, and watched.</strong></p>
 </div>
@@ -36,10 +36,6 @@ uv tool install git+https://github.com/mcurses/vigil@v0.7.61   # the last releas
 
 From a checkout, `uv tool install .` installs what is checked out: check out a release tag first (`git checkout
 v0.7.61`), since main may be ahead of the last release. After a version bump: `uv tool install --reinstall .`.
-
-Known limits of 0.7.61: what decides which jobs run is kept in vigil's state folder, which any program running as you
-can write; a session running as you that edits it can change what runs without your yes. The next release moves those
-records to the config folder that `vigil protect` guards.
 
 The Claude Code plugin is optional. Once per machine (per Claude profile):
 
@@ -94,6 +90,14 @@ Every field is in [docs/job-file.md](docs/job-file.md).
 
 vigil is at 0.7. Releases are tagged, and each has notes in [docs/releases](docs/releases). Fields have been retired
 between releases, and the notes say so.
+
+The docs on main may describe behaviour not yet released; such a section says so in its first line. The docs of the
+last release: [v0.7.61](https://github.com/mcurses/vigil/tree/v0.7.61).
+
+Known limits of 0.7.61: what decides which jobs run is kept in vigil's state folder, which any program running as you
+can write; a session running as you that edits it can change what runs without your yes. The next release moves those
+records to the config folder that `vigil protect` guards.
+
 
 Not built yet, in this order:
 

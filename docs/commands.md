@@ -179,6 +179,8 @@ What it refuses, unless you pass `--force`:
 
 ### vigil stop
 
+*From 0.7.62, not yet released.*
+
 It says first, in one line, what it does (``takes shop/x out of launchd until `vigil start shop/x`; 3 processes``).
 
 - It stops the current run and its own process tree: the wrapper's process group, and for an agent job also its Claude session.
@@ -193,12 +195,16 @@ It says first, in one line, what it does (``takes shop/x out of launchd until `v
 
 ### vigil start
 
+*From 0.7.62, not yet released.*
+
 - It is the counterpart of a stop: it clears the stop and loads the installed job again, when its launch agent and launcher are the ones vigil recorded. It grants nothing new.
 - Off a terminal it clears only a stop a session made. A person's stop names the terminal command.
 - A job file changed since the apply is named, and `vigil apply` records it.
 - A terminal `vigil apply` in the folder ends a stop too.
 
 ### vigil restart
+
+*From 0.7.62, not yet released.*
 
 - It puts a keepalive job onto its installed code again: it ends the run's own process tree only, leaves the job installed and loaded, and launchd starts it within its restart delay.
 - It works off a terminal too, wherever the installed job is the one vigil recorded. An edited launch agent or launcher is refused and `vigil apply` named.

@@ -1,5 +1,7 @@
 # The consent gate
 
+*From 0.7.62, not yet released.*
+
 Every command and every tick path that loads, reloads, removes, starts or stops a job, or writes a record that stands
 for a yes, asks one function: `vigil.gate.check(act, ...)`. It answers one of two things:
 
