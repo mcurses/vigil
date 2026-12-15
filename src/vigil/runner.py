@@ -1053,6 +1053,12 @@ def stop_job(spec: dict) -> str:
     return _stop_wrapper(spec)
 
 
+def restart_job(spec: dict) -> str:
+    """`vigil restart`: end the run's own process tree (the wrapper and its process group, no marker sweep) and leave
+    the job installed and loaded, so launchd starts it again within its restart delay, as the installed spec says."""
+    return _stop_wrapper(spec) + "; launchd starts it again within its restart delay"
+
+
 def _stop_agent_leftovers(spec: dict, hb: dict) -> str | None:
     """A dead agent wrapper leaves its Claude session running until something stops it: stop the session this job's
     heartbeat recorded, under the job's profile. Returns what was done, or None when there was nothing recorded.

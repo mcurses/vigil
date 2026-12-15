@@ -1563,6 +1563,19 @@ def cmd_stop(args) -> int:
     return 0
 
 
+def cmd_restart(args) -> int:
+    """`vigil restart <job>`: a keepalive job onto its installed code again: its run's own process tree ends, the job
+    stays installed and loaded, and launchd starts it within its restart delay. It grants nothing (launchd restarts
+    what it already holds), so it runs off a terminal too."""
+    spec = _resolve_spec(args.job, args.file)
+    name = f"{spec['project']}/{spec['job']}"
+    if not runner.long_lived(spec["schedule"]):
+        print(f"vigil: restart {name}: not a keepalive job; `vigil run {name}` starts a run now", file=sys.stderr)
+        return 1
+    print(f"{name}: {runner.restart_job(spec)}")
+    return 0
+
+
 def checkout_version(start: Path | None = None) -> str | None:
     """The version in a vigil checkout's pyproject.toml at or above the working directory, if any."""
     import tomllib
@@ -1735,6 +1748,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--with-leftovers", action="store_true",
                    help="also end the processes its runs started outside the run's own tree (on a terminal only)")
     p.set_defaults(fn=cmd_stop)
+    p = with_file(sub.add_parser("restart", help="a keepalive job onto its installed code again: end its run's own "
+                                                 "process tree and let launchd start it; it stays installed"))
+    p.add_argument("job", help="job name, or project/job")
+    p.set_defaults(fn=cmd_restart)
     p = sub.add_parser("attach", help="join a kept session (an agent job with keepalive = true) on this terminal; "
                                       "Ctrl-\\ detaches and leaves it running",
                        description="Exits 0 on a detach and 3 when the session ended while attached; 1, with one line "

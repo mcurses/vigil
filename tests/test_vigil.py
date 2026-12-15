@@ -11658,6 +11658,38 @@ class StoppingTests(unittest.TestCase):
                                           "shop/x: not running\n")
         self.assertFalse((self.tmp / "state" / "shop" / "x" / "logs").exists())
 
+    def restart_run(self, tty: bool):
+        from vigil.cli import main
+
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch.object(_config, "person_at_terminal", return_value=tty):
+            code = main(["restart", "shop/x"])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_restart_ends_the_runs_own_tree_only_and_leaves_the_job_loaded_off_a_terminal_too(self):
+        self.stopped(schedule={"keepalive": True})
+        backend.write_installed("vigil.shop.x", backend.render(self.spec(schedule={"keepalive": True})))
+        backend.load("vigil.shop.x")
+        for tty in (True, False):
+            with mock.patch.object(runner, "_stop_wrapper", return_value="stopped") as wrapper, \
+                    mock.patch.object(backend, "unload") as unload:
+                code, out, err = self.restart_run(tty)
+            self.assertEqual((code, err), (0, ""))
+            self.assertEqual(out, "shop/x: stopped; launchd starts it again within its restart delay\n")
+            wrapper.assert_called_once()
+            unload.assert_not_called()  # it stays loaded: launchd starts it
+        self.assertEqual(self.kills(), [])  # no marker sweep: the processes its runs started outside the tree stay
+        self.assertFalse((self.tmp / "state" / "shop" / "x" / "logs").exists())
+
+    def test_restart_of_a_job_that_is_not_keepalive_is_refused_in_one_line(self):
+        self.stopped()
+        with mock.patch.object(runner, "_stop_wrapper") as wrapper:
+            code, out, err = self.restart_run(False)
+        self.assertEqual((code, out), (1, ""))
+        self.assertEqual(err, "vigil: restart shop/x: not a keepalive job; `vigil run shop/x` starts a run now\n")
+        wrapper.assert_not_called()
+
     def test_a_kill_stand_in_outside_a_sandbox_signals_nothing(self):
         from vigil import stopping
 
