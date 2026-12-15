@@ -1716,7 +1716,8 @@ class ApplyTests(unittest.TestCase):
             out = io.StringIO()
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()), mock.patch("vigil.gate._consent", return_value="trusted_roots"):
                 self.assertEqual(main(["apply", "-f", f, "--yes", "--from-checkout", "-v"]), 0)
-            self.assertIn(f"launchers: each imports vigil from {backend.package_root()}, in the git working tree", out.getvalue())
+            # the screen wraps at its own width, so a long checkout path breaks the line: compare with the wrapping undone
+            self.assertIn(f"launchers: each imports vigil from {backend.package_root()}, in the git working tree", " ".join(out.getvalue().split()))
         self.assertIsNotNone(state.read_spec("demo", "tick"))
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -15737,7 +15738,8 @@ class ConsentScreenTests(unittest.TestCase):
         for hidden in ("launchers:", "launchd agent changes", "<integer>"):
             self.assertNotIn(hidden, text)
         text = self.apply(d, "-v")
-        for want in ("  launchers: each imports vigil from ", "  tick ─", "      launchd agent changes; changed schedule: every 1h -> every 3h",
+        self.assertIn("launchers: each imports vigil from ", " ".join(text.split()))  # the screen wraps it after "from" on a long path
+        for want in ("  tick ─", "      launchd agent changes; changed schedule: every 1h -> every 3h",
                      "      every 3h, owner role:dev, runs /bin/sh tick.sh", "      - <integer>3600</integer>",
                      "      + <integer>10800</integer>", "  ✓ ~/code/shop  1 change loaded"):
             self.assertIn(want, text)
