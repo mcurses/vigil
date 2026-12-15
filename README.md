@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="assets/icon-1024.png" width="128" alt="vigil's icon">
+  <img src="assets/readme-icon.png" width="128" alt="vigil's icon">
   <h1>vigil</h1>
   <p><strong>Background jobs for a project, declared once in the repo, run only with your consent, and watched.</strong></p>
 </div>
