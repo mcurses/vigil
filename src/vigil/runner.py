@@ -753,6 +753,10 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             hold = hold if needs in ("apply", "trust") else None  # only the refusals set above wait for a person
             log.write(f"# vigil: {error}\n")
             result, code = "failed", 1
+        except Exception as e:  # backstop: no later step may lose the run's record
+            error = " ".join(f"unexpected {type(e).__name__}: {e}".split())[:300]
+            log.write(f"# vigil: {error}\n")
+            result, code = "failed", 1
         finally:
             for s, h in old.items():
                 signal.signal(s, h)

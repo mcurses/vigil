@@ -676,8 +676,13 @@ def stop_session(claude_id: str, env: dict, spec: dict | None = None) -> tuple[i
     """Ask Claude to stop a session. Returns (exit status, its text); the caller says so when it is not 0."""
     if not isinstance(claude_id, str) or not SESSION_ID.fullmatch(claude_id) or claude_id.startswith("-"):
         raise AgentError(f"not a session id: {str(claude_id)[:40]!r}; refused to pass it to claude stop")
-    res = subprocess.run([claude_bin(spec), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
-                         stdin=subprocess.DEVNULL)
+    try:
+        res = subprocess.run([claude_bin(spec), "stop", claude_id], env=env, capture_output=True, text=True, timeout=60,
+                             stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:  # a loaded machine: the caller records "could not stop" and the next run retries
+        return 124, "claude stop did not answer within 60 s"
+    except OSError as e:
+        return 124, f"claude stop could not run: {e}"
     return res.returncode, (res.stderr.strip() or res.stdout.strip())
 
 
