@@ -10179,6 +10179,49 @@ class AgentRunTests(unittest.TestCase):
         self.assertFalse(hb["session_unstopped"])
         self.assertIn("session abcd0001 stopped", Path(hb["last_log"]).read_text())
 
+    def _runs_rows(self):
+        path = state.job_dir("demo", "daily") / "runs.jsonl"
+        return [json.loads(l) for l in path.read_text().splitlines()]
+
+    def test_a_claude_stop_that_hangs_is_a_failed_stop_not_a_lost_run(self):
+        """`claude stop` that does not answer in 60 s (a loaded machine) raised out of the run, so no run row was
+        written and the heartbeat stayed "running". It reads as a stop that did not work: logged, tried again next run."""
+        import subprocess
+
+        from vigil import agent
+        real = subprocess.run
+
+        def hanging(argv, *a, **kw):
+            if argv[1:2] == ["stop"]:
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout"))
+            return real(argv, *a, **kw)
+
+        state.write_spec(self.spec())
+        with mock.patch.object(agent.subprocess, "run", hanging):
+            self.assertEqual(agent.stop_session("0f2f844e", dict(os.environ)), (124, "claude stop did not answer within 60 s"))
+            self.assertEqual(runner.run_job(self.spec(), "launchd"), 0)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertNotEqual(hb["state"], "running")
+        self.assertTrue(hb["session_unstopped"])
+        self.assertIn("could not stop session abcd0000: claude stop did not answer within 60 s",
+                      Path(hb["last_log"]).read_text())
+        self.assertEqual(len(self._runs_rows()), 1)
+
+    def test_an_unexpected_error_after_the_session_started_is_a_failed_run_row(self):
+        """The backstop: whatever raises after the session started, the run is recorded as failed with the error's
+        one line and the heartbeat is not left "running"."""
+        from vigil import agent
+        state.write_spec(self.spec())
+        with mock.patch.object(agent, "stop_session", side_effect=RuntimeError("boom\nsecond line")):
+            self.assertEqual(runner.run_job(self.spec(), "launchd"), 1)
+        rows = self._runs_rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["result"], "failed")
+        self.assertIn("boom second line", rows[0]["error"])
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertNotEqual(hb["state"], "running")
+        self.assertEqual(hb["last_result"], "failed")
+
     def test_a_forged_session_id_is_cleared_not_stopped(self):
         """The security critic, 2026-11-26, finding 2, and 2026-11-27, findings 2 and 3: the retry stops a recorded
         session only when the listing shows it as this job's own (background, named "vigil demo/daily"), working;
