@@ -651,6 +651,22 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
 
     old = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
     info: dict = {}
+
+    def stop_started() -> None:
+        """Stop the session this run started, once; when Claude does not stop it, the next run tries again."""
+        if not info.get("claude_id") or "session_id" in extra:
+            return
+        extra["session_id"] = info["claude_id"]
+        try:
+            stopped, said = agent.stop_session(info["claude_id"], env, spec)
+        except Exception as e:  # an error here must neither lose the record nor clear the flag
+            stopped, said = 1, f"unexpected {type(e).__name__}: {e}"
+        if stopped == 0:
+            log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
+        else:
+            log.write(f"# vigil: could not stop session {info['claude_id']}: {said or 'exit ' + str(stopped)}; "
+                      "the next run tries again\n")
+            extra["session_unstopped"] = True
     extra: dict = {"kind": "agent", "profile": account, "model": spec["agent"].get("model")}
     result, code, error, needs, hold = "failed", 1, None, None, None
     with private_open(log_path, "w") as log:
@@ -697,14 +713,7 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
                 elif error and error.startswith("the session could not reach the API"):
                     log.write("# vigil: the session's last reply is an API connection error and it has gone quiet, "
                               "stopping it\n")
-                stopped, said = agent.stop_session(info["claude_id"], env, spec)
-                if stopped == 0:
-                    log.write(f"# session {info['claude_id']} stopped; its conversation stays: claude attach {info['claude_id']}\n")
-                else:
-                    log.write(f"# vigil: could not stop session {info['claude_id']}: {said or 'exit ' + str(stopped)}; "
-                              "the next run tries again\n")
-                    extra["session_unstopped"] = True
-                extra["session_id"] = info["claude_id"]
+                stop_started()
                 if info.get("session_uuid"):
                     tpath = claudefiles.transcript_path(info["profile"], spec["cwd"], info["session_uuid"])
                     state.update_heartbeat(project, job, transcript=str(tpath))  # the session may have moved (worktree)
@@ -753,10 +762,12 @@ def _run_agent_locked(spec: dict, trigger: str, jdir: Path) -> int:
             hold = hold if needs in ("apply", "trust") else None  # only the refusals set above wait for a person
             log.write(f"# vigil: {error}\n")
             result, code = "failed", 1
+            stop_started()
         except Exception as e:  # backstop: no later step may lose the run's record
             error = " ".join(f"unexpected {type(e).__name__}: {e}".split())[:300]
             log.write(f"# vigil: {error}\n")
             result, code = "failed", 1
+            stop_started()  # a session started before the error must not run on unstopped
         finally:
             for s, h in old.items():
                 signal.signal(s, h)

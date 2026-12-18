@@ -9863,18 +9863,37 @@ class AgentRunTests(unittest.TestCase):
 
     def test_an_unexpected_error_after_the_session_started_is_a_failed_run_row(self):
         """The backstop: whatever raises after the session started, the run is recorded as failed with the error's
-        one line and the heartbeat is not left "running"."""
+        one line and the heartbeat is not left "running". The security critic, 2026-12-18, finding 1: the session the run
+        started is stopped all the same, so it does not run on with the job's permissions and no timeout."""
         from vigil import agent
         state.write_spec(self.spec())
-        with mock.patch.object(agent, "stop_session", side_effect=RuntimeError("boom\nsecond line")):
+        real_stop = agent.stop_session
+        with mock.patch.object(agent, "wait", side_effect=OSError(28, "No space left on device\nsecond line")), \
+                mock.patch.object(agent, "stop_session", side_effect=real_stop) as stop:
             self.assertEqual(runner.run_job(self.spec(), "launchd"), 1)
+        self.assertEqual([c.args[0] for c in stop.call_args_list], ["abcd0000"])
         rows = self._runs_rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["result"], "failed")
-        self.assertIn("boom second line", rows[0]["error"])
+        self.assertIn("No space left on device second line", rows[0]["error"])
         hb = state.read_heartbeat("demo", "daily")
         self.assertNotEqual(hb["state"], "running")
         self.assertEqual(hb["last_result"], "failed")
+        self.assertFalse(hb.get("session_unstopped"))
+
+    def test_a_stop_that_raises_after_an_unexpected_error_leaves_the_session_for_the_next_run(self):
+        """When the stop itself fails after an unexpected error, the run is still recorded and flags its session, so
+        the next run asks Claude to stop it before starting another."""
+        from vigil import agent
+        state.write_spec(self.spec())
+        with mock.patch.object(agent, "wait", side_effect=OSError(28, "No space left on device")), \
+                mock.patch.object(agent, "stop_session", side_effect=RuntimeError("boom")):
+            self.assertEqual(runner.run_job(self.spec(), "launchd"), 1)
+        self.assertEqual(len(self._runs_rows()), 1)
+        hb = state.read_heartbeat("demo", "daily")
+        self.assertTrue(hb["session_unstopped"])
+        self.assertEqual(hb["session_id"], "abcd0000")
+        self.assertIn("could not stop session abcd0000: unexpected RuntimeError: boom", Path(hb["last_log"]).read_text())
 
     def test_a_forged_session_id_is_cleared_not_stopped(self):
         """The security critic, 2026-11-26, finding 2, and 2026-11-27, findings 2 and 3: the retry stops a recorded
