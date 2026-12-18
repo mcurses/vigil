@@ -11002,6 +11002,7 @@ class OncallTests(unittest.TestCase):
             self.assertEqual(cli.main(["oncall", "list", "--json"]), 0)
         rows = json.loads(out.getvalue())["jobs"]
         self.assertEqual([(r["name"], r["folder"], r["mode"]) for r in rows], [("mail", str(self.shop.resolve()), "manual")])
+        self.assertLessEqual({"transcript", "started_by", "host", "state", "since"}, set(rows[0]))  # meum's rows read these
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(cli.main(["oncall", "remove", "mail"]), 1)  # its yes was given on a terminal
         with mock.patch.object(config, "person_at_terminal", return_value=True), \

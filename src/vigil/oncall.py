@@ -376,7 +376,10 @@ def rows() -> list[dict]:
                     "wake_check": raw.get("wake_check"), "sleep_after": raw.get("sleep_after"),
                     "installed": name in installed,
                     "state": kept.get("state") or ("installed" if name in installed else "not installed"),
-                    "since": kept.get("since"), "attach": f"vigil attach {PROJECT}/{name}"})
+                    "since": kept.get("since"), "attach": f"vigil attach {PROJECT}/{name}",
+                    # the kept session's own fields, so a list reader (meum's on-call rows) needs no second call
+                    "transcript": kept.get("transcript"), "started_by": kept.get("started_by"),
+                    "host": kept.get("host")})
     return out
 
 
