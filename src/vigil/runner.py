@@ -569,8 +569,14 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
             current_start=state.iso(start), run_id=log_path.stem,
         )
 
+        stopping: list[int] = []
+
         def on_signal(signum, _frame):
-            raise _Stop(signum)
+            # once: a second signal while the group is being ended (launchd repeats its SIGTERM) must not escape the
+            # handler below and lose the run's record
+            if not stopping:
+                stopping.append(signum)
+                raise _Stop(signum)
 
         old = {s: signal.signal(s, on_signal) for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
         result, code, error = "ok", 0, None
@@ -578,6 +584,7 @@ def _run_locked(spec: dict, trigger: str, jdir: Path) -> int:
             code = proc.wait(timeout=timeout)
             result = "ok" if code == 0 else "failed"
         except subprocess.TimeoutExpired:
+            stopping.append(0)  # already ending it: a signal now changes nothing
             log.write(f"\n# vigil: timeout after {timeout}s, stopping the process group\n")
             log.flush()
             _terminate(proc)

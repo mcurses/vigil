@@ -12449,6 +12449,27 @@ class RunnerTests(unittest.TestCase):
         time.sleep(0.2)
         self.assertFalse(runner._alive(gpid))
 
+    def test_a_second_stop_signal_while_stopping_keeps_the_record(self):
+        """vinea's maintainer, 2026-12-21: launchd repeats its SIGTERM while the wrapper waits for the group to end; the
+        second signal escaped the handler, the wrapper exited 1 with a traceback and, once, wrote no run record."""
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
+        ready = self.tmp / "ready"
+        state.write_spec(self.spec(["/bin/sh", "-c", f"trap '' TERM; touch {ready}; sleep 30"]))
+        wrapper = subprocess.Popen([sys.executable, "-m", "vigil", "_run", "demo", "j"], env=env,
+                                   stderr=subprocess.PIPE, text=True)
+        for _ in range(100):
+            if ready.exists():
+                break
+            time.sleep(0.05)
+        wrapper.send_signal(signal.SIGTERM)
+        time.sleep(0.3)  # the wrapper now waits out the grace for a group that ignores SIGTERM
+        wrapper.send_signal(signal.SIGTERM)
+        _, err = wrapper.communicate(timeout=30)
+        self.assertEqual(wrapper.returncode, runner.EXIT_STOPPED, err)
+        self.assertNotIn("Traceback", err)
+        rows = [json.loads(l) for l in (state.job_dir("demo", "j") / "runs.jsonl").read_text().splitlines()]
+        self.assertEqual([r["result"] for r in rows], ["stopped"])
+
     def test_no_overlap_skips_second_run(self):
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
         state.write_spec(self.spec(["/bin/sleep", "3"]))
