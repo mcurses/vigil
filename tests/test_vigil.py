@@ -7928,7 +7928,7 @@ if "--bg" in args:
         sub = t.with_suffix("") / "subagents"
         sub.mkdir(parents=True, exist_ok=True)
         (sub / "agent-x.jsonl").write_text(msg("s1", "claude-haiku-5-5", 11, "sub done", True))
-    if mode in ("bg_wait", "idle_over", "idle_start"):  # the turn ended (bg_wait: waiting on its own Bash task)
+    if mode in ("bg_wait", "idle_over", "idle_start", "idle_blocked"):  # the turn ended (bg_wait: waiting on its own Bash task)
         with open(t, "a") as f:
             if mode == "bg_wait":
                 f.write(json.dumps({{"type": "user", "toolUseResult": {{"backgroundTaskId": "btask1"}}}}) + "\n")
@@ -7983,9 +7983,10 @@ elif args[:1] == ["agents"]:
         if mode == "denied":  # it gives up: ended, failed
             out.append({{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "failed"}})
             continue
-        if mode in ("bg_wait", "idle_over", "idle_start", "ghost"):
+        if mode in ("bg_wait", "idle_over", "idle_start", "ghost", "idle_blocked"):
             item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "pid": 4242,
-                     "status": "busy" if mode == "bg_wait" else "idle", "state": "working"}}
+                     "status": "busy" if mode == "bg_wait" else "idle",
+                     "state": "blocked" if mode == "idle_blocked" else "working"}}
             if mode == "ghost":
                 item = {{"id": sid, "kind": "background", "sessionId": s["uuid"], "cwd": s["cwd"], "state": "working"}}
             if s["stopped"]:
@@ -8743,6 +8744,18 @@ class AgentRunTests(unittest.TestCase):
         # idle/working without the turn's end in the transcript is a session that is starting, not done
         self.mode("idle_start")
         self.assertEqual(runner.run_job(self.spec(timeout=1), "launchd"), 124)
+
+    def test_a_finished_turn_listed_as_idle_blocked_is_done_not_a_prompt(self):
+        # Claude Code 2.1.358 lists a session whose turn is over as idle/blocked, with a process and no waitingFor
+        self.mode("idle_blocked")
+        os.environ["VIGIL_BLOCKED_GRACE_S"] = "0"
+        try:
+            self.assertEqual(runner.run_job(self.spec(timeout=20), "launchd"), 0)
+            hb = state.read_heartbeat("demo", "daily")
+            self.assertEqual(hb["last_result"], "ok")
+            self.assertNotIn("sits on a prompt", Path(hb["last_log"]).read_text())
+        finally:
+            os.environ.pop("VIGIL_BLOCKED_GRACE_S", None)
 
     def test_a_session_without_process_or_transcript_never_started(self):
         self.mode("ghost")

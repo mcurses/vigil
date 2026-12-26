@@ -998,8 +998,12 @@ def _turn_state_cached(tp: Path) -> tuple[bool, set[str]]:
 
 def _idle_and_over(item: dict, tp: Path | None) -> bool:
     """Idle, its turn over and no background task open: done, though the listing still says working.
-    A session that just started is idle/working for a moment too; it has no turn_duration yet, so it is not done."""
-    if item.get("status") != "idle" or item.get("state") not in (None, "working") or tp is None:
+    A session that just started is idle/working for a moment too; it has no turn_duration yet, so it is not done.
+    Claude Code 2.1.358 lists a finished turn as idle/blocked with a process and nothing it waits for (seen
+    2026-12-26): that is waiting for the next prompt, not a dialog; a dialog comes mid-turn, before turn_duration."""
+    if item.get("status") != "idle" or tp is None:
+        return False
+    if item.get("state") not in (None, "working") and not (item.get("state") == "blocked" and not item.get("waitingFor")):
         return False
     over, open_tasks = _turn_state_cached(tp)
     return over and not open_tasks
