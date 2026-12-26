@@ -12463,7 +12463,7 @@ class RunnerTests(unittest.TestCase):
         self.assertFalse(runner._alive(gpid))
 
     def test_a_second_stop_signal_while_stopping_keeps_the_record(self):
-        """vinea's maintainer, 2026-12-21: launchd repeats its SIGTERM while the wrapper waits for the group to end; the
+        """Launchd repeats its SIGTERM while the wrapper waits for the group to end; the
         second signal escaped the handler, the wrapper exited 1 with a traceback and, once, wrote no run record."""
         env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1] / "src"))
         ready = self.tmp / "ready"
