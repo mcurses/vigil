@@ -13139,6 +13139,22 @@ class GuardTests(unittest.TestCase):
                     "man crontab", "vigil apply", "echo 'the crontabs of old'", "git log"):
             self.assertIsNone(self.run_guard(cmd), cmd)
 
+    def test_reading_a_launch_agent_passes_whatever_else_the_input_holds(self):
+        """A verb inside another word ("rm" in permission_mode, "vi" in a cwd) or a reading command is no write."""
+        def run(command: str) -> dict | None:
+            res = subprocess.run(["/bin/sh", str(self.SCRIPT)], capture_output=True, text=True, timeout=10,
+                                 input=json.dumps({"permission_mode": "auto", "cwd": "/Users/ann/code/vigil",
+                                                   "tool_name": "Bash", "tool_input": {"command": command}}))
+            return json.loads(res.stdout) if res.stdout.strip() else None
+        for cmd in ("ls ~/Library/LaunchAgents", "cat ~/Library/LaunchAgents/com.x.plist",
+                    "grep -l shop ~/Library/LaunchAgents/*.plist", "plutil -p ~/Library/LaunchAgents/com.x.plist",
+                    "echo see ~/Library/LaunchAgents"):
+            self.assertIsNone(run(cmd), cmd)
+        for cmd in ("sed -i '' s/a/b/ ~/Library/LaunchAgents/com.x.plist", "echo x > ~/Library/LaunchAgents/com.x.plist",
+                    "rm ~/Library/LaunchAgents/com.x.plist", "touch ~/Library/LaunchAgents/com.x.plist",
+                    "cd /tmp && mv x.plist ~/Library/LaunchAgents/"):
+            self.assertIsNotNone(run(cmd), cmd)
+
     def test_off_per_install(self):
         self.assertIsNone(self.run_guard("crontab -e", {"VIGIL_GUARD": "off"}))
         self.assertIsNotNone(self.run_guard("crontab -e", {"VIGIL_GUARD": "on"}))
