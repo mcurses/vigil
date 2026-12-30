@@ -9506,6 +9506,26 @@ class AgentRunTests(unittest.TestCase):
                 self.assertNotIn("held by the tick", hb.get("last_error") or "")
                 self.assertEqual(spec, state.read_spec("demo", "daily"))  # nothing recorded: no commit holds it
 
+    def test_a_changed_claude_local_md_does_not_lift_the_scripts_only_hold_on_a_committed_brief(self):
+        """The security critic, 2026-12-30, finding 1: in a folder trusted for scripts only, a committed change to an
+        agent job's brief waits for the person; a changed CLAUDE.local.md beside it hid that hold (the plan stops at
+        the local one), and the run went on with the new brief. It is refused, as with the local file unchanged."""
+        for local_changed in (False, True):
+            with self.subTest(local_changed=local_changed):
+                self._fresh_repo()
+                self._write(".gitignore", "CLAUDE.local.md\n")
+                self._write("CLAUDE.local.md", "as applied\n")
+                spec = self._applied_repo("acceptEdits")
+                (self.tmp / "config.toml").write_text(f'follow_scripts = ["{self.repo}"]\n')
+                (self.repo / "brief.md").write_text("a new brief\n")
+                self._git("commit", "-qam", "change the brief")
+                if local_changed:
+                    self._write("CLAUDE.local.md", "changed after apply\n")
+                self.assertEqual(runner.run_job(spec, "launchd"), 1)
+                self.assertFalse((self.tmp / "calls.log").exists())  # no session started
+                self.assertEqual(spec, state.read_spec("demo", "daily"))
+                self.assertIn("script jobs only", state.read_heartbeat("demo", "daily")["last_error"])
+
     def test_a_hook_script_at_an_instruction_path_is_not_recorded_by_the_fire(self):
         """The security review of 2026-11-17, seventh run, finding 1: the fire recorded committed files by path text
         (any CLAUDE.md, any path under .claude/rules/), so a hook's script there, changed and committed, ran in

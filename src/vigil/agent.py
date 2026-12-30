@@ -396,9 +396,13 @@ def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None
     mine = next((c for c in plan.changes if (c.project, c.job) == (spec["project"], spec["job"])), None)
     conflicts = [c for c in plan.changes if c.action == "conflict"]
     # a local file only (CLAUDE.local.md, local settings) is no refusal here: the tick never records one, and
-    # `tolerable_drift` refuses it in bypassPermissions and dontAsk, while other modes run with the note (0.7.15, 0.7.17)
-    if mine is not None and mine.action == "conflict" and mine.held and not mine.local:
-        return None, [], f"held by the tick: {mine.detail}; approve with `vigil apply` in {root}"
+    # `tolerable_drift` refuses it in bypassPermissions and dontAsk, while other modes run with the note (0.7.15, 0.7.17).
+    # In a scripts-only folder the local hold hides the stronger one (the plan stops at it, `sync.scoped` never adds
+    # the scripts-only reason), so there it still refuses, as before
+    if mine is not None and mine.action == "conflict" and mine.held and (not mine.local or config.follows_scripts(root)):
+        also = ("; in a folder whose consent covers script jobs only (`vigil trust --scripts`) an agent job's committed "
+                "brief, CLAUDE.md or rule changes wait for it too") if mine.local else ""
+        return None, [], f"held by the tick: {mine.detail}{also}; approve with `vigil apply` in {root}"
     if conflicts or mine is None or not mine.spec or mine.action not in ("update", "settings", "unchanged"):
         return None, [], None
     from vigil.apply import followed_kinds
