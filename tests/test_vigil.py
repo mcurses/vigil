@@ -9490,6 +9490,22 @@ class AgentRunTests(unittest.TestCase):
                 self.assertEqual(runner.run_job(spec, "launchd"), 0)  # the revert is a commit as well
                 self.assertIsNone(agent.drift_verdict(state.read_spec("demo", "daily"), typed=True))
 
+    def test_a_changed_claude_local_md_in_a_repository_runs_an_auto_job_and_refuses_a_bypass_one(self):
+        """The architecture critic, 2026-12-30, finding 1: the fire turned the tick's hold on a local file into a
+        refusal in every mode, though the rule (0.7.15, 0.7.17) refuses only bypassPermissions and dontAsk; the older
+        test's folder was no repository, so the tick's plan was never asked. The tick still records nothing."""
+        for mode, code in (("auto", 0), ("bypassPermissions", 1)):
+            with self.subTest(mode=mode):
+                self._fresh_repo()
+                self._write(".gitignore", "CLAUDE.local.md\n")
+                self._write("CLAUDE.local.md", "as applied\n")
+                spec = self._applied_repo(mode)
+                self._write("CLAUDE.local.md", "changed after apply\n")
+                self.assertEqual(runner.run_job(spec, "launchd"), code)
+                hb = state.read_heartbeat("demo", "daily")
+                self.assertNotIn("held by the tick", hb.get("last_error") or "")
+                self.assertEqual(spec, state.read_spec("demo", "daily"))  # nothing recorded: no commit holds it
+
     def test_a_hook_script_at_an_instruction_path_is_not_recorded_by_the_fire(self):
         """The security review of 2026-11-17, seventh run, finding 1: the fire recorded committed files by path text
         (any CLAUDE.md, any path under .claude/rules/), so a hook's script there, changed and committed, ran in
