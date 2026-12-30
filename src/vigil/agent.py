@@ -412,7 +412,9 @@ def _committed_recording(spec: dict) -> tuple[dict | None, list[str], str | None
         return None, [], None
     mine = next((c for c in plan.changes if (c.project, c.job) == (spec["project"], spec["job"])), None)
     conflicts = [c for c in plan.changes if c.action == "conflict"]
-    if mine is not None and mine.action == "conflict" and (mine.held or mine.local):
+    # a local file only (CLAUDE.local.md, local settings) is no refusal here: the tick never records one, and
+    # `tolerable_drift` refuses it in bypassPermissions and dontAsk, while other modes run with the note (0.7.15, 0.7.17)
+    if mine is not None and mine.action == "conflict" and mine.held and not mine.local:
         return None, [], f"held by the tick: {mine.detail}; approve with `vigil apply` in {root}"
     if conflicts or mine is None or not mine.spec or mine.action not in ("update", "settings", "unchanged"):
         return None, [], None
