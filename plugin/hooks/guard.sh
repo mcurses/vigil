@@ -11,8 +11,9 @@ hit=""
 # launchctl's writing verbs (list, print, blame and such read and pass)
 printf '%s' "$input" | grep -Eq 'launchctl[[:space:]]+(load|unload|bootstrap|bootout|submit|enable|disable|kickstart|start|stop|remove|setenv)' && hit="launchctl"
 # a plist written, copied, linked, edited or removed in ~/Library/LaunchAgents (or the system folders): a redirect, or
-# a writing verb as a command (after the start, a space, ; | & ( ` or a quote); reading (cat, grep, ls, plutil -p) passes
-printf '%s' "$input" | grep -Eq '(>|(^|[[:space:];|&(`"])(tee|cp|mv|ln|install|touch|rm|ditto|rsync|sed[[:space:]]+-i|plutil[[:space:]]+-(convert|insert|replace|remove|create)|defaults[[:space:]]+write)[[:space:]])[^;|&]*Library/(LaunchAgents|LaunchDaemons)' && hit="a launchd plist"
+# a writing verb as a command (after the start, a space, ; | & ( ` a quote, or a path's slash: /bin/cp); sed with any
+# -i spelling (-i.bak, -E -i); reading (cat, grep, ls, plutil -p) passes
+printf '%s' "$input" | grep -Eq '(>|(^|[[:space:];|&(`"/])(tee|cp|mv|ln|install|touch|rm|ditto|rsync|sed[[:space:]]+([^;|&]*[[:space:]])?-i|plutil[[:space:]]+-(convert|insert|replace|remove|create)|defaults[[:space:]]+write)[[:space:]=.]?)[^;|&]*Library/(LaunchAgents|LaunchDaemons)' && hit="a launchd plist"
 # crontab, unless every mention only lists (crontab -l; `(crontab -l; echo …) | crontab -` installs)
 # crontab as a command: at the start of a command (after ; | & ( ` a quote or a newline), also behind sudo/env/exec/nohup;
 # `man crontab` or a word in prose is not one
