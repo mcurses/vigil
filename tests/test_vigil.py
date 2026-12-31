@@ -17593,3 +17593,40 @@ class HeartbeatBytesTests(unittest.TestCase):
         spec.write_bytes(b"\xff" + spec.read_bytes())
         code, said = self.main("status", "--json")
         self.assertEqual(code, 0, said)
+
+
+class InstallLinesNameTheLastReleaseTests(unittest.TestCase):
+    """README.md and docs/install.md tell a newcomer which release to install, so every version they name is one
+    version V, and V is the newest release that has both a tag and a note in docs/releases/.
+
+    A release commit comes before its tag: it adds docs/releases/<V>.md, sets the package version to V and points the
+    install lines at V. The suite runs on that commit (release.sh runs it before tagging), so V also passes when it is
+    the package version, its note exists, no tag v<V> exists yet, and V is newer than every tagged release. Without
+    git or without any tag (an unpacked archive) there is nothing to compare against, and the test is skipped."""
+
+    VERSION = re.compile(r"(?<![\w.])v?(\d+\.\d+\.\d+(?:\.\d+)?)(?![\w.]*\d)")
+
+    def test_the_install_lines_name_the_last_release(self):
+        root = Path(__file__).resolve().parents[1]
+        named = {m.group(1) for name in ("README.md", "docs/install.md")
+                 for m in self.VERSION.finditer((root / name).read_text())}
+        self.assertEqual(len(named), 1, f"README.md and docs/install.md name more than one version: {sorted(named)}")
+        (v,) = named
+        try:
+            out = subprocess.run(["git", "-C", str(root), "tag", "-l", "v*"], capture_output=True, text=True,
+                                 timeout=10)
+        except (OSError, subprocess.TimeoutExpired):
+            self.skipTest("git is not available")
+        tags = {t[1:] for t in out.stdout.split()} if out.returncode == 0 else set()
+        if not tags:
+            self.skipTest("no release tags to compare against")
+        key = lambda s: tuple(int(x) for x in s.split("."))
+        notes = {p.stem for p in (root / "docs" / "releases").glob("*.md")}
+        released = [t for t in tags if t in notes and re.fullmatch(r"\d+(\.\d+)+", t)]
+        newest = max(released, key=key)
+        if v == newest:
+            return
+        import vigil
+        before_its_tag = v == vigil.__version__ and v in notes and v not in tags and key(v) > key(newest)
+        self.assertTrue(before_its_tag, f"the install lines name {v}; the last release is {newest} (a release commit "
+                                        f"names its own version only with its note and the package version set)")
