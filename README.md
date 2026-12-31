@@ -14,7 +14,7 @@ A project lists its jobs in `vigil/jobs.toml`: plain scripts, always-on daemons,
 turns them into launchd agents on a Mac or systemd user units on Linux.
 
 - **Consent per folder.** Nothing in a folder runs as you until that folder has a yes vigil recorded. The question names each job and what it may do without asking.
-- **A hold on a changed script.** When code arrives that you did not make (a pull, a merge), the jobs it touches wait until you look.
+- **Pulled code and trust.** In a folder trusted for script jobs only (`vigil trust --scripts`), code that arrives by a pull, merge or rebase holds every job of the folder until you run `vigil apply` there. A fully trusted folder applies pulled code at the next tick, within five minutes, except what [always waits](docs/consent-and-the-tick.md#three-kinds-of-consent): trust a folder fully only if you would run what others push to it.
 - **Undo.** `vigil undo <job>` takes a job out and holds its folder until you apply again.
 - **Failures reach you.** A job that keeps failing is reported to its owner, at most once a day per job.
 - **Status.** `vigil status` says for each job whether it is ok, failing, running, waiting for you, or late.
@@ -31,16 +31,16 @@ More in [docs/how-it-works.md](docs/how-it-works.md).
 Needs macOS or Linux, and Python 3.11 or newer. vigil has no dependencies outside the standard library.
 
 ```sh
-uv tool install git+https://github.com/mcurses/vigil@v0.7.61   # the last release
+uv tool install git+https://github.com/mcurses/vigil@v0.7.61.3   # the last release
 ```
 
 From a checkout, `uv tool install .` installs what is checked out: check out a release tag first (`git checkout
-v0.7.61`), since main may be ahead of the last release. After a version bump: `uv tool install --reinstall .`.
+v0.7.61.3`), since main may be ahead of the last release. After a version bump: `uv tool install --reinstall .`.
 
 The Claude Code plugin is optional. Once per machine (per Claude profile):
 
 ```sh
-claude plugin marketplace add mcurses/vigil@v0.7.61 && claude plugin install vigil@vigil
+claude plugin marketplace add mcurses/vigil@v0.7.61.3 && claude plugin install vigil@vigil
 ```
 
 Then, once per machine, run `vigil setup` ([what it does](docs/commands.md#vigil-setup)). More on installing, releases
@@ -92,9 +92,9 @@ vigil is at 0.7. Releases are tagged, and each has notes in [docs/releases](docs
 between releases, and the notes say so.
 
 The docs on main may describe behaviour not yet released; such a section says so in its first line. The docs of the
-last release: [v0.7.61](https://github.com/mcurses/vigil/tree/v0.7.61).
+last release: [v0.7.61.3](https://github.com/mcurses/vigil/tree/v0.7.61.3).
 
-Known limits of 0.7.61: what decides which jobs run is kept in vigil's state folder, which any program running as you
+Known limits of 0.7.61.3: what decides which jobs run is kept in vigil's state folder, which any program running as you
 can write; a session running as you that edits it can change what runs without your yes. The next release moves those
 records to the config folder that `vigil protect` guards.
 

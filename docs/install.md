@@ -9,7 +9,7 @@ Back to the [README](../README.md). The short install block is there; this page 
 
 ## From a checkout
 
-- `uv tool install .` installs what is checked out. Check out a release tag first (`git checkout v0.7.61`), since main may be ahead of the last release.
+- `uv tool install .` installs what is checked out. Check out a release tag first (`git checkout v0.7.61.3`), since main may be ahead of the last release.
 - After a version bump: `uv tool install --reinstall .`.
 
 ## Releases
@@ -44,7 +44,7 @@ Back to the [README](../README.md). The short install block is there; this page 
 The repo is also a Claude Code plugin. Install it once per machine (per Claude profile):
 
 ```sh
-claude plugin marketplace add mcurses/vigil@v0.7.61 && claude plugin install vigil@vigil
+claude plugin marketplace add mcurses/vigil@v0.7.61.3 && claude plugin install vigil@vigil
 ```
 
 It holds:

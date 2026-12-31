@@ -8,7 +8,7 @@ file. `vigil apply` turns them into launchd agents on a Mac or systemd user unit
 ## What sets vigil apart
 
 - **Consent per folder.** Nothing in a folder runs as you until that folder has a yes vigil recorded. Full trust, and anything that acts without a prompt, is given only on a terminal. Off a terminal (a session's `--yes`), scripts-only trust lets committed script jobs follow. The question names each job, and each thing a job may do without asking.
-- **A hold on a changed script.** When code arrives that you did not make (a pull, a merge), the jobs it touches wait, with the files named, until you look.
+- **Pulled code and trust.** In a folder trusted for script jobs only (`vigil trust --scripts`), code that arrives by a pull, merge or rebase holds every job of the folder, with the files named, until you run `vigil apply` there. A fully trusted folder applies pulled code at the next tick, within five minutes, except what [always waits](consent-and-the-tick.md#three-kinds-of-consent): trust a folder fully only if you would run what others push to it.
 - **Undo.** `vigil undo <job>` takes a job out and holds its folder until you apply again.
 - **Failures reach you.** A job that keeps failing is reported to its owner, at most once a day per job.
 - **Plain scripts first.** A shell script needs no agent, no cloud and no app left open.
